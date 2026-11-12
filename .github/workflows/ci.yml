@@ -22,6 +22,7 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
       - run: cargo test --workspace --exclude portage-bench
+      - run: cargo test -p portage-repo -p portage-cli --features portage-cli/redb,portage-cli/sync-gix
 
   msrv:
     name: MSRV verify
@@ -47,6 +48,7 @@ jobs:
           toolchain: ${{ matrix.rust }}
           components: clippy
       - run: cargo clippy --workspace --exclude portage-bench -- -D warnings
+      - run: cargo clippy -p portage-repo -p portage-cli --features portage-cli/redb,portage-cli/sync-gix --all-targets -- -D warnings
 
   fmt:
     name: Format
