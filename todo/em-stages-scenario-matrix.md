@@ -241,7 +241,7 @@ status — don't re-open this without checking that memory/commit first.
     more distfiles could not be fetched" — not investigated further (likely
     a genuine cache-miss + this specific patch-level release not mirrored,
     same class as the distfile-reliability gaps already tracked in
-    `todo/distfile-fetch-reliability.md`), but flagged here rather than
+    `todo/done/distfile-fetch-reliability.md`), but flagged here rather than
     assumed, since this session's own earlier mistake was asserting
     "legitimate" without checking.
   - **None of these are new findings requiring an `em` fix.** The stack
@@ -1077,7 +1077,7 @@ now merges cleanly (`registered (counter=69)`); the run got to 24/54
 merged before a new, unrelated failure — `dev-lang/perl-5.42.2`: `phase
 unpack failed: shell error: src_unpack: die: unpack failed` — not
 investigated further, looks like the same class of distfile-reliability
-gap already tracked in `todo/distfile-fetch-reliability.md`, not an `em`
+gap already tracked in `todo/done/distfile-fetch-reliability.md`, not an `em`
 regression from this fix.
 
 Full workspace suite (1217 tests), clippy, and fmt all clean with the

@@ -11,7 +11,7 @@ Topology background: [`root-topology.md`](../docs/design/root-topology.md) scena
 **Update 2026-08-14 — steps 1–4 landed and live-verified, superseding most
 of this doc's "manual bootstrap" section below** (kept for historical
 context, not as the current recipe). See
-[`todo/local-setup-prereq.md`](./local-setup-prereq.md) for the host-tool
+[`todo/done/local-setup-prereq.md`](./done/local-setup-prereq.md) for the host-tool
 prereq + `--extra-path` piece specifically, live-verified end-to-end
 (including a real `sys-apps/baselayout` merge) on a Gentoo sandbox, real
 Debian 12, and real FreeBSD 14.4. A single `em setup --local DIR` now:

@@ -372,8 +372,8 @@ pub(super) fn assemble(
         // informational.
         //
         // Persistence is invocation-mode-gated, not flag-gated (settled
-        // 2026-08-25, see todo/autounmask-cascading-fresh-slot-vs-version-
-        // pin.md): `-p` never writes, `-a` confirms, a real run writes
+        // 2026-08-25, see todo/done/autounmask-cascading-fresh-slot-vs-
+        // version-pin.md): `-p` never writes, `-a` confirms, a real run writes
         // unconditionally. Printed after the plan (not before, like the
         // package.use prompt below) so the user sees what is actually
         // being installed before being asked to confirm a config write.

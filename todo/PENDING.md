@@ -2,7 +2,7 @@
 
 Open items from the toolchain → stage → binhost work, grouped. Each links to the
 file with the detail. Status: 🔴 not started · 🟡 partial/decided · ✅ done (kept
-here briefly for context). Updated **2026-11-21**.
+here briefly for context). Updated **2026-11-25**.
 
 **How to use this file:** start from the open queue below; jump to the linked
 note for design. Long historical narrative for the 2026-07-05 riscv shakeout
@@ -20,6 +20,23 @@ winnow-args; the usage-rs migration note stays in `todo/done/`.
 
 **2026-11-21:** [[default-opts-and-set-search]] landed and moved to
 `todo/done/`. `--sysroot` is accepted. Local master is ahead of origin again.
+
+**2026-11-25 prune:** archived [[em-crossdev-stages-and-clean]], [[em-activity-weave]],
+[[repo-overlay-abstraction-redesign]], [[local-setup-prereq]],
+[[installed-masked-version-kept-as-candidate]], [[autounmask-cascading-fresh-slot-vs-version-pin]] and
+[[distfile-fetch-reliability]]; their open leftovers are the rows below.
+
+## Leftovers of notes archived 2026-11-25
+
+| Item | Status | Detail |
+|------|--------|--------|
+| crossdev-stages output: a step row with ETA from the duration history, a failure panel seen live; the same step row, skipped-step line and per-package summary in em's own candy; the `[n/N]` step headers ignore `-q` (moot once em's stdout goes to a log) | 🟡 | [[em-activity-weave]] |
+| Overlay follow-ups: `DepgraphOpts { repos: &RepoSet }` (one repo set per merge, not two), `Repository::masters` deep-owned per overlay, `RepoData.repo_of` still a string map instead of an index into the set, sequential `load_repos`, `search.rs`, `Location::Alias` in `RepoSet::find_cpns`, overlays in `keywords`/`meta`/`uses`/`list`/`hasuse` (as of 2026-08-18) | 🔴 | [[repo-overlay-abstraction-redesign]] §5–6 |
+| `--local` `package.provided`: `pick_version` can pick a live `9999` version; prerequisites not re-checked at `toolchain --setup`; macOS half unexercised; the XDG farm dir sits outside the hakoniwa bind set (recorded, not to solve) | 🔴 | [[local-setup-prereq]] |
+| A downgrade shows `D` where emerge shows `UD` (`portage_resolve::installed::action_tag`) | 🔴 | [[installed-masked-version-kept-as-candidate]] |
+| Masked installed version: not compared with emerge under `-e`, `-N`/`-U`, keyword-rejected versions, multi-slot, ebuild gone; unmeasured: a masked installed dependency with USE drift under `-N` now moves to a visible version instead of rebuilding in place, and a widened (autounmask) solve can still keep a masked root; no real merge | 🟡 | [[installed-masked-version-kept-as-candidate]] |
+| Autounmask: the `cross-<tuple>/*` alias dodges `package.mask` by accident; no `# required by` provenance; no `--autounmask-keep-masks`; widened-vs-normal bench; root-target phase 2 | 🔴 | [[autounmask-cascading-fresh-slot-vs-version-pin]] open questions |
+| Fetch parity: remote `layout.conf`, `/etc/portage/mirrors`, `/`-prefixed filesystem mirrors, `RESTRICT=primaryuri`/`fetch`, `FEATURES=mirror`/`force-mirror`/`lmirror`; per-file fetch lock idea | 🔴 | [[distfile-fetch-reliability]] §E, §F |
 
 ## CLI parity (2026-11-19)
 
@@ -67,11 +84,10 @@ file, version atoms and `package.env` per toolchain open).
 | R4: baselayout before any `acct-*` in a sysroot populate — em's bootstrap steps already order it; nothing to change (decided 2026-10-21) | ✅ | [[crossdev-stages-backend-api]] |
 | R1: board-root merges and `em stages --target T --root R` verified 2026-10-22. R8: `em portageq envvar` done 2026-10-22 | ✅ | [[crossdev-stages-backend-api]], [[portageq-workalike-plan]] |
 | Execution shape: decided 2026-10-25 — first crossdev-stages runs the em binary inside its own hakoniwa box (closure spike: fine single-threaded, breaks tokio's signal driver from a threaded caller); `em stages` for R3 | 🟡 decided | [[crossdev-stages-backend-api]] "Direction" |
-| em side of that step: `plan_failed` events and `pkg_end` `failed_phase`/`log` (R5/R9), `--activity-fd` duplicated per step (2026-10-25); crossdev-stages side (phases 5–7, 11) is a sibling repo: needs Luca | 🟡 | [[crossdev-stages-backend-api]] |
+| em side of that step: `plan_failed` events and `pkg_end` `failed_phase`/`log` (R5/R9), `--activity-fd` duplicated per step (2026-10-25); crossdev-stages builds with em since `1a2cc7e` (a backend switch, not the phase 7 trait) and draws em's events under `--output quiet|fancy` (`d14f350`); phases 5–8, 10, 12 open | 🟡 | [[crossdev-stages-backend-api]] |
 | Binpkgs for boards (k1/k3): PKGDIR lock + atomic writes, Portage's `<cat>/<pn>/<pf>-<id>` layout, `em clean pkg` keeps integer versions and reindexes (2026-10-26); live two-config check of the key gate not run | 🟡 | [[binpkg-subtargets]], `docs/user/binhost.md` |
 | Release: portage-atom 0.12.0 and the rest published 2026-10-27 (cf2e7825) | ✅ | `release.sh` |
 | Merge path residuals: more of `run_phase`, the missing-profile policy | 🟡 | [[merge-path-tidy-up]] |
-| Masked installed version kept: unmeasured modes | 🟡 | [[installed-masked-version-kept-as-candidate]] |
 | Tests for spec pins: newest keyworded version in the pin, host mask/unmask of the cross category | 🔴 later | review 2026-10-22 |
 | `env_lines` writes `KEY="value"` unescaped (spec values with `"`/`$`): think it through | 🔴 | review 2026-10-22 |
 | `ProfileStack::build_in` parses repos.conf for every profile (malformed one now fails all): think it through | 🔴 | review 2026-10-22 |
@@ -111,7 +127,7 @@ which moved to winnow-args rather than usage-rs ([[usage-rs-cli-migration]]).
 | **6** | **Blocker Tier-1 auto-unmerge** — Step 1 (classification) done 2026-08-01; PMS 8.3.2 unmerge 2026-08-20 | ✅ | [[blocker-enforcement]] |
 | **7** | **Large design (not near-term)** — full root topology cleanup; availability-walk dedup; M3 sandbox | 🔴 | [[root-topology-refactor]], [[dedup-availability-walks]] |
 | **8** | **Drop `BuildClass` for cross-*** — package.env + HostCodegen allowlist; type removed 2026-08-07; live verify open | 🟡 | [[drop-buildclass]], matrix: [`docs/bash-crossdev-matrix.md`](../docs/design/bash-crossdev-matrix.md) |
-| **9** | **`--local` bootstrap** — setup ladder done (repo/profile/provided); `toolchain --setup -p` resolves cleanly on Debian 12 and, confirmed 2026-08-23, on this Gentoo/arm64 host too (all 6 steps, `EXIT=0`, no cycle, ends at `sys-devel/gcc`). `package.provided`'s libc-step no-op bug fixed at the root the same day (`InstalledPolicy::Provided` — see `portage-atom-pubgrub`) — the libc step now plans and, live-verified via a real non-pretend `--nodeps sys-libs/glibc` merge, actually builds a real glibc; every other step's plan is byte-for-byte unchanged. A full end-to-end non-pretend run through all 6 steps is still unconfirmed (glibc is a live/git ebuild, too slow to finish in-session) | 🟡 | [[local-bootstrap-provided]], [`local-bootstrap.md`](./local-bootstrap.md), [`local-setup-prereq.md`](./local-setup-prereq.md), [[meson-zstd-python-hard-cycle]] (resolved — real hard cycle, not an em bug) |
+| **9** | **`--local` bootstrap** — setup ladder done (repo/profile/provided); `toolchain --setup -p` resolves cleanly on Debian 12 and, confirmed 2026-08-23, on this Gentoo/arm64 host too (all 6 steps, `EXIT=0`, no cycle, ends at `sys-devel/gcc`). `package.provided`'s libc-step no-op bug fixed at the root the same day (`InstalledPolicy::Provided` — see `portage-atom-pubgrub`) — the libc step now plans and, live-verified via a real non-pretend `--nodeps sys-libs/glibc` merge, actually builds a real glibc; every other step's plan is byte-for-byte unchanged. A full end-to-end non-pretend run through all 6 steps is still unconfirmed (glibc is a live/git ebuild, too slow to finish in-session) | 🟡 | [[local-bootstrap-provided]], [`local-bootstrap.md`](./local-bootstrap.md), [`local-setup-prereq.md`](./done/local-setup-prereq.md), [[meson-zstd-python-hard-cycle]] (resolved — real hard cycle, not an em bug) |
 | **10** | **Workdir dual-root race** — per-root builddirs + builddir flock + parallel schedule barrier landed 2026-08-06; only multi-`em` plan awareness (pause/error on overlapping critical path) still future | 🟡 | [[workdir-dual-root]], clang findings #3/#4 |
 | **11** | **Factor `UseEnv` → `ResolvePolicy` construction** — `ResolvedPolicy::from_use_env`/`as_policy` landed 2026-08-21 (`5951b21`), confirmed flat vs pre-refactor across firefox/qtbase/texlive | ✅ | [[applet-policy-factoring]] |
 | **12** | **`UseExpandTable` (group/value/flag triple) for USE_EXPAND flag composition** — closed 2026-08-23, no code needed: the decompose-for-display need this was meant to serve is already met by `UseExpand::split`/`group` (`portage-repo/src/repo/use_expand.rs`, already used by `em use`/`em pkg use`/`--info -v`); the four originally-cited `format!` sites are all forward composition, never had the ambiguity a triple would fix | ✅ | [[use-expand-triple-table]] |

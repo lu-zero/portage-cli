@@ -24,7 +24,7 @@ source is GPL and this tree is MIT.
 | Per-invocation overrides: `--accept-properties`, `--accept-restrict`, `--dynamic-deps`, `--with-test-deps`, `--use-ebuild-visibility`, `--ignore-world`, `--fail-clean` | medium-low | 🔴 | config only today |
 | Scheduler knobs: `--merge-wait-scope`, `--implicit-system-deps`, `--jobs-tmpdir-require-free-gb` | low-medium | 🔴 | merges are serialised |
 | `-r/--resume` pins a merge list; em re-solves the saved atoms | medium | 🔴 | two history slots are kept |
-| `--info [atom]`; em treats the atom as a merge target | low | 🔴 | `info_wins` requires zero atoms |
+| `--info [atom]` | low | 🟡 | installed matches print their package section (2026-11-23); uninstalled packages open, [[info-package-section]] |
 | `--color y\|n` alongside `auto\|always\|never` | low-medium | 🔴 | real scripts carry `y`/`n` |
 | `--sysroot` / `SYSROOT` | low | ✅ | names the tree the compiler searches |
 | Minor flags: `-A/--alert`, `--ask-enter-invalid`, `-d/--debug`, `--circular-deps-report`, `--select/-w`, `--onlydeps-with-{r,i}deps`, `--skipfirst`, `--quiet-unmerge-warn` | low | 🔴 | `-v`/`RUST_LOG` instead of `-d` |
@@ -37,7 +37,7 @@ source is GPL and this tree is MIT.
 | `-C/--clean`: uninstall a target's config, overlay, wrappers and sysroot | high | ✅ 2026-11-25 | `-T <tuple> -C`; [[em-crossdev-stages-and-clean]] |
 | Component versions `--b/--g/--k/--l` and LLVM equivalents with depend atoms; `-S/--stable` | high | 🟡 partly | spec pins exist, no CLI ranges or stable selector; [[crossdev-target]], [[cross-sysroot-spec]] |
 | Per-component `--[bdgkl]cat/pkg/env` overrides | medium | 🔴 | component names are fixed by the tuple |
-| `--ex-gcc` extra frontends (ada/d/fortran/...) | medium | 🔴 | only `--ex-gdb` and `--ex-pkg` |
+| `--ex-gcc` extra frontends (ada/d/fortran/...) | medium | 🔴 | only `--ex-pkg` (`--ex-gdb` was dropped) |
 | `-A/--abis`, `--host-abi` | medium | 🔴 | see [[crossdev-stage1-abi-x86-32-multilib-mismatch]] |
 | `-f/--force` | medium | 🔴 | `-f` already means `--fetchonly` in em |
 | `-P/--portage` pass-through, `--show-fail-log` | low-medium | 🔴 | fixed merge flags, no fail-log dump |

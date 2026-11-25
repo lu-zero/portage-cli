@@ -471,7 +471,7 @@ phases are in this repo; `cs` phases are in crossdev-stages.
 | 8 | both | **Shared container crate** — id maps, namespace set, rootdir container, `resolv.conf`, unpack/destroy (R0b level 1); one hakoniwa source | linking the two | open |
 | 9 | em | **Execution spike** — `rootdir` variant of the hakoniwa backend; closure vs re-exec in a bare sandbox (R0, R0b) | the library shape | 2026-10-25: closures work from a single-threaded caller; a tokio caller breaks tokio's signal driver in the child (see "Closure spike") |
 | 10 | em | **Typed surface** — peel `&Cli` off `crossdev::run`/`toolchain`/`stage1`/`emerge_atoms` starting from `Roots` + `EmergeOpts`; blocking entry that owns its runtime; results on the activity stream | R0 | open |
-| 11 | cs | **`em` backend** behind the trait, `setup_toolchain` first, one board | the goal | open |
+| 11 | cs | **`em` backend** behind the trait, `setup_toolchain` first, one board | the goal | partly: `1a2cc7e` builds with em behind a `Backend` switch (no trait yet); `d14f350` draws em's activity events |
 | 12 | both | **Compare** a full board build across both backends by installed package set | confidence | open |
 
 Phases 1–4 need no decision. 5–7 need none either and are worth doing
