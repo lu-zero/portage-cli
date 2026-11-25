@@ -894,6 +894,7 @@ async fn emerge_atoms_inner(
         if !skip_unmerge {
             unmerge_blocker_victims(
                 cli,
+                &roots,
                 &orphaned_unmerges,
                 portage_resolve::conflicts::UnmergeOrder::BeforeBlocker,
                 None,
@@ -938,6 +939,7 @@ async fn emerge_atoms_inner(
         let done = crate::activity::DurationStore::load(roots.merge_root()).successful_set(&job_id);
         unmerge_blocker_victims(
             cli,
+            &roots,
             &orphaned_unmerges,
             portage_resolve::conflicts::UnmergeOrder::AfterBlocker,
             Some(&done),
@@ -1472,6 +1474,7 @@ fn needs_after_blocker_history(unmerges: &[portage_resolve::conflicts::PlannedUn
 /// merged, so there's nothing yet to check.
 async fn unmerge_blocker_victims(
     cli: &cli::Cli,
+    roots: &portage_resolve::Roots,
     unmerges: &[portage_resolve::conflicts::PlannedUnmerge],
     order: portage_resolve::conflicts::UnmergeOrder,
     done: Option<&std::collections::HashSet<portage_atom::Cpv>>,
@@ -1488,7 +1491,7 @@ async fn unmerge_blocker_victims(
     if cpvs.is_empty() {
         return Ok(());
     }
-    let vdb = open_cli_vdb(cli)?;
+    let vdb = crate::vdb::open_roots_vdb(cli, roots)?;
     let packages = packages_for_unmerge(&vdb, &cpvs);
     if packages.is_empty() {
         return Ok(());
@@ -1497,7 +1500,7 @@ async fn unmerge_blocker_victims(
         packages.iter().map(|p| p.cpv().clone()).collect();
     execute_unmerge_batch(
         cli,
-        &cli.roots(),
+        roots,
         &vdb,
         &packages,
         &exclude,
@@ -1513,8 +1516,12 @@ async fn unmerge_blocker_victims(
 /// interleaved with the packages that trigger it, rather than batched
 /// before/after the whole run. Already-gone is a silent no-op (resume-safe),
 /// same as [`unmerge_blocker_victims`].
-pub(crate) async fn unmerge_blocker_victim(cli: &cli::Cli, cpv: &portage_atom::Cpv) -> Result<()> {
-    let vdb = open_cli_vdb(cli)?;
+pub(crate) async fn unmerge_blocker_victim(
+    cli: &cli::Cli,
+    roots: &portage_resolve::Roots,
+    cpv: &portage_atom::Cpv,
+) -> Result<()> {
+    let vdb = crate::vdb::open_roots_vdb(cli, roots)?;
     let packages = packages_for_unmerge(&vdb, std::slice::from_ref(&cpv));
     if packages.is_empty() {
         return Ok(());
@@ -1523,7 +1530,7 @@ pub(crate) async fn unmerge_blocker_victim(cli: &cli::Cli, cpv: &portage_atom::C
         packages.iter().map(|p| p.cpv().clone()).collect();
     execute_unmerge_batch(
         cli,
-        &cli.roots(),
+        roots,
         &vdb,
         &packages,
         &exclude,
@@ -1824,6 +1831,33 @@ mod tests {
         let pkgs = packages_for_unmerge(&vdb, &[&present, &missing]);
         assert_eq!(pkgs.len(), 1);
         assert_eq!(pkgs[0].cpv(), &present);
+    }
+
+    // The lookup a host-side `-T` step's victims get: the outer root's VDB, not the sysroot's.
+    // Covers `open_roots_vdb`, not the unmerge call sites, which run package phases.
+    #[test]
+    fn open_roots_vdb_reads_the_given_roots_not_the_sysroot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        let cli = crate::cli::parse_cli(&[
+            "em",
+            "crossdev",
+            "--prefix",
+            prefix.as_str(),
+            "--target",
+            "riscv64-unknown-linux-gnu",
+            "--show-target-cfg",
+        ]);
+        let outer = cli.outer_roots();
+        assert_ne!(outer.merge_root(), cli.roots().merge_root());
+        write_pkg(
+            &outer.merge_root().join("var/db/pkg").into_std_path_buf(),
+            "sys-devel",
+            "clang-crossdev-wrappers-22",
+        );
+        let victim = portage_atom::Cpv::parse("sys-devel/clang-crossdev-wrappers-22").unwrap();
+        let vdb = crate::vdb::open_roots_vdb(&cli, &outer).unwrap();
+        assert_eq!(packages_for_unmerge(&vdb, &[&victim]).len(), 1);
     }
 }
 

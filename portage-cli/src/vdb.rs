@@ -102,10 +102,18 @@ pub(crate) fn find_packages(vdb: &Vdb, pattern: &str) -> Vec<portage_vdb::Instal
 
 /// Open the VDB for a CLI invocation (explicit `--vdb` or the merge root default)
 pub(crate) fn open_cli_vdb(globals: &crate::cli::Cli) -> Result<Vdb> {
+    open_roots_vdb(globals, &globals.roots())
+}
+
+/// Open the VDB a merge into `roots` reads: explicit `--vdb`, else `roots`' merge root
+pub(crate) fn open_roots_vdb(
+    globals: &crate::cli::Cli,
+    roots: &portage_resolve::Roots,
+) -> Result<Vdb> {
     let vdb_path = globals.vdb().unwrap_or_else(|| {
         format!(
             "{}/var/db/pkg",
-            globals.roots().merge_root().as_str().trim_end_matches('/')
+            roots.merge_root().as_str().trim_end_matches('/')
         )
     });
     Vdb::open(vdb_path.as_str()).with_context(|| format!("failed to open VDB at {vdb_path}"))

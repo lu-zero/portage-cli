@@ -1155,6 +1155,7 @@ fn extend_blockers_with_unmerges(
 /// be deferred).
 async fn run_due_unmerges(
     cli: &cli::Cli,
+    roots: &portage_resolve::Roots,
     work_base: &camino::Utf8Path,
     due: &[&portage_resolve::conflicts::PlannedUnmerge],
     failures: &mut Vec<MergeFailure>,
@@ -1165,7 +1166,7 @@ async fn run_due_unmerges(
     for u in due {
         let result = merge_gate
             .with_invalidation(work_base, || {
-                crate::emerge::unmerge_blocker_victim(cli, &u.cpv)
+                crate::emerge::unmerge_blocker_victim(cli, roots, &u.cpv)
             })
             .await;
         if let Err(e) = result {
@@ -1212,7 +1213,15 @@ async fn merge_sequential(run: &MergeRun<'_>) -> (usize, usize, Vec<MergeFailure
             break;
         }
         if let Some(due) = before_unmerges.get(&i)
-            && !run_due_unmerges(run.globals, run.work_base, due, &mut failures, &merge_gate).await
+            && !run_due_unmerges(
+                run.globals,
+                run.roots,
+                run.work_base,
+                due,
+                &mut failures,
+                &merge_gate,
+            )
+            .await
         {
             // A strong (`!!`) victim failed to unmerge: it must be gone
             // before its owner can merge at all, so this cannot be deferred
@@ -1314,7 +1323,15 @@ async fn merge_sequential(run: &MergeRun<'_>) -> (usize, usize, Vec<MergeFailure
         // merged — matches the old `done`-filtered after-the-whole-plan
         // batch, just checked per-owner instead of once at the very end.
         if succeeded && let Some(due) = after_unmerges.get(&i) {
-            run_due_unmerges(run.globals, run.work_base, due, &mut failures, &merge_gate).await;
+            run_due_unmerges(
+                run.globals,
+                run.roots,
+                run.work_base,
+                due,
+                &mut failures,
+                &merge_gate,
+            )
+            .await;
         }
         if !keep_going {
             crate::style::error_line!("stopping (pass --keep-going to continue past failures)");
@@ -1507,14 +1524,14 @@ async fn merge_parallel(
             if i >= run.plan.len() {
                 let u = &run.unmerges[i - run.plan.len()];
                 let cpv = u.cpv.clone();
-                let cli = run.globals;
+                let (cli, roots) = (run.globals, run.roots);
                 let gate = &merge_gate;
                 let unmerge_span = tracing::info_span!("unmerge", cpv = %cpv);
                 inflight.push(Box::pin(
                     async move {
                         let res = gate
                             .with_invalidation(run.work_base, || {
-                                crate::emerge::unmerge_blocker_victim(cli, &cpv)
+                                crate::emerge::unmerge_blocker_victim(cli, roots, &cpv)
                             })
                             .await;
                         (i, res, FinishedNode::Unmerge { cpv })
