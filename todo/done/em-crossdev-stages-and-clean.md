@@ -1,6 +1,6 @@
 # `em crossdev`: partial stages (`--stage N`, `--ex-only`) and `-C/--clean`
 
-Status: ✅ landed and live-verified 2026-11-25. Open: the two findings below. Two high rows of [[em-crossdev-parity]].
+Status: ✅ landed and live-verified 2026-11-25; the blocker-victim finding fixed in `c4e66a2a`. Closed. Two high rows of [[em-crossdev-parity]].
 Consumer: crossdev-stages' em backend (`sandbox setup --em`), which today can only run
 the whole `--setup` and has no way to drop a target.
 
@@ -84,12 +84,12 @@ Native `toolchain --setup` gets no flag.
   built (and `--ex-only` there had nothing to run). Both cross paths now append `extra_steps`.
 - The milestone record is keyed on the spec without its extras, so naming a new extra keeps
   the base steps done.
-- Blocker victims (`unmerge_blocker_victim(s)`) open the VDB and unmerge under `cli.roots()`,
+- ✅ (`c4e66a2a`) Blocker victims (`unmerge_blocker_victim(s)`) opened the VDB and unmerged under `cli.roots()`,
   which `-T` points at the sysroot even when the step merges into the outer root. The classifier
   reads `roots.merge_root()`'s VDB (`load_target_installed_with_cache`), so under
   `use_outer_eroot` the victim is in the outer VDB, `packages_for_unmerge` misses it in the
   sysroot's and the removal is silently skipped. Fix: pass the merge's `roots` into both
-  functions (`run_due_unmerges`, the parallel loop and `emerge.rs`'s two batches). Not hit yet.
+  functions (`run_due_unmerges`, the parallel loop and `emerge.rs`'s two batches). Not hit live.
 
 ## Tests
 
