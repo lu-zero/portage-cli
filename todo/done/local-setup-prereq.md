@@ -149,8 +149,8 @@ value, one code path. User-supplied dirs are also searched as candidates, so
   on this host `python3 --version` is 3.13.12 and the closest tree version
   `<=` that is `dev-lang/python-3.12.9999`. Harmless for version ops, but
   claiming a live ebuild as system-supplied is wrong on its face. Pre-dates
-  this work; excluding live versions from the candidate set is a two-line
-  fix, not taken without a decision.
+  this work. **Fixed 2026-11-26:** `tree_versions` leaves out `*9999` and
+  `PROPERTIES=live` ebuilds.
 - Nothing checks these prerequisites again at `em --local toolchain
   --setup`, which is the next step that needs the same GNU sed/grep
   (`hprefixify`, glibc). The carrier makes it a one-line opt-in when that

@@ -277,15 +277,26 @@ fn command_succeeds(bin: &Utf8Path, args: &[&str]) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Every version this CPN has an ebuild for in `repo`, in no particular
+/// Every released version this CPN has an ebuild for in `repo`, in no particular
 /// order — empty (not an error) if the CPN doesn't exist in this tree
 /// edition, or the category/package lookup fails for any other reason.
+///
+/// Live ebuilds (`*9999`, `PROPERTIES=live`) are left out: no host tool is one.
 fn tree_versions(repo: &Repository, category: &str, package: &str) -> Vec<Version> {
     repo.category(category)
         .and_then(|c| c.package(package))
         .and_then(|p| p.ebuilds().ok())
         .unwrap_or_default()
         .into_iter()
+        .filter(|e| {
+            let live_meta = || {
+                repo.cache_entry(e.cpv())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.metadata.is_live())
+            };
+            !e.version().is_live() && !live_meta()
+        })
         .map(|e| e.version().clone())
         .collect()
 }
@@ -475,17 +486,53 @@ mod tests {
         // Real dev-lang/python shape: tree's 3.11 line has moved past the
         // host's old 3.11.2 (patch-level newer), while an unrelated older
         // SLOT (3.10) happens to sit just below host by raw compare —
-        // picking 3.10.9999 would fail a `dev-lang/python:3.11` dependency.
+        // picking 3.10.x would fail a `dev-lang/python:3.11` dependency.
         let versions = vec![
-            Version::parse("3.10.9999").unwrap(),
+            Version::parse("3.10.19").unwrap(),
             Version::parse("3.11.15").unwrap(),
-            Version::parse("3.11.9999").unwrap(),
             Version::parse("3.14.7").unwrap(),
         ];
         let host = Version::parse("3.11.2").unwrap();
         assert_eq!(
             pick_version(&versions, Some(&host)),
-            Some(Version::parse("3.11.9999").unwrap())
+            Some(Version::parse("3.11.15").unwrap())
+        );
+    }
+
+    #[test]
+    fn tree_versions_leaves_out_live_ebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("profiles")).unwrap();
+        std::fs::write(root.join("profiles/repo_name"), "test\n").unwrap();
+        std::fs::create_dir_all(root.join("metadata")).unwrap();
+        std::fs::write(
+            root.join("metadata/layout.conf"),
+            "masters =\ncache-formats = md5-dict\n",
+        )
+        .unwrap();
+        let pkg = root.join("dev-lang/python");
+        std::fs::create_dir_all(&pkg).unwrap();
+        for pf in [
+            "python-3.11.15",
+            "python-3.11.9999",
+            "python-3.12.0_p20261101",
+        ] {
+            std::fs::write(pkg.join(format!("{pf}.ebuild")), "EAPI=8\nSLOT=0\n").unwrap();
+        }
+        // A snapshot version that is live by PROPERTIES, not by its shape
+        let cache = root.join("metadata/md5-cache/dev-lang");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("python-3.12.0_p20261101"),
+            "DESCRIPTION=snapshot\nEAPI=8\nSLOT=0\nPROPERTIES=live\n",
+        )
+        .unwrap();
+        let repo = crate::repo_open::open(root).unwrap();
+
+        assert_eq!(
+            tree_versions(&repo, "dev-lang", "python"),
+            [Version::parse("3.11.15").unwrap()]
         );
     }
 
