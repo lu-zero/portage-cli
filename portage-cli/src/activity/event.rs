@@ -113,6 +113,46 @@ pub struct ActivityPlanPkg {
     pub merge_root: ActivityMergeRoot,
 }
 
+/// One line a plan needs in the user's configuration before it can merge
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigChange {
+    /// The `/etc/portage` file or directory the line belongs in, e.g. `package.use`
+    pub file: Arc<str>,
+    pub atom: Arc<str>,
+    /// What follows the atom: USE flags, keywords, licenses; none for `package.unmask`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<Arc<str>>,
+}
+
+/// What stops a plan that no configuration line settles
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanProblemKind {
+    /// A USE flag demanded both on and off
+    UseConflict,
+    /// A planned package's `REQUIRED_USE` does not hold
+    RequiredUse,
+    /// A blocker between packages the plan keeps
+    Blocker,
+}
+
+/// One [`PlanProblemKind`] occurrence
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanProblem {
+    pub kind: PlanProblemKind,
+    /// The package it concerns
+    pub cpv: Arc<str>,
+    /// The flag, the failing `REQUIRED_USE` terms, or the blocker atom
+    pub detail: Arc<str>,
+}
+
+/// Everything a plan needs changed before it can merge
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigNeeds {
+    pub changes: Vec<ConfigChange>,
+    pub problems: Vec<PlanProblem>,
+}
+
 /// Severity for a [`ActivityEvent::Diagnostic`] (mirrors `tracing::Level`)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,6 +279,12 @@ pub enum ActivityEvent {
         reason: PlanFailure,
         /// What em printed as the error; a change block or per-atom warnings went to the terminal
         message: Arc<str>,
+        /// For `config_changes_needed`: the lines the change block asks for
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<ConfigChange>,
+        /// For `config_changes_needed`: what no configuration line settles
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        problems: Vec<PlanProblem>,
         at: f64,
     },
     /// A free-form diagnostic surfaced onto the bus

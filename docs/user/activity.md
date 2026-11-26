@@ -175,6 +175,16 @@ session starts sends one `plan_failed` event instead, with a `reason` and the
 | `no_valid_atoms` | no requested atom parsed or named a package |
 | `other` | any other error before the merge started |
 
+A `config_changes_needed` event also lists the change block as data. `changes` holds one
+entry per line it asks for (`file` is the `/etc/portage` file or directory, `tokens` what
+follows the atom). `problems` holds what no line settles: `kind` is `use_conflict`,
+`required_use` or `blocker`, with the package as `cpv` and the flag, the failing
+`REQUIRED_USE` terms or the blocker atom as `detail`. Either is left out when empty:
+
+```json
+{"v":1,"event":"plan_failed","reason":"config_changes_needed","changes":[{"file":"package.use","atom":">=app-misc/boom-1:0","tokens":["foo"]},{"file":"package.accept_keywords","atom":"=app-misc/bang-1:0","tokens":["**"]}],…}
+```
+
 The fd is duplicated, not taken over: every merge of a multi-step run (`crossdev
 --setup`, `toolchain --setup`, `stages`) writes to it. Such a run also reports its steps,
 under a run `job_id` that each step's merge session carries as `parent_job_id`:

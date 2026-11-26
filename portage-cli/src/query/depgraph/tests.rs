@@ -711,6 +711,16 @@ fn a_target_use_requirement_picks_a_version_with_the_flag_and_asks_for_it() {
         outcome.plan_listed,
         "a quiet run still lists a plan that needs config changes, as emerge does"
     );
+    let change = |c: &crate::activity::ConfigChange| {
+        let tokens: Vec<&str> = c.tokens.iter().map(|t| &**t).collect();
+        (c.file.to_string(), c.atom.to_string(), tokens.join(" "))
+    };
+    let changes: Vec<_> = outcome.config_needs.changes.iter().map(change).collect();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].0, "package.use");
+    assert!(changes[0].1.contains("app-misc/flagged"), "{changes:?}");
+    assert_eq!(changes[0].2, "foo");
+    assert!(outcome.config_needs.problems.is_empty());
 }
 
 #[test]
@@ -850,6 +860,17 @@ fn a_keyword_dropped_dependency_is_not_installable() {
         "plan was {planned:?}"
     );
     assert_eq!(outcome.exit_code, 1);
+    let files: Vec<&str> = outcome
+        .config_needs
+        .changes
+        .iter()
+        .map(|c| &*c.file)
+        .collect();
+    assert!(
+        files.contains(&"package.accept_keywords"),
+        "{:?}",
+        outcome.config_needs
+    );
 }
 
 #[test]

@@ -205,30 +205,43 @@ pub(super) fn report(candidates: &[AutounmaskCandidate], applied_in_memory: bool
     }
 }
 
+/// Each change kind and the `/etc/portage` directory its lines go to
+const KINDS: [(&str, &str); 5] = [
+    ("keywords", "package.accept_keywords"),
+    ("unmask", "package.unmask"),
+    ("license", "package.license"),
+    ("properties", "package.properties"),
+    ("restrict", "package.accept_restrict"),
+];
+
 /// Write autounmask entries to the appropriate files under `portage_dir`
 /// (`portage_dir` is e.g. `/etc/portage`).
 pub(super) fn write(
     candidates: &[AutounmaskCandidate],
     portage_dir: &Utf8Path,
 ) -> anyhow::Result<()> {
-    write_kind(
-        candidates,
-        "keywords",
-        &portage_dir.join("package.accept_keywords"),
-    )?;
-    write_kind(candidates, "unmask", &portage_dir.join("package.unmask"))?;
-    write_kind(candidates, "license", &portage_dir.join("package.license"))?;
-    write_kind(
-        candidates,
-        "properties",
-        &portage_dir.join("package.properties"),
-    )?;
-    write_kind(
-        candidates,
-        "restrict",
-        &portage_dir.join("package.accept_restrict"),
-    )?;
+    for (kind, dir) in KINDS {
+        write_kind(candidates, kind, &portage_dir.join(dir))?;
+    }
     Ok(())
+}
+
+/// The lines [`write`] would add, for the activity outputs
+pub(super) fn config_changes(
+    candidates: &[AutounmaskCandidate],
+) -> Vec<crate::activity::ConfigChange> {
+    KINDS
+        .into_iter()
+        .flat_map(|(kind, file)| {
+            build_entries(candidates, kind).into_iter().map(move |e| {
+                crate::activity::ConfigChange {
+                    file: file.into(),
+                    atom: e.atom.into(),
+                    tokens: e.tokens.into_iter().map(Into::into).collect(),
+                }
+            })
+        })
+        .collect()
 }
 
 fn write_kind(

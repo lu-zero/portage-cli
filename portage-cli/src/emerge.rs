@@ -289,6 +289,10 @@ fn report_plan_failure(
     e: &anyhow::Error,
 ) {
     let reason = plan_failure(e);
+    let needs = e
+        .downcast_ref::<error::ConfigChangesNeeded>()
+        .map(|c| c.0.clone())
+        .unwrap_or_default();
     let bus = match bus {
         Some(bus) => bus,
         None => {
@@ -312,6 +316,8 @@ fn report_plan_failure(
         parent_job_id: session.parent_job_id.as_deref().map(Into::into),
         reason,
         message: crate::style::render_error_chain(e).into(),
+        changes: needs.changes,
+        problems: needs.problems,
         at: crate::activity::ActivityEvent::now(),
     });
 }
@@ -690,7 +696,7 @@ async fn emerge_atoms_inner(
     // or a PMS 8.3.2 hard blocker). The block was already printed; quiet exit 1.
     // Checked before `--pretend` so `-p`/`-a` match a real run.
     if outcome.exit_code != 0 {
-        return Err(error::ConfigChangesNeeded.into());
+        return Err(error::ConfigChangesNeeded(outcome.config_needs).into());
     }
 
     if outcome.plan.is_empty() {
@@ -1589,7 +1595,7 @@ mod tests {
                 PlanFailure::UnsatisfiableTarget,
             ),
             (
-                error::ConfigChangesNeeded.into(),
+                error::ConfigChangesNeeded(Default::default()).into(),
                 PlanFailure::ConfigChangesNeeded,
             ),
             (error::NoValidAtoms.into(), PlanFailure::NoValidAtoms),

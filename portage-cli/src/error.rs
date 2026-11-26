@@ -10,7 +10,7 @@ pub use anyhow::Result;
 /// step context, that context is still shown.
 #[derive(Debug, thiserror::Error)]
 #[error("USE/mask changes are required to proceed (see above)")]
-pub struct ConfigChangesNeeded;
+pub struct ConfigChangesNeeded(pub crate::activity::ConfigNeeds);
 
 /// No atom on the command line resolved to anything mergeable/queryable
 ///

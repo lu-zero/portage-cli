@@ -21,7 +21,8 @@ pub use candy::CandySink;
 pub use emergelog::EmergeLogSink;
 pub use event::{
     ACTIVITY_EVENT_VERSION, ActivityEvent, ActivityMergeRoot, ActivityMode, ActivityPlanPkg,
-    ActivitySessionOpts, DiagnosticLevel, PhaseTiming, PkgKind, PlanFailure, SessionFlags,
+    ActivitySessionOpts, ConfigChange, ConfigNeeds, DiagnosticLevel, PhaseTiming, PkgKind,
+    PlanFailure, PlanProblem, PlanProblemKind, SessionFlags,
 };
 pub use history::{
     DurationStore, Eta, EtaPkg, HistoryRecord, HistorySink, estimate_remaining,

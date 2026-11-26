@@ -252,6 +252,13 @@ pub(super) fn assemble(
         || !dep_conflicts.is_empty()
         || conflicts::is_hard_conflict(&classified)
         || !ru_violations.is_empty();
+    let config_needs = config_needs(
+        &use_change_entries,
+        &[&dropped_autounmask, &widened_autounmask_candidates],
+        &use_conflicts,
+        &classified,
+        &ru_violations,
+    );
 
     let plan_listed = !quiet || not_installable;
     if plan_listed {
@@ -595,6 +602,7 @@ pub(super) fn assemble(
         broot_snapshot: Some(broot_snapshot),
         vdb_snapshots: Some(vdb_snapshots),
         unmerges,
+        config_needs,
         #[cfg(test)]
         masked_installed,
         #[cfg(test)]
@@ -604,4 +612,55 @@ pub(super) fn assemble(
     // usually exits right after: free them off the caller's path.
     std::thread::spawn(move || drop((data, provider)));
     Ok(outcome)
+}
+
+/// The change block as data: the lines it asks for, and what no line settles
+fn config_needs(
+    use_changes: &[package_use::PackageUseEntry],
+    autounmask: &[&[repo::AutounmaskCandidate]],
+    use_conflicts: &[package_use::UseConflict],
+    blockers: &[conflicts::ClassifiedBlocker],
+    required_use: &[portage_resolve::required_use::RequiredUseViolation],
+) -> crate::activity::ConfigNeeds {
+    use crate::activity::{ConfigChange, PlanProblem, PlanProblemKind};
+    let use_lines = use_changes
+        .iter()
+        .flat_map(|e| &e.lines)
+        .map(|l| ConfigChange {
+            file: "package.use".into(),
+            atom: l.atom.as_str().into(),
+            tokens: l.flags.iter().map(|f| f.as_str().into()).collect(),
+        });
+    let mut changes: Vec<ConfigChange> = use_lines.collect();
+    // A candidate can be both dropped and widened; the event lists each line once.
+    for change in autounmask
+        .iter()
+        .flat_map(|c| autounmask::config_changes(c))
+    {
+        if !changes.contains(&change) {
+            changes.push(change);
+        }
+    }
+    let conflicts = use_conflicts.iter().map(|c| PlanProblem {
+        kind: PlanProblemKind::UseConflict,
+        cpv: format!("{}-{}", c.package.cpn(), c.version).into(),
+        detail: c.flag.as_str().into(),
+    });
+    let hard_blockers = blockers
+        .iter()
+        .filter(|b| conflicts::is_hard_conflict(std::slice::from_ref(*b)))
+        .map(|b| PlanProblem {
+            kind: PlanProblemKind::Blocker,
+            cpv: format!("{}-{}", b.hit.owner.cpn(), b.hit.owner_version).into(),
+            detail: b.hit.atom.to_string().into(),
+        });
+    let unsatisfied = required_use.iter().map(|v| PlanProblem {
+        kind: PlanProblemKind::RequiredUse,
+        cpv: v.cpv.to_string().into(),
+        detail: v.unsatisfied.join(" ").into(),
+    });
+    crate::activity::ConfigNeeds {
+        changes,
+        problems: conflicts.chain(hard_blockers).chain(unsatisfied).collect(),
+    }
 }

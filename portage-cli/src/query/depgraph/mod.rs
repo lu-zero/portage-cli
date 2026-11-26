@@ -171,6 +171,8 @@ pub struct DepgraphOutcome {
     /// Installed packages the merge will unmerge to satisfy blockers (PMS 8.3.2).
     /// Strong `!!` entries run before the merge loop; weak `!` after.
     pub unmerges: Vec<portage_resolve::conflicts::PlannedUnmerge>,
+    /// What the plan needs changed before it can merge, when `exit_code` is `1`
+    pub config_needs: crate::activity::ConfigNeeds,
     /// Installed packages the plan leaves in place although policy masks them,
     /// in the order they were reported. The same list is printed before `Total:`.
     #[cfg(test)]
