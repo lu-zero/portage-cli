@@ -88,7 +88,6 @@ file, version atoms and `package.env` per toolchain open).
 | Release: portage-atom 0.12.0 and the rest published 2026-10-27 (cf2e7825) | ✅ | `release.sh` |
 | Merge path residuals: more of `run_phase`, the missing-profile policy | 🟡 | [[merge-path-tidy-up]] |
 | Tests for spec pins: newest keyworded version in the pin, host mask/unmask of the cross category | 🔴 later | review 2026-10-22 |
-| `env_lines` writes `KEY="value"` unescaped (spec values with `"`/`$`): think it through | 🔴 | review 2026-10-22 |
 | `ProfileStack::build_in` parses repos.conf for every profile (malformed one now fails all): think it through | 🔴 | review 2026-10-22 |
 | One resolved Portage config: `Settings` landed 2026-10-23 (envvar, --info, resolver, merge protection); build env seeding waits on FEATURES parity | 🟡 | [[portage-config-layering]], [[features-parity]] |
 | `config_changes_needed` events carry no change list; a failed build renders three times on stderr | 🔴 later | review 2026-10-25 |

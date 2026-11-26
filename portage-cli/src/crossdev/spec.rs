@@ -430,21 +430,46 @@ impl SysrootSpec {
                 "LLVM slot {slot} is not a major version"
             );
         }
-        for (key, value) in &self.make_conf {
-            let valid_name = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            ensure!(valid_name, "make-conf: {key:?} is not a variable name");
-            ensure!(
-                !RESERVED_MAKE_CONF.contains(&key.as_str()),
-                "make-conf: {key} is set by the spec's tuple or cflags"
-            );
-            ensure!(
-                !value.contains(['"', '\n']),
-                "make-conf: the value of {key} has a quote or a newline"
-            );
+        check_assignments("make-conf", &self.make_conf)?;
+        check_value("spec", "cflags", &self.cflags)?;
+        if let Some(key) = self
+            .make_conf
+            .keys()
+            .find(|k| RESERVED_MAKE_CONF.contains(&k.as_str()))
+        {
+            bail!("make-conf: {key} is set by the spec's tuple or cflags");
+        }
+        if let Some(t) = gcc {
+            check_assignments("toolchain.gcc.env", &t.env)?;
+        }
+        if let Some(t) = clang {
+            check_assignments("toolchain.clang.env", &t.env)?;
         }
         Ok(())
     }
+}
+
+/// Refuse what cannot be written as `KEY="value"` into `make.defaults` and a bash `env` file
+///
+/// `$VAR` references stay: both expand them alike. A quote, backslash or newline would end
+/// or bend the quoting, and a command substitution runs only in the env file.
+fn check_assignments(table: &str, vars: &BTreeMap<String, String>) -> Result<()> {
+    for (key, value) in vars {
+        let valid_name = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        ensure!(valid_name, "{table}: {key:?} is not a variable name");
+        check_value(table, key, value)?;
+    }
+    Ok(())
+}
+
+/// Refuse a value that would end or run code inside the `KEY="value"` line it is written as
+fn check_value(table: &str, key: &str, value: &str) -> Result<()> {
+    ensure!(
+        !value.contains(['"', '\\', '\n', '`']) && !value.contains("$("),
+        "{table}: the value of {key} has a quote, a backslash, a newline or a command"
+    );
+    Ok(())
 }
 
 impl GccToolchain {
@@ -934,11 +959,39 @@ exceptions.gcc = ["sys-libs/glibc", "sys-devel/gcc"]
         for (table, why) in [
             ("CFLAGS = \"-O2\"", "set by the spec"),
             ("\"A-B\" = \"x\"", "not a variable name"),
-            ("X = 'a\"b'", "quote or a newline"),
+            ("X = 'a\"b'", "has a quote"),
+            ("X = '$(id)'", "or a command"),
         ] {
             let err = load_text(&with(table)).unwrap_err();
             assert!(format!("{err:#}").contains(why), "{table}: {err:#}");
         }
+        let spec = load_text(&with("CXXFLAGS = \"${CFLAGS}\"")).unwrap();
+        assert_eq!(spec.make_conf["CXXFLAGS"], "${CFLAGS}");
+    }
+
+    #[test]
+    fn a_toolchain_env_value_that_would_run_in_an_env_file_is_refused() {
+        let gnu = builtin("riscv64-unknown-linux-gnu", false)
+            .to_toml()
+            .unwrap();
+        let bad = gnu.replace(
+            "CC = \"riscv64-unknown-linux-gnu-gcc\"",
+            "CC = \"`touch /tmp/x`gcc\"",
+        );
+        assert_ne!(bad, gnu, "the fixture must carry the builtin CC");
+        let err = load_text(&bad).unwrap_err();
+        assert!(format!("{err:#}").contains("toolchain.gcc.env"), "{err:#}");
+    }
+
+    #[test]
+    fn a_cflags_value_that_would_end_its_make_conf_line_is_refused() {
+        let gnu = builtin("riscv64-unknown-linux-gnu", false)
+            .to_toml()
+            .unwrap();
+        let cflags = gnu.lines().find(|l| l.starts_with("cflags = ")).unwrap();
+        let bad = gnu.replace(cflags, "cflags = \"-O2 $(touch /tmp/x)\"");
+        let err = load_text(&bad).unwrap_err();
+        assert!(format!("{err:#}").contains("cflags"), "{err:#}");
     }
 
     #[test]
