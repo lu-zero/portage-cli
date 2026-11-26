@@ -1400,8 +1400,8 @@ pub(super) fn total_line(
 
 /// Build the 7-char status field that follows `[ebuild ` in the merge list,
 /// placing each action letter at the fixed column portage uses so columns line
-/// up across rows: `N`/`NS` (new / new slot), `R` (reinstall), `U`/`D`
-/// (upgrade / downgrade).
+/// up across rows: `N`/`NS` (new / new slot), `R` (reinstall), `U` (upgrade),
+/// `UD` (a downgrade, which is also a new version for the slot).
 fn status_field(tag: &str, forced_rebuild: bool) -> String {
     let mut f = [b' '; 7];
     // Portage's lowercase `r` (forced rebuild, e.g. a slot-operator `:=`
@@ -1417,8 +1417,7 @@ fn status_field(tag: &str, forced_rebuild: bool) -> String {
         }
         "R" => f[2] = b'R',
         "U" => f[4] = b'U',
-        "D" => f[5] = b'D',
-        "UD" => {
+        "D" => {
             f[4] = b'U';
             f[5] = b'D';
         }
@@ -2278,6 +2277,13 @@ fn render_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_downgrade_fills_the_upgrade_column_too() {
+        // `emerge -p =sys-libs/zlib-<older>` prints `[ebuild     UD ]`.
+        assert_eq!(status_field("D", false), "    UD ");
+        assert_eq!(status_field("U", false), "    U  ");
+    }
 
     // Call [`flag_token`] with the given comparison state, returning the
     // rendered token with ANSI escapes stripped so the marker matrix is

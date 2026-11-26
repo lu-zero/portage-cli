@@ -98,8 +98,8 @@ gets silently-kept root targets from target classification. `em -puD
 ## Open
 
 - **Display.** emerge marks a downgrade `UD`; `em`'s `action_tag` returns
-  `D`, so the plan shows ` D`. The renderer already handles `UD`. Predates
-  this change.
+  `D`, so the plan shows ` D`. **Fixed 2026-11-26:** `status_field` renders
+  `D` as `UD`, matching `emerge -p =sys-libs/zlib-1.3.1-r1`.
 - The warning has tests in `query/depgraph/tests.rs`, including the slot-upgrade skip (`6f6beefc`).
 - **Measured after review:** a masked `@world` member (`app-misc/tmux`)
   is downgraded by emerge under `-n`, `-u`, `-uD` and plain `@world`;
