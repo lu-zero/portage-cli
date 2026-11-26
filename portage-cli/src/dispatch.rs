@@ -118,6 +118,10 @@ impl RunAsync<&cli::Cli> for EbuildArgs {
         let repo_override = repo_override.as_deref();
         let roots = cli.roots();
         let broot = cli.host_roots();
+        let extra_path = roots
+            .eprefix()
+            .map(crate::setup::borrowed_path)
+            .unwrap_or_default();
         ebuild::run(
             &self.ebuild_path,
             &self.phase,
@@ -130,7 +134,7 @@ impl RunAsync<&cli::Cli> for EbuildArgs {
                 eprefix: roots.build_eprefix(),
                 broot: Some(broot.merge_root()),
                 self_contained_bootstrap: false,
-                extra_path: &[],
+                extra_path: &extra_path,
             },
         )
         .await

@@ -251,8 +251,8 @@ pub struct RootContext<'a> {
     /// Directories ahead of the sanitised phase `PATH` ([`portage_repo::phase_path_dirs`]),
     /// resolved by the caller
     ///
-    /// Empty for every build but `em setup --local`'s own, which has to reach the host tools a
-    /// still-empty prefix borrows.
+    /// Empty except under a `--local` prefix, which reaches the host tools `em setup --local`
+    /// found it has to borrow.
     pub extra_path: &'a [Utf8PathBuf],
 }
 

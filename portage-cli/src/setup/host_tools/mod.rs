@@ -9,15 +9,15 @@
 //! `--version` banner says so, never because of where it lives. Linux hosts
 //! pass on their own `PATH` without any of the fallback machinery below.
 //!
-//! Private to `setup`: the system-specific search in [`system`] is reachable
-//! from nowhere else, and only `em setup --local` ever relaxes the phase
-//! `PATH` this way.
+//! `em setup --local` decides what to borrow and records it in the prefix; every later
+//! merge into that prefix reads the record back ([`borrowed_path`]). The prefix's own
+//! `usr/bin` stays ahead of it, so a tool the prefix has built wins over the host's.
 
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "generic.rs")]
 mod system;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 
 /// A tool the first `--local` merges cannot proceed without
@@ -114,11 +114,60 @@ fn farm_dir() -> Utf8PathBuf {
     crate::xdg::em_state_dir().join("bootstrap-bin")
 }
 
+/// The record of what a `--local` prefix borrows, under its `EPREFIX`
+const RECORD: &str = "var/lib/em/borrowed-path";
+
+/// Record `dirs` as what merges into `eprefix` borrow; none clears the record
+pub(super) fn record(eprefix: &Utf8Path, dirs: &[Utf8PathBuf]) -> Result<()> {
+    let path = eprefix.join(RECORD);
+    if dirs.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text: String = dirs.iter().map(|d| format!("{d}\n")).collect();
+    std::fs::write(&path, text)?;
+    Ok(())
+}
+
+/// The host directories `em setup --local` found merges into `eprefix` must reach
+pub(crate) fn borrowed_path(eprefix: &Utf8Path) -> Vec<Utf8PathBuf> {
+    let Ok(text) = std::fs::read_to_string(eprefix.join(RECORD)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(Utf8PathBuf::from)
+        .collect()
+}
+
+/// What a sandbox must show for [`borrowed_path`] to work: each directory, and the
+/// directory of every link target inside one (the farm points anywhere on the host)
+pub(crate) fn borrowed_trees(eprefix: &Utf8Path) -> Vec<Utf8PathBuf> {
+    let dirs = borrowed_path(eprefix);
+    let targets: Vec<Utf8PathBuf> = dirs
+        .iter()
+        .filter_map(|d| d.read_dir_utf8().ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.path().canonicalize_utf8().ok())
+        .filter_map(|target| target.parent().map(Utf8Path::to_path_buf))
+        .collect();
+    dirs.into_iter().chain(targets).collect()
+}
+
 /// Verify every hard prerequisite resolves, and return the directories to put
-/// ahead of the phase `PATH` — `extra_path` as given, plus the farm when some
-/// tool was only reachable outside it.
+/// ahead of the phase `PATH` — `extra_path` made absolute, since it is recorded for
+/// later runs from any cwd, plus the farm when some tool was only reachable outside it.
 pub(super) fn check(extra_path: &[Utf8PathBuf]) -> Result<Vec<Utf8PathBuf>> {
-    let mut dirs = extra_path.to_vec();
+    let mut dirs = extra_path
+        .iter()
+        .map(|d| camino::absolute_utf8(d).with_context(|| format!("--extra-path {d}")))
+        .collect::<Result<Vec<_>>>()?;
     let mut farmed = false;
     for tool in HARD {
         if resolve(tool, &dirs).is_some() {
@@ -307,5 +356,34 @@ mod tests {
         let msg = missing(SED);
         assert!(msg.contains("no usable sed"), "{msg}");
         assert!(msg.contains("--extra-path"), "{msg}");
+    }
+
+    #[test]
+    fn the_record_round_trips_and_an_empty_one_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let eprefix = Utf8Path::from_path(dir.path()).unwrap();
+        let dirs = [eprefix.join("farm"), Utf8PathBuf::from("/opt/gnu/bin")];
+        record(eprefix, &dirs).unwrap();
+        assert_eq!(borrowed_path(eprefix), dirs);
+        record(eprefix, &[]).unwrap();
+        assert!(borrowed_path(eprefix).is_empty());
+        assert!(!eprefix.join(RECORD).exists());
+    }
+
+    #[test]
+    fn a_sandbox_sees_where_the_farm_links_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Utf8Path::from_path(dir.path())
+            .unwrap()
+            .canonicalize_utf8()
+            .unwrap();
+        let farm = base.join("farm");
+        let gnu = base.join("home/bin");
+        fake_tool(&gnu, "gsed", "sed (GNU sed) 4.9");
+        std::fs::create_dir_all(&farm).unwrap();
+        std::os::unix::fs::symlink(gnu.join("gsed"), farm.join("sed")).unwrap();
+        record(&base, std::slice::from_ref(&farm)).unwrap();
+
+        assert_eq!(borrowed_trees(&base), [farm, gnu]);
     }
 }

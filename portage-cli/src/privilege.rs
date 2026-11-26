@@ -222,8 +222,6 @@ pub struct WorkerArgs<'a> {
     /// See `ebuild::RootContext::self_contained_bootstrap`
     pub self_contained_bootstrap: bool,
     /// See `ebuild::RootContext::extra_path`, `:`-joined
-    ///
-    /// Empty for all but `em setup --local`'s own merge.
     pub extra_path: &'a str,
     pub binpkg: Option<&'a str>,
     /// `binpkg`'s origin forces cryptographic signature verification
@@ -645,6 +643,10 @@ mod hakoniwa {
         }
         if let Some(eprefix) = roots.eprefix() {
             bind_rw(container, eprefix.as_str());
+            let borrowed = crate::setup::borrowed_trees(eprefix);
+            for path in ro_binds(borrowed.iter().map(|p| p.as_str())) {
+                bind_ro(container, path);
+            }
         }
         bind_rw(container, "/tmp");
         bind_rw(container, "/var/tmp");

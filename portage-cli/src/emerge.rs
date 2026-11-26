@@ -180,7 +180,7 @@ pub(crate) struct EmergeOpts<'a> {
     pub extra_aliases: &'a [portage_repo::RepoEntry],
     /// Directories ahead of the sanitised build `PATH`
     ///
-    /// Empty for every merge but `em setup --local`'s own — see `setup::host_tools`.
+    /// Empty to use what `em setup --local` recorded for the prefix, if any.
     pub extra_path: &'a [camino::Utf8PathBuf],
     /// Force widened candidate supply even without an active `--target`
     ///
@@ -438,6 +438,15 @@ async fn emerge_atoms_inner(
         roots.with_target_only_installed_view()
     } else {
         roots
+    };
+    // `em setup --local` passes its fresh check; every later merge reads what it recorded.
+    let borrowed;
+    let extra_path = match roots.eprefix() {
+        Some(eprefix) if extra_path.is_empty() => {
+            borrowed = crate::setup::borrowed_path(eprefix);
+            &borrowed[..]
+        }
+        _ => extra_path,
     };
     // `Cli::host_roots()` (not `roots`): stays overlay-aware under `--target`
     // substitution, so a `MergeRoot::Host` entry's `-p` display matches its

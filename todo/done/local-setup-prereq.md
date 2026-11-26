@@ -156,9 +156,10 @@ value, one code path. User-supplied dirs are also searched as candidates, so
   (`hprefixify`, glibc). The carrier makes it a one-line opt-in when that
   is wanted.
 
-## Known limitation (record, don't solve)
+## Known limitation — resolved 2026-11-26
 
-Under the Linux hakoniwa backend the XDG farm dir sits outside the targeted
-bind set. Irrelevant today — Linux hosts stop at rung 2 with their own GNU
-tools, macOS uses pseudoroot's full-FS view — but it is where this bites first
-if the farm ever becomes load-bearing on Linux.
+The note above had it wrong: setup's own merges never run under hakoniwa. The
+real gap was that the farm stopped at setup. Setup now records the borrowed
+dirs in `${EPREFIX}/var/lib/em/borrowed-path`; every later merge and `em
+ebuild` reads it, and hakoniwa binds those dirs and their link targets
+read-only. Verified live with a probe ebuild under `EM_PRIVILEGE=hakoniwa`.

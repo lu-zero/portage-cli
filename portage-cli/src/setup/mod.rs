@@ -27,6 +27,8 @@ mod repo;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 
+pub(crate) use host_tools::{borrowed_path, borrowed_trees};
+
 use crate::util::write_if_absent;
 use portage_resolve::Roots;
 
@@ -273,6 +275,9 @@ pub async fn run(cli: &crate::cli::Cli, args: &crate::cli::SetupArgs) -> Result<
         _ => Vec::new(),
     };
     bootstrap_mode(&roots, mode)?;
+    if let (Mode::Local, Some(eprefix)) = (mode, roots.eprefix()) {
+        host_tools::record(eprefix, &extra_path)?;
+    }
     // `--local` needs its own resolvable repo + profile + bootstrap
     // `package.provided` *before* the baselayout merge below — without a
     // repo, that merge can't resolve `sys-apps/baselayout` at all on a host

@@ -37,8 +37,6 @@ pub(crate) struct MergePlanRequest<'a> {
     pub merge_flags: &'a cli::MergeFlags,
     pub globals: &'a cli::Cli,
     /// Directories to put ahead of the sanitised build `PATH`, resolved by the caller
-    ///
-    /// Only `em setup --local` has any (see its `--extra-path`).
     pub extra_path: &'a [camino::Utf8PathBuf],
     /// When set, each successful package gets a completion marker under this
     /// job id (see `maint::resume`) so `-r` can skip finished work.
