@@ -583,11 +583,8 @@ impl ActivitySink for HumanStdoutSink {
                         });
                     }
                 } else {
-                    // Failures always surface, even under `-q` — real emerge
-                    // never silences errors on `--quiet`, only progress info.
+                    // The merge driver prints the failure itself, `-q` or not, with its log excerpt.
                     self.erase_status(job_id);
-                    let why = error.as_deref().unwrap_or("(no message)");
-                    crate::style::print_failure_banner(format_args!(">>> failed: {cpv}: "), why);
                 }
                 if !self.quiet {
                     self.draw_status(job_id);

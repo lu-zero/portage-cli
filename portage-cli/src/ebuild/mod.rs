@@ -1525,6 +1525,10 @@ impl PackageSetup {
 
         if let (Some(wd), Some(subs)) = (work_dir, group.clean_subs()) {
             clean_stale_tree(wd, subs, &features);
+            // A new attempt starts its own log, as Portage's does; the install worker continues one.
+            if !matches!(group, PhaseGroup::Install) {
+                let _ = std::fs::remove_file(wd.join("build.log"));
+            }
         }
 
         if let (Some(wd), Some(bp)) = (work_dir, binpkg) {
@@ -1794,7 +1798,7 @@ fn preset_replacing_versions(
 ///
 /// `run_phase` only adds to `work`, `image`, `temp` and `homedir`, so a stale
 /// `${D}` would otherwise be merged. `FEATURES=keepwork` and `keeptemp` are
-/// honoured; `build.log` and the helper shims stay.
+/// honoured; the helper shims stay.
 fn clean_stale_tree(
     wd: &Utf8Path,
     subs: &[&'static str],

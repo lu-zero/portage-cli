@@ -16,8 +16,37 @@ use crate::query;
 /// One package's merge failure, for the end-of-run report
 struct MergeFailure {
     cpv: String,
-    log: camino::Utf8PathBuf,
-    cause: String,
+    /// The build log, for a failed source build
+    log: Option<camino::Utf8PathBuf>,
+}
+
+/// Build-log lines a failure shows when the build's own output never reached the terminal
+const FAILURE_LOG_TAIL: usize = 20;
+
+/// The end of `log` a failure report shows: none when the build output was on the terminal
+/// or `-q` asked for less, the whole log under `-v`, else its last [`FAILURE_LOG_TAIL`] lines
+fn failure_log_excerpt(
+    log: &camino::Utf8Path,
+    output_hidden: bool,
+    globals: &cli::Cli,
+) -> Vec<String> {
+    if !output_hidden || globals.quiet() {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(log) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let keep = if globals.verbose() > 0 {
+        lines.len()
+    } else {
+        FAILURE_LOG_TAIL
+    };
+    lines[lines.len().saturating_sub(keep)..]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
 }
 
 /// Caller-facing inputs to [`run_merge_plan`] — keeps the public surface a
@@ -742,24 +771,25 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
     }
 
     let fail_verb = if fetchonly { "fetch" } else { "merge" };
-    crate::console::suspend(|| {
-        eprintln!("\n>>> {} package(s) failed to {fail_verb}:", failures.len());
-        for f in &failures {
-            crate::style::ewarn_sub_bullet!("{}", f.cpv);
-            for line in f.cause.lines() {
-                eprintln!("      {line}");
+    // Each failure printed its cause when it happened; like emerge, list them again only
+    // when there is more than one to find, or the run carried on past them.
+    if failures.len() > 1 || merge_flags.keep_going {
+        crate::console::suspend(|| {
+            eprintln!("\n>>> {} package(s) failed to {fail_verb}:", failures.len());
+            for f in &failures {
+                match &f.log {
+                    Some(log) => crate::style::ewarn_sub_bullet!("{}, log: {log}", f.cpv),
+                    None => crate::style::ewarn_sub_bullet!("{}", f.cpv),
+                }
             }
-            if f.log.exists() {
-                eprintln!("      log: {}", f.log);
+            if merged > 0 || skipped > 0 {
+                eprintln!(
+                    "    ({merged} ok, {skipped} already installed, {} failed of {total})",
+                    failures.len()
+                );
             }
-        }
-        if merged > 0 || skipped > 0 {
-            eprintln!(
-                "    ({merged} ok, {skipped} already installed, {} failed of {total})",
-                failures.len()
-            );
-        }
-    });
+        });
+    }
     bail!(
         "{} of {total} package(s) failed to {fail_verb}",
         failures.len()
@@ -1016,7 +1046,13 @@ fn record_package_outcome(
             // unreadable line — reused for every rendering of this failure
             // below (console, activity event, end-of-run summary).
             let rendered = crate::style::render_error_chain(&e);
-            crate::style::print_failure_banner(
+            let log = build_failure(&e).1.cloned();
+            let excerpt = log
+                .as_deref()
+                .map(|l| failure_log_excerpt(l, flags.quiet, run.globals))
+                .unwrap_or_default();
+            crate::style::print_failure_report(
+                &excerpt,
                 format_args!(">>> Failed to {fail_verb} {} — ", planned.cpv),
                 &rendered,
             );
@@ -1030,11 +1066,7 @@ fn record_package_outcome(
             );
             failures.push(MergeFailure {
                 cpv: planned.cpv.to_string(),
-                log: run
-                    .work_base
-                    .join(planned.cpv.to_string())
-                    .join("build.log"),
-                cause: rendered,
+                log,
             });
             flags.keep_going
         }
@@ -1175,8 +1207,7 @@ async fn run_due_unmerges(
             );
             failures.push(MergeFailure {
                 cpv: u.cpv.to_string(),
-                log: camino::Utf8PathBuf::new(),
-                cause: rendered,
+                log: None,
             });
             if u.order == portage_resolve::conflicts::UnmergeOrder::BeforeBlocker {
                 keep_going = false;
@@ -1337,10 +1368,13 @@ async fn merge_sequential(run: &MergeRun<'_>) -> (usize, usize, Vec<MergeFailure
         }
     }
     if let Err(e) = merge_gate.finish(run.work_base).await {
+        crate::style::print_failure_banner(
+            format_args!(">>> preserve-libs failed — "),
+            &crate::style::render_error_chain(&e),
+        );
         failures.push(MergeFailure {
             cpv: "(preserve-libs)".to_string(),
-            log: camino::Utf8PathBuf::new(),
-            cause: crate::style::render_error_chain(&e),
+            log: None,
         });
     }
     (merged, skipped, failures)
@@ -1675,7 +1709,7 @@ async fn merge_parallel(
                     &mut merged,
                     &mut failures,
                 );
-                if !keep_going {
+                if !keep_going && !stop_new {
                     stop_new = true;
                     crate::style::error_line!(
                         "stopping new builds (pass --keep-going to continue past failures)"
@@ -1697,18 +1731,20 @@ async fn merge_parallel(
                     );
                     failures.push(MergeFailure {
                         cpv: cpv.to_string(),
-                        log: camino::Utf8PathBuf::new(),
-                        cause: rendered,
+                        log: None,
                     });
                 }
             }
         }
     }
     if let Err(e) = merge_gate.finish(run.work_base).await {
+        crate::style::print_failure_banner(
+            format_args!(">>> preserve-libs failed — "),
+            &crate::style::render_error_chain(&e),
+        );
         failures.push(MergeFailure {
             cpv: "(preserve-libs)".to_string(),
-            log: camino::Utf8PathBuf::new(),
-            cause: crate::style::render_error_chain(&e),
+            log: None,
         });
     }
     (merged, skipped, failures)
@@ -1717,6 +1753,32 @@ async fn merge_parallel(
 #[cfg(test)]
 mod build_failure_tests {
     use super::*;
+
+    #[test]
+    fn a_failure_shows_the_log_only_when_the_terminal_did_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = camino::Utf8Path::from_path(dir.path())
+            .unwrap()
+            .join("build.log");
+        let mut text: Vec<u8> = (1..=29)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        text.extend_from_slice(b"line \xff30\n");
+        std::fs::write(&log, text).unwrap();
+        let cli = |extra: &[&str]| {
+            let mut argv = vec!["em", "-1"];
+            argv.extend_from_slice(extra);
+            argv.push("app-misc/boom");
+            crate::cli::parse_cli(&argv)
+        };
+
+        let tail = failure_log_excerpt(&log, true, &cli(&[]));
+        assert_eq!(tail.len(), FAILURE_LOG_TAIL);
+        assert_eq!(tail.last().map(String::as_str), Some("line \u{fffd}30"));
+        assert_eq!(failure_log_excerpt(&log, true, &cli(&["-v"])).len(), 30);
+        assert!(failure_log_excerpt(&log, true, &cli(&["-q"])).is_empty());
+        assert!(failure_log_excerpt(&log, false, &cli(&[])).is_empty());
+    }
 
     #[test]
     fn a_source_build_error_yields_its_phase_and_log() {

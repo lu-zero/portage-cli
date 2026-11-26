@@ -435,9 +435,21 @@ fn split_edo_die(msg: &str) -> Option<(String, String)> {
 /// [`render_error_chain`]): `head` leads the first line, every further line
 /// prints beneath it, indented so the breakdown reads as subordinate.
 pub(crate) fn print_failure_banner(head: std::fmt::Arguments<'_>, message: &str) {
+    print_failure_report(&[], head, message);
+}
+
+/// [`print_failure_banner`] after `excerpt`, the build-log lines that explain it, as one write
+pub(crate) fn print_failure_report(
+    excerpt: &[String],
+    head: std::fmt::Arguments<'_>,
+    message: &str,
+) {
     crate::console::suspend(|| {
         use std::io::Write;
         let mut out = anstream::stderr();
+        for line in excerpt {
+            let _ = writeln!(out, " | {line}");
+        }
         let mut lines = message.lines();
         let _ = writeln!(out, "{head}{}", lines.next().unwrap_or_default());
         for line in lines {
