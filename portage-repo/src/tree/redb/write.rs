@@ -178,6 +178,7 @@ impl TreeWriter {
         let db = Database::open(&file).map_err(|e| in_file(&file, open_err(e, "another em")))?;
         check_schema(&db.begin_read().map_err(db_err)?, TREE_SCHEMA)
             .map_err(|e| db_err(format!("{file}: {e}")))?;
+        remove_staged(&file);
         Ok(Some(TreeWriter { db, file }))
     }
 
@@ -188,43 +189,139 @@ impl TreeWriter {
     /// Holds a lock on the parent directory throughout, since each import clears the staging name
     /// first, and refuses a database another import published meanwhile.
     pub fn import(location: &Utf8Path, update: TreeUpdate) -> io::Result<UpdateSummary> {
-        let parent = location
-            .parent()
-            .filter(|p| !p.as_str().is_empty())
-            .unwrap_or(Utf8Path::new("."));
-        std::fs::create_dir_all(parent)?;
-        let turn = std::fs::File::open(parent)?;
-        turn.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("another em is importing a repository into {parent}"),
-            ),
-            std::fs::TryLockError::Error(e) => e,
-        })?;
-        if super::tree_file(location).symlink_metadata().is_ok() {
+        let file = super::tree_file(location);
+        let _turn = import_turn(&file)?;
+        if file.symlink_metadata().is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{location}.redb was imported meanwhile; sync again to update it"),
             ));
         }
-        let tree = super::tree_file(&Utf8PathBuf::from(format!("{location}.importing")));
-        match std::fs::remove_file(&tree) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let db = Database::create(&tree).map_err(|e| db_err(format!("{tree}: {e}")))?;
-        let mut writer = TreeWriter {
-            db,
-            file: tree.clone(),
-        };
-        let summary = writer.apply(update);
-        drop(writer);
-        if summary.is_err() {
-            let _ = std::fs::remove_file(&tree);
-        }
-        let summary = summary?;
-        std::fs::rename(&tree, super::tree_file(location))?;
+        let (staged, summary) = stage(&file, update, None)?;
+        publish(&staged, &file)?;
         Ok(summary)
+    }
+
+    /// Whether the file has grown well past the data it holds: a sync copies pages all over the
+    /// file and splits leaves, which `compact` cannot merge back
+    pub fn wants_rewrite(&self) -> io::Result<bool> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        let stats = txn.stats().map_err(db_err)?;
+        txn.abort().map_err(db_err)?;
+        let live = stats.stored_bytes() + stats.metadata_bytes();
+        // A fresh import is ~1.25 times its data: large objects round up to whole pages.
+        Ok(std::fs::metadata(&self.file)?.len() > live * 3 / 2)
+    }
+
+    /// Write the stored commit again into a fresh file, as an import writes it: dense, in key
+    /// order, with dictionaries trained on the tree as it is now; the sync log is kept
+    pub fn rewrite(self) -> io::Result<()> {
+        // Rewritten where it is, so a symlink to it stays one.
+        let file = std::fs::canonicalize(&self.file)?;
+        let file =
+            Utf8PathBuf::from_path_buf(file).map_err(|p| db_err(format!("{p:?}: not UTF-8")))?;
+        let _turn = import_turn(&file)?;
+        let update = self.stored_update()?;
+        let log = self.sync_log()?;
+        let (staged, _) = stage(&file, update, Some(&log))?;
+        std::fs::set_permissions(&staged, std::fs::metadata(&file)?.permissions())?;
+        // Still open here, so no reader starts on the old file meanwhile.
+        publish(&staged, &file)
+    }
+
+    /// The stored commit as an update from nothing: every entry of its tree and every object
+    fn stored_update(&self) -> io::Result<TreeUpdate> {
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let meta = txn.open_table(META).map_err(db_err)?;
+        let text = |key: &str| -> io::Result<String> {
+            let value = meta.get(key).map_err(db_err)?;
+            let value = value.ok_or_else(|| db_err(format!("no {key} recorded")))?;
+            String::from_utf8(value.value().to_vec()).map_err(db_err)
+        };
+        let oid = |key: &str| -> io::Result<Oid> {
+            let mut oid = [0u8; 20];
+            hex::decode_to_slice(text(key)?, &mut oid).map_err(db_err)?;
+            Ok(oid)
+        };
+        let codecs = Arc::new(Codecs::load(
+            &txn.open_table(DICTS).map_err(db_err)?,
+            false,
+        )?);
+        let stored = Objects::open(&txn, &codecs)?;
+        let mut update = TreeUpdate {
+            from: None,
+            commit: oid("head")?,
+            tree: oid("tree")?,
+            commit_time: text("commit_time")?,
+            remote: text("remote")?,
+            signer: self.last_signer()?,
+            ..TreeUpdate::default()
+        };
+        let take = |oid: &Oid, objects: &mut HashMap<Oid, (ObjectKind, Vec<u8>)>| {
+            if objects.contains_key(oid) {
+                return Ok(());
+            }
+            let (kind, body) = stored
+                .get(oid)?
+                .ok_or_else(|| db_err(format!("object {} missing", hex::encode(oid))))?;
+            objects.insert(*oid, (ObjectKind::from_byte(kind)?, body));
+            Ok::<_, io::Error>(())
+        };
+        take(&update.commit, &mut update.objects)?;
+        let mut pending = vec![(String::new(), update.tree)];
+        while let Some((dir, tree)) = pending.pop() {
+            take(&tree, &mut update.objects)?;
+            let Some((_, body)) = update.objects.get(&tree) else {
+                continue;
+            };
+            let mut children = Vec::new();
+            for e in tree_entries(body) {
+                let name = std::str::from_utf8(e.name).map_err(db_err)?;
+                let mode = std::str::from_utf8(e.mode).ok();
+                let mode = mode.and_then(|m| u16::from_str_radix(m, 8).ok());
+                let mode = mode.ok_or_else(|| db_err(format!("{dir}/{name}: bad mode")))?;
+                let path = if dir.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{dir}/{name}")
+                };
+                children.push((path, TreeItem { mode, oid: *e.oid }));
+            }
+            for (path, item) in children {
+                match item.mode {
+                    MODE_TREE => pending.push((path.clone(), item.oid)),
+                    MODE_GITLINK => {}
+                    _ => take(&item.oid, &mut update.objects)?,
+                }
+                update.changes.push(PathChange {
+                    path,
+                    old: None,
+                    new: Some(item),
+                });
+            }
+        }
+        Ok(update)
+    }
+
+    /// Every `sync_log` record, by sequence number
+    fn sync_log(&self) -> io::Result<Vec<(u64, Vec<u8>)>> {
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let log = txn.open_table(SYNC_LOG).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in log.iter().map_err(db_err)? {
+            let (seq, record) = row.map_err(db_err)?;
+            out.push((seq.value(), record.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Who signed the stored commit, as the last sync recorded it
+    fn last_signer(&self) -> io::Result<Option<String>> {
+        let Some((_, record)) = self.sync_log()?.pop() else {
+            return Ok(None);
+        };
+        let record: serde_json::Value = serde_json::from_slice(&record).map_err(db_err)?;
+        Ok(record["signed_by"].as_str().map(String::from))
     }
 
     /// The stored commit and its root tree; `None` for an empty database
@@ -342,6 +439,87 @@ fn check_names(update: &TreeUpdate) -> io::Result<()> {
         Some(c) => Err(refuse(format!("path {:?}", c.path))),
         None => Ok(()),
     }
+}
+
+/// A lock on the parent of `file`, held while a database is built under its staging name
+fn import_turn(file: &Utf8Path) -> io::Result<std::fs::File> {
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_str().is_empty())
+        .unwrap_or(Utf8Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let turn = std::fs::File::open(parent)?;
+    turn.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("another em is importing a repository into {parent}"),
+        ),
+        std::fs::TryLockError::Error(e) => e,
+    })?;
+    Ok(turn)
+}
+
+/// Build a database from `update` under the staging name next to `file`, with `log` as its
+/// sync log when given; nothing is left behind on failure
+fn stage(
+    file: &Utf8Path,
+    update: TreeUpdate,
+    log: Option<&[(u64, Vec<u8>)]>,
+) -> io::Result<(Utf8PathBuf, UpdateSummary)> {
+    let staged = Utf8PathBuf::from(format!("{file}.importing"));
+    match std::fs::remove_file(&staged) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let built = (|| {
+        let db = Database::create(&staged).map_err(|e| db_err(format!("{staged}: {e}")))?;
+        let mut writer = TreeWriter {
+            db,
+            file: staged.clone(),
+        };
+        let summary = writer.apply(update)?;
+        if let Some(log) = log {
+            let txn = writer.db.begin_write().map_err(db_err)?;
+            {
+                let mut table = txn.open_table(SYNC_LOG).map_err(db_err)?;
+                table.retain(|_, _| false).map_err(db_err)?;
+                for (seq, record) in log {
+                    table.insert(*seq, &record[..]).map_err(db_err)?;
+                }
+            }
+            txn.commit().map_err(db_err)?;
+            while writer.db.compact().map_err(db_err)? {}
+        }
+        Ok(summary)
+    })();
+    match built {
+        Ok(summary) => Ok((staged, summary)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&staged);
+            Err(e)
+        }
+    }
+}
+
+/// Remove what a rewrite of `file` killed midway left under its staging name, unless an import
+/// into the same directory holds the turn
+fn remove_staged(file: &Utf8Path) {
+    let Ok(real) = std::fs::canonicalize(file) else {
+        return;
+    };
+    let Ok(real) = Utf8PathBuf::from_path_buf(real) else {
+        return;
+    };
+    if let Ok(_turn) = import_turn(&real) {
+        let _ = std::fs::remove_file(format!("{real}.importing"));
+    }
+}
+
+/// Move the database built at `staged` to `file`, removing it if that fails
+fn publish(staged: &Utf8Path, file: &Utf8Path) -> io::Result<()> {
+    std::fs::rename(staged, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(staged);
+    })
 }
 
 /// The received objects encoded for storage, and the md5 of the ebuilds and eclasses among them
@@ -1171,6 +1349,82 @@ mod tests {
             None
         );
         assert_eq!(cache_keys(&location), ["app-misc/foo-1=bar entry"]);
+    }
+
+    #[test]
+    fn a_rewrite_holds_the_same_tree_and_keeps_the_sync_log_link_and_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, location) = location();
+        let (old, new) = (v1(), v2());
+        TreeWriter::import(&location, update(None, &old, [1; 20])).unwrap();
+        // Reached through a symlink, as a database kept on another disk is.
+        let real = Utf8PathBuf::from_path_buf(dir.path().join("real")).unwrap();
+        std::fs::create_dir(&real).unwrap();
+        std::fs::rename(format!("{location}.redb"), real.join("stored.redb")).unwrap();
+        std::os::unix::fs::symlink(real.join("stored.redb"), format!("{location}.redb")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o640);
+        std::fs::set_permissions(real.join("stored.redb"), mode).unwrap();
+        let mut writer = TreeWriter::open(&location).unwrap().unwrap();
+        writer
+            .apply(update(Some((&old, [1; 20])), &new, [2; 20]))
+            .unwrap();
+        drop(writer);
+        let keys = cache_keys(&location);
+        let writer = TreeWriter::open(&location).unwrap().unwrap();
+        let log = writer.sync_log().unwrap();
+        assert_eq!(log.len(), 2);
+        writer.rewrite().unwrap();
+
+        let writer = TreeWriter::open(&location).unwrap().unwrap();
+        assert_eq!(writer.head().unwrap(), Some(([2; 20], new.root)));
+        assert_eq!(writer.sync_log().unwrap(), log);
+        assert_eq!(writer.objects().unwrap().get(&old.root).unwrap(), None);
+        drop(writer);
+        assert_eq!(cache_keys(&location), keys);
+        let storage = super::super::storage_at(&location).unwrap().unwrap();
+        for (path, item) in &new.entries {
+            if item.mode != MODE_TREE {
+                let (kind, body) = &new.objects[&item.oid];
+                assert_eq!(*kind, ObjectKind::Blob);
+                assert_eq!(
+                    read(&*storage.tree, path).unwrap().as_bytes(),
+                    body,
+                    "{path}"
+                );
+            }
+        }
+        let foo = Cpn::parse("app-misc/foo").unwrap();
+        assert_eq!(storage.tree.versions(&foo).unwrap().unwrap(), ["1", "2"]);
+        drop(storage);
+        let names = |dir: &std::path::Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(dir.path()), ["real", "repo.redb"]);
+        assert_eq!(
+            names(real.as_std_path()),
+            ["stored.redb"],
+            "no staging file left"
+        );
+        let link = std::fs::symlink_metadata(format!("{location}.redb")).unwrap();
+        assert!(link.file_type().is_symlink());
+        let stored = std::fs::metadata(real.join("stored.redb")).unwrap();
+        assert_eq!(stored.permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn a_writer_removes_what_a_killed_rewrite_left() {
+        let (_dir, location) = location();
+        TreeWriter::import(&location, update(None, &v1(), [1; 20])).unwrap();
+        let staged = format!("{location}.redb.importing");
+        std::fs::write(&staged, "half a database").unwrap();
+        let writer = TreeWriter::open(&location).unwrap().unwrap();
+        assert!(!Utf8Path::new(&staged).exists());
+        assert_eq!(writer.head().unwrap().map(|(c, _)| c), Some([1; 20]));
     }
 
     #[test]

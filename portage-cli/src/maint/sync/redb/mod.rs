@@ -13,11 +13,31 @@ use portage_repo::tree::redb::{
     ObjectKind, ObjectReader, Oid, PathChange, TreeItem, TreeUpdate, TreeWriter,
 };
 
-use super::info_line;
 use super::verify::CommitVerifier;
+use super::{info_line, warn_line};
 
 mod fetch;
 mod pack;
+
+/// Rewrite `<location>.redb` when a sync left it much larger than its data
+fn rewrite_if_oversized(writer: TreeWriter, location: &Utf8Path, quiet: bool) -> Result<()> {
+    let file = format!("{location}.redb");
+    if !writer
+        .wants_rewrite()
+        .with_context(|| format!("sizing {file}"))?
+    {
+        return Ok(());
+    }
+    let size = || std::fs::metadata(&file).map_or(0, |m| m.len() >> 20);
+    let before = size();
+    writer
+        .rewrite()
+        .with_context(|| format!("rewriting {file}"))?;
+    if !quiet {
+        info_line(&format!("Rewrote {file}: {before} MiB -> {} MiB", size()));
+    }
+    Ok(())
+}
 
 /// Bring the databases of the repository at `location` to the tip of `uri`
 pub(super) fn sync(
@@ -51,6 +71,10 @@ pub(super) fn sync(
                 summary.versions_modified.len(),
                 summary.versions_removed.len()
             ));
+        }
+        // The update is committed: a rewrite that fails leaves a larger file, not a failed sync.
+        if let Err(e) = rewrite_if_oversized(writer, location, quiet) {
+            warn_line(&format!("{e:#}"));
         }
         return Ok(true);
     }
