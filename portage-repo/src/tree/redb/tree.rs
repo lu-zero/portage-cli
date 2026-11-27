@@ -1,6 +1,5 @@
 //! The tree database as a [`TreeSource`], and the package directories copied out of it for builds
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, RwLock};
@@ -10,21 +9,31 @@ use portage_atom::{Cpn, Cpv};
 use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTable};
 
 use super::schema::{
-    Codecs, DICTS, EBUILDS, IndexedTree, KIND_BLOB, KIND_TREE, META, MODE_DIR, MODE_LINK,
-    ObjectBody, Objects, Oid, PACKAGES, PATHS, TREE_SCHEMA, TreeEntry, check_schema, db_err,
-    is_link_loop, open_err, resolve, row_is_link, safe_entry_name, tree_entries,
+    Codecs, DICTS, EBUILDS, ECLASSES, ENTRIES, IndexedTree, KIND_BLOB, KIND_TREE, META, MODE_DIR,
+    MODE_LINK, ObjectBody, Objects, Oid, PACKAGES, PATHS, TREE_SCHEMA, TreeEntry, check_schema,
+    db_err, is_link_loop, open_err, resolve, row_is_link, safe_entry_name, tree_entries,
 };
 use crate::tree::{EntryKind, TreeSource};
 
 /// A repository tree read from a redb database
 pub struct RedbTree {
-    pub(super) db: ReadOnlyDatabase,
     pub(super) file: Utf8PathBuf,
     pub(super) codecs: Arc<Codecs>,
     root: Oid,
     /// Tree objects already decoded: named by their content, and the database cannot change
     /// under a reader, so an entry is never stale
     trees: RwLock<HashMap<Oid, Arc<IndexedTree>>>,
+    pub(super) tables: Tables,
+}
+
+/// The tables, opened once in one read transaction: the database cannot change under a reader
+pub(super) struct Tables {
+    paths: redb::ReadOnlyTable<&'static str, &'static [u8]>,
+    packages: redb::ReadOnlyTable<&'static str, &'static str>,
+    pub(super) ebuilds: redb::ReadOnlyTable<&'static str, &'static [u8]>,
+    pub(super) eclasses: redb::ReadOnlyTable<&'static str, &'static [u8]>,
+    pub(super) entries: redb::ReadOnlyTable<&'static str, &'static [u8]>,
+    objects: Objects,
 }
 
 impl RedbTree {
@@ -46,18 +55,45 @@ impl RedbTree {
             &txn.open_table(DICTS).map_err(db_err)?,
             false,
         )?);
+        let tables = Tables {
+            paths: txn.open_table(PATHS).map_err(db_err)?,
+            packages: txn.open_table(PACKAGES).map_err(db_err)?,
+            ebuilds: txn.open_table(EBUILDS).map_err(db_err)?,
+            eclasses: txn.open_table(ECLASSES).map_err(db_err)?,
+            entries: txn.open_table(ENTRIES).map_err(db_err)?,
+            objects: Objects::open(&txn, &codecs)?,
+        };
         Ok(RedbTree {
-            db,
             file,
             codecs,
             root,
             trees: RwLock::default(),
+            tables,
         })
     }
 
     /// The git mode and oid at `rel`, following symlinks
-    fn resolve(&self, lookup: &Lookup, rel: &str) -> io::Result<Option<(Vec<u8>, Oid)>> {
-        resolve(&self.root, rel, true, |oid| lookup.get(oid))
+    fn resolve(&self, rel: &str) -> io::Result<Option<(Vec<u8>, Oid)>> {
+        resolve(&self.root, rel, true, |oid| self.object(oid))
+    }
+
+    /// The object `oid` decoded, with its kind byte; trees come from the cache
+    fn object(&self, oid: &Oid) -> io::Result<Option<(u8, Body)>> {
+        let cached = self.trees.read().ok().and_then(|t| t.get(oid).cloned());
+        if let Some(tree) = cached {
+            return Ok(Some((KIND_TREE, Body::Tree(tree))));
+        }
+        Ok(match self.tables.objects.get(oid)? {
+            Some((KIND_TREE, data)) => {
+                let tree = Arc::new(IndexedTree::new(data));
+                if let Ok(mut trees) = self.trees.write() {
+                    trees.insert(*oid, Arc::clone(&tree));
+                }
+                Some((KIND_TREE, Body::Tree(tree)))
+            }
+            Some((kind, data)) => Some((kind, Body::Owned(data))),
+            None => None,
+        })
     }
 }
 
@@ -85,58 +121,10 @@ impl ObjectBody for Body {
     }
 }
 
-/// Object reads for one call: trees from the cache, the rest through tables opened when first needed
-struct Lookup<'t> {
-    tree: &'t RedbTree,
-    objects: OnceCell<Objects>,
-}
-
-impl<'t> Lookup<'t> {
-    fn new(tree: &'t RedbTree) -> Self {
-        Lookup {
-            tree,
-            objects: OnceCell::new(),
-        }
-    }
-
-    /// The object `oid` decoded, with its kind byte
-    fn get(&self, oid: &Oid) -> io::Result<Option<(u8, Body)>> {
-        let cached = self
-            .tree
-            .trees
-            .read()
-            .ok()
-            .and_then(|t| t.get(oid).cloned());
-        if let Some(data) = cached {
-            return Ok(Some((KIND_TREE, Body::Tree(data))));
-        }
-        let objects = match self.objects.get() {
-            Some(objects) => objects,
-            None => {
-                let txn = self.tree.db.begin_read().map_err(db_err)?;
-                let opened = Objects::open(&txn, &self.tree.codecs)?;
-                self.objects.get_or_init(|| opened)
-            }
-        };
-        Ok(match objects.get(oid)? {
-            Some((KIND_TREE, data)) => {
-                let data = Arc::new(IndexedTree::new(data));
-                if let Ok(mut trees) = self.tree.trees.write() {
-                    trees.insert(*oid, Arc::clone(&data));
-                }
-                Some((KIND_TREE, Body::Tree(data)))
-            }
-            Some((kind, data)) => Some((kind, Body::Owned(data))),
-            None => None,
-        })
-    }
-}
-
 impl TreeSource for RedbTree {
     fn read(&self, rel: &Utf8Path) -> io::Result<Option<Vec<u8>>> {
         // `paths` holds files only, as `[mode u16][oid]`: one lookup instead of a tree walk.
-        let txn = self.db.begin_read().map_err(db_err)?;
-        let paths = txn.open_table(PATHS).map_err(db_err)?;
+        let paths = &self.tables.paths;
         let row = paths.get(rel.as_str()).map_err(db_err)?;
         let direct = match &row {
             Some(row) if !row_is_link(row.value()) => Some(row.value()),
@@ -160,29 +148,27 @@ impl TreeSource for RedbTree {
                 None
             }
         };
-        let objects = Objects::open(&txn, &self.codecs)?;
         let oid = match direct {
             Some(row) => row
                 .get(2..22)
                 .and_then(|o| Oid::try_from(o).ok())
                 .ok_or_else(|| db_err("malformed path entry"))?,
-            None => match self.resolve(&Lookup::new(self), rel.as_str())? {
+            None => match self.resolve(rel.as_str())? {
                 Some((mode, oid)) if mode != MODE_DIR => oid,
                 _ => return Ok(None),
             },
         };
-        Ok(match objects.get(&oid)? {
+        Ok(match self.tables.objects.get(&oid)? {
             Some((KIND_BLOB, data)) => Some(data),
             _ => None,
         })
     }
 
     fn list(&self, rel: &Utf8Path) -> io::Result<Option<Vec<(String, EntryKind)>>> {
-        let lookup = Lookup::new(self);
-        let Some((_, oid)) = self.resolve(&lookup, rel.as_str())? else {
+        let Some((_, oid)) = self.resolve(rel.as_str())? else {
             return Ok(None);
         };
-        let Some((KIND_TREE, data)) = lookup.get(&oid)? else {
+        let Some((KIND_TREE, data)) = self.object(&oid)? else {
             return Ok(None);
         };
         let mut out = Vec::new();
@@ -192,7 +178,7 @@ impl TreeSource for RedbTree {
             };
             // A link is what it points to; a broken one or a loop is left out, as `FsTree` does.
             let mode = if e.mode == MODE_LINK {
-                match self.resolve(&lookup, rel.join(&name).as_str()) {
+                match self.resolve(rel.join(&name).as_str()) {
                     Ok(Some((mode, _))) => mode,
                     Ok(None) => continue,
                     Err(e) if is_link_loop(&e) => continue,
@@ -207,9 +193,7 @@ impl TreeSource for RedbTree {
     }
 
     fn kind(&self, rel: &Utf8Path) -> io::Result<Option<EntryKind>> {
-        Ok(self
-            .resolve(&Lookup::new(self), rel.as_str())?
-            .map(|(mode, _)| kind_of(&mode)))
+        Ok(self.resolve(rel.as_str())?.map(|(mode, _)| kind_of(&mode)))
     }
 
     fn display(&self, rel: &Utf8Path) -> String {
@@ -226,10 +210,10 @@ impl TreeSource for RedbTree {
 
     fn versions(&self, cpn: &Cpn) -> Option<io::Result<Vec<String>>> {
         let read = || -> io::Result<Vec<String>> {
-            let txn = self.db.begin_read().map_err(db_err)?;
-            let packages = txn.open_table(PACKAGES).map_err(db_err)?;
             let key = format!("{}/{}", cpn.category, cpn.package);
-            Ok(packages
+            Ok(self
+                .tables
+                .packages
                 .get(key.as_str())
                 .map_err(db_err)?
                 .map(|v| v.value().lines().map(String::from).collect())
@@ -245,13 +229,12 @@ impl TreeSource for RedbTree {
         // Touched before anything is looked up in it, so another em pruning meanwhile keeps it.
         std::fs::create_dir_all(&root)?;
         std::fs::File::open(&root)?.set_modified(std::time::SystemTime::now())?;
-        let lookup = Lookup::new(self);
         for rel in rels {
             let dest = root.join(rel);
             if dest.symlink_metadata().is_ok() {
                 continue;
             }
-            let Some((mode, oid)) = self.resolve(&lookup, rel.as_str())? else {
+            let Some((mode, oid)) = self.resolve(rel.as_str())? else {
                 continue;
             };
             // Each path appears whole or not at all, so a concurrent em never sees half of it.
@@ -261,10 +244,7 @@ impl TreeSource for RedbTree {
             let tmp = Utf8Path::from_path(staging.path())
                 .ok_or_else(|| db_err("non-UTF-8 staging directory"))?
                 .join("x");
-            let source = Source {
-                objects: &lookup,
-                root: &self.root,
-            };
+            let source = Source { tree: self };
             source.write(rel.as_str(), &mode, &oid, &tmp, 0, &mut Vec::new())?;
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -320,8 +300,7 @@ const MAX_COPY_DEPTH: usize = 32;
 
 /// The tree a package directory is copied from
 struct Source<'t> {
-    objects: &'t Lookup<'t>,
-    root: &'t Oid,
+    tree: &'t RedbTree,
 }
 
 impl Source<'_> {
@@ -345,11 +324,11 @@ impl Source<'_> {
             return std::fs::create_dir(dest);
         }
         if mode == MODE_LINK {
-            return match resolve(self.root, rel, true, |o| self.objects.get(o))? {
+            return match self.tree.resolve(rel)? {
                 Some((target_mode, target))
                     if target_mode == MODE_DIR && copying.contains(&target) =>
                 {
-                    let Some((KIND_BLOB, text)) = self.objects.get(oid)? else {
+                    let Some((KIND_BLOB, text)) = self.tree.object(oid)? else {
                         return Err(missing());
                     };
                     let text = std::str::from_utf8(text.as_ref()).map_err(db_err)?;
@@ -359,7 +338,7 @@ impl Source<'_> {
                 None => Ok(()),
             };
         }
-        let (kind, data) = self.objects.get(oid)?.ok_or_else(missing)?;
+        let (kind, data) = self.tree.object(oid)?.ok_or_else(missing)?;
         match (mode, kind) {
             (MODE_DIR, KIND_TREE) => {
                 std::fs::create_dir(dest)?;
@@ -411,10 +390,8 @@ impl RedbTree {
 
     /// Every cpv in the `ebuilds` table
     pub(super) fn cpvs(&self) -> io::Result<Vec<Cpv>> {
-        let txn = self.db.begin_read().map_err(db_err)?;
-        let table = txn.open_table(EBUILDS).map_err(db_err)?;
         let mut out = Vec::new();
-        for row in table.iter().map_err(db_err)? {
+        for row in self.tables.ebuilds.iter().map_err(db_err)? {
             let (key, _) = row.map_err(db_err)?;
             if let Ok(cpv) = Cpv::parse(key.value()) {
                 out.push(cpv);
@@ -470,6 +447,10 @@ mod tests {
             txn.open_multimap_table(super::super::schema::ENTRY_OIDS)
                 .unwrap();
             txn.open_table(DICTS).unwrap();
+            txn.open_table(PATHS).unwrap();
+            txn.open_table(PACKAGES).unwrap();
+            txn.open_table(EBUILDS).unwrap();
+            txn.open_table(ECLASSES).unwrap();
             let mut meta = txn.open_table(META).unwrap();
             meta.insert("tree", hex::encode([root; 20]).as_bytes())
                 .unwrap();

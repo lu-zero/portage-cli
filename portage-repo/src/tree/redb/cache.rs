@@ -11,10 +11,10 @@ use futures_util::future::BoxFuture;
 use portage_atom::Cpv;
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_metadata::CacheEntry;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 
 use super::RedbTree;
-use super::schema::{Codecs, EBUILDS, ECLASSES, ENTRIES, KIND_BLOB, db_err, entry_body};
+use super::schema::{Codecs, KIND_BLOB, db_err, entry_body};
 use crate::repo::Repository;
 use crate::tree::{EntrySource, TreeSource};
 
@@ -77,8 +77,7 @@ impl crate::metadata_cache::MetadataCache for RedbCache {
         let key = format!("{}/{}-{}", cpv.cpn.category, cpv.cpn.package, cpv.version);
         let shown = || format!("{}?{key}", self.tree.file);
         let io = |e: io::Error| crate::repo::util::io_err(shown(), e);
-        let txn = self.tree.db.begin_read().map_err(db_err).map_err(io)?;
-        let table = txn.open_table(ENTRIES).map_err(db_err).map_err(io)?;
+        let table = &self.tree.tables.entries;
         let Some(row) = table.get(key.as_str()).map_err(db_err).map_err(io)? else {
             return Ok(None);
         };
@@ -99,20 +98,13 @@ impl crate::metadata_cache::MetadataCache for RedbCache {
         // As a checkout's md5-cache directory counts only when it holds entries: a tree with no
         // `metadata/md5-cache` has none, and readers that scan the cache (emerge-style `-S`)
         // must then fall back to the ebuilds.
-        let Ok(txn) = self.tree.db.begin_read() else {
-            return false;
-        };
-        let Ok(table) = txn.open_table(ENTRIES) else {
-            return false;
-        };
-        matches!(table.first(), Ok(Some(_)))
+        matches!(self.tree.tables.entries.first(), Ok(Some(_)))
     }
 }
 
 impl RedbCache {
     fn raw_texts(&self, latest_per_cpn: bool) -> io::Result<Vec<(Cpv, String)>> {
-        let txn = self.tree.db.begin_read().map_err(db_err)?;
-        let table = txn.open_table(ENTRIES).map_err(db_err)?;
+        let table = &self.tree.tables.entries;
         // One sequential pass copies; parsing names and decompressing is spread over workers,
         // like the directory read spreads file reads.
         let mut stored: Vec<(String, Vec<u8>)> = Vec::new();
@@ -183,12 +175,9 @@ fn md5_matches(recorded: Option<&str>, digest: &[u8]) -> bool {
 
 impl RedbCache {
     /// The md5 of every eclass, recorded when the tree was written
-    fn eclass_digests(
-        txn: &redb::ReadTransaction,
-    ) -> io::Result<HashMap<Interned<DefaultInterner>, md5::Digest>> {
-        let table = txn.open_table(ECLASSES).map_err(db_err)?;
+    fn eclass_digests(&self) -> io::Result<HashMap<Interned<DefaultInterner>, md5::Digest>> {
         let mut out = HashMap::new();
-        for row in table.iter().map_err(db_err)? {
+        for row in self.tree.tables.eclasses.iter().map_err(db_err)? {
             let (k, v) = row.map_err(db_err)?;
             let mut digest = [0u8; 16];
             hex::decode_to_slice(v.value(), &mut digest).map_err(db_err)?;
@@ -252,11 +241,10 @@ impl RedbCache {
 
     /// The valid entries, and the ebuilds that have none
     fn read_entries(&self, repo: &Repository) -> io::Result<Split> {
-        let tree_txn = self.tree.db.begin_read().map_err(db_err)?;
         // Inherited eclasses may come from a master on another backend: those go through the
         // master's tree, the own ones are compared with the stored digests.
         let stored = if repo.masters().is_empty() {
-            Some(Self::eclass_digests(&tree_txn)?)
+            Some(self.eclass_digests()?)
         } else {
             None
         };
@@ -285,19 +273,24 @@ impl RedbCache {
         let (parsed, mut gaps) = std::thread::scope(|s| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
-                    let (tree_txn, ranges, next) = (&tree_txn, &ranges, &next);
+                    let (ranges, next) = (&ranges, &next);
+                    let tables = &self.tree.tables;
                     let codecs = &*self.tree.codecs;
                     let stored = stored.as_ref();
                     s.spawn(move || -> io::Result<Vec<RangeEntries>> {
-                        let ebuilds = tree_txn.open_table(EBUILDS).map_err(db_err)?;
-                        let cache = tree_txn.open_table(ENTRIES).map_err(db_err)?;
                         let mut out = Vec::new();
                         loop {
                             let i = next.fetch_add(1, Ordering::Relaxed);
                             let Some(&range) = ranges.get(i) else { break };
                             let (mut part, mut gaps) = (Vec::new(), Vec::new());
                             Self::entries_in(
-                                codecs, &ebuilds, &cache, range, stored, &mut part, &mut gaps,
+                                codecs,
+                                &tables.ebuilds,
+                                &tables.entries,
+                                range,
+                                stored,
+                                &mut part,
+                                &mut gaps,
                             )?;
                             out.push((i, part, gaps));
                         }
@@ -333,7 +326,9 @@ impl RedbCache {
 
 #[cfg(test)]
 mod tests {
-    use super::super::schema::CODEC_RAW;
+    use redb::ReadableDatabase as _;
+
+    use super::super::schema::{CODEC_RAW, EBUILDS, ENTRIES};
     use super::*;
 
     #[test]
