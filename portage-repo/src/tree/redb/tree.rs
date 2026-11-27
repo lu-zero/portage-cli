@@ -3,15 +3,15 @@
 use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use portage_atom::Cpv;
+use portage_atom::{Cpn, Cpv};
 use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTable};
 
 use std::sync::Arc;
 
 use super::schema::{
-    Codecs, DICTS, EBUILDS, KIND_BLOB, KIND_TREE, META, MODE_DIR, MODE_LINK, Objects, Oid, PATHS,
-    TREE_SCHEMA, check_schema, db_err, is_link_loop, open_err, resolve, row_is_link,
-    safe_entry_name, tree_entries,
+    Codecs, DICTS, EBUILDS, KIND_BLOB, KIND_TREE, META, MODE_DIR, MODE_LINK, Objects, Oid,
+    PACKAGES, PATHS, TREE_SCHEMA, check_schema, db_err, is_link_loop, open_err, resolve,
+    row_is_link, safe_entry_name, tree_entries,
 };
 use crate::tree::{EntryKind, TreeSource};
 
@@ -152,6 +152,20 @@ impl TreeSource for RedbTree {
 
     fn ebuild_index(&self) -> Option<io::Result<Vec<Utf8PathBuf>>> {
         Some(self.ebuild_paths())
+    }
+
+    fn versions(&self, cpn: &Cpn) -> Option<io::Result<Vec<String>>> {
+        let read = || -> io::Result<Vec<String>> {
+            let txn = self.db.begin_read().map_err(db_err)?;
+            let packages = txn.open_table(PACKAGES).map_err(db_err)?;
+            let key = format!("{}/{}", cpn.category, cpn.package);
+            Ok(packages
+                .get(key.as_str())
+                .map_err(db_err)?
+                .map(|v| v.value().lines().map(String::from).collect())
+                .unwrap_or_default())
+        };
+        Some(read())
     }
 
     fn checkout(&self, rels: &[&Utf8Path], copies: Option<&Utf8Path>) -> io::Result<Utf8PathBuf> {

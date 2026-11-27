@@ -81,29 +81,37 @@ impl Package {
     /// extension and parsing `category/stem` as a versioned package atom.
     pub fn ebuilds(&self) -> Result<Vec<Ebuild>> {
         let dir = self.rel("");
-        let children = self
-            .tree
-            .list(&dir)
-            .map_err(|e| crate::repo::util::io_err(self.tree.display(&dir), e))?
-            .unwrap_or_default();
-        let mut ebuilds = Vec::new();
-        for (name, kind) in children {
-            if kind != EntryKind::File {
-                continue;
-            }
-            if let Some(stem) = name.strip_suffix(".ebuild") {
-                let mut cpv_str = String::with_capacity(self.cpn.category.len() + 1 + stem.len());
-                cpv_str.push_str(&self.cpn.category);
-                cpv_str.push('/');
-                cpv_str.push_str(stem);
-                if let Ok(cpv) = Cpv::parse(&cpv_str) {
-                    ebuilds.push(Ebuild::in_tree(
-                        cpv,
-                        self.path.join(&name),
-                        self.tree.clone(),
-                        self.rel(&name),
-                    ));
-                }
+        let io = |e| crate::repo::util::io_err(self.tree.display(&dir), e);
+        let stems: Vec<String> = match self.tree.versions(&self.cpn) {
+            Some(versions) => versions
+                .map_err(io)?
+                .into_iter()
+                .map(|pvr| format!("{}-{pvr}", self.cpn.package))
+                .collect(),
+            None => self
+                .tree
+                .list(&dir)
+                .map_err(io)?
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, kind)| *kind == EntryKind::File)
+                .filter_map(|(name, _)| name.strip_suffix(".ebuild").map(String::from))
+                .collect(),
+        };
+        let mut ebuilds = Vec::with_capacity(stems.len());
+        for stem in stems {
+            let mut cpv_str = String::with_capacity(self.cpn.category.len() + 1 + stem.len());
+            cpv_str.push_str(&self.cpn.category);
+            cpv_str.push('/');
+            cpv_str.push_str(&stem);
+            if let Ok(cpv) = Cpv::parse(&cpv_str) {
+                let name = format!("{stem}.ebuild");
+                ebuilds.push(Ebuild::in_tree(
+                    cpv,
+                    self.path.join(&name),
+                    self.tree.clone(),
+                    self.rel(&name),
+                ));
             }
         }
         ebuilds.sort_by(|a, b| a.cpv().cmp(b.cpv()));

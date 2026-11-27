@@ -1115,6 +1115,15 @@ mod tests {
         drop((objects, writer));
 
         let storage = super::super::storage_at(&location).unwrap().unwrap();
+        let versions = |cpn: &str| {
+            storage
+                .tree
+                .versions(&Cpn::parse(cpn).unwrap())
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(versions("app-misc/foo"), ["1", "2"]);
+        assert!(versions("app-misc/bar").is_empty());
         assert_eq!(read(&*storage.tree, "licenses/B"), None);
         assert_eq!(read(&*storage.tree, "licenses/A").unwrap(), "same text");
         assert_eq!(read(&*storage.tree, "app-misc/bar/bar-1.ebuild"), None);
@@ -1538,6 +1547,31 @@ mod tests {
             "eclass/f.eclass/x",
         ] {
             assert_eq!(probe(redb, path), probe(&fs, path));
+        }
+        // The versions index lists what listing the package directory finds.
+        for cpn in [
+            "app-misc/foo",
+            "app-misc/bar",
+            "app-misc/broken",
+            "cross-x/foo",
+        ] {
+            let cpn = Cpn::parse(cpn).unwrap();
+            let dir = Utf8PathBuf::from(format!("{}/{}", cpn.category, cpn.package));
+            let mut listed: Vec<String> = fs
+                .list(&dir)
+                .unwrap()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, kind)| *kind == EntryKind::File)
+                .filter_map(|(name, _)| {
+                    let stem = name.strip_suffix(".ebuild")?;
+                    Some(stem.strip_prefix(&format!("{}-", cpn.package))?.to_string())
+                })
+                .collect();
+            listed.sort();
+            let mut indexed = redb.versions(&cpn).unwrap().unwrap();
+            indexed.sort();
+            assert_eq!(indexed, listed, "{cpn}");
         }
     }
 

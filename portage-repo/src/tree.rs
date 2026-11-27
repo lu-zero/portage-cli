@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use futures_util::future::BoxFuture;
-use portage_atom::Cpv;
+use portage_atom::{Cpn, Cpv};
 use portage_metadata::CacheEntry;
 
 use crate::error::Result;
@@ -40,6 +40,11 @@ pub trait TreeSource: Send + Sync {
     /// Every `cat/pkg/*.ebuild` path, when the backend keeps an index of them; `None` means
     /// walk the tree instead
     fn ebuild_index(&self) -> Option<io::Result<Vec<Utf8PathBuf>>> {
+        None
+    }
+    /// The versions (`PVR`) of `cpn`'s ebuilds, when the backend keeps an index of them; `None`
+    /// means list the package directory instead
+    fn versions(&self, _cpn: &Cpn) -> Option<io::Result<Vec<String>>> {
         None
     }
     /// A real directory holding `rels` at their repo-relative paths: the checkout itself, or a
