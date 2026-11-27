@@ -7,7 +7,7 @@ use portage_atom::{Cpn, Cpv, Version};
 use portage_atom_pubgrub::{PortagePackage, UseFlagState};
 use portage_repo::{Repository, ebuild_entries, repo_entries};
 use portage_resolve::effective_use::effective_use;
-use portage_resolve::repo::{ResolvedPolicy, is_masked};
+use portage_resolve::repo::{FilterReason, ResolvedPolicy, filter_reasons};
 
 use crate::search_key::{KeyOptions, SearchKey};
 use crate::style::{C_BOLD, C_LABEL, C_MASKED, C_PKG, C_STAR};
@@ -582,37 +582,22 @@ fn matching_sets(
         .collect()
 }
 
-/// What makes a version visible: the configured keywords and `package.mask` when the profile
-/// resolves, else the KEYWORDS of the arch alone
+/// What makes a version visible: the resolver's keyword, mask, license, properties and restrict
+/// checks when the profile resolves, else the KEYWORDS of the arch alone
 #[derive(Clone, Copy)]
 struct Visibility<'a> {
     arch: &'a str,
     policy: Option<&'a ResolvedPolicy>,
 }
 
-/// Why a version is not visible
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Hidden {
-    Mask,
-    Keywords,
-}
-
-impl Hidden {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Mask => "package.mask",
-            Self::Keywords => "keywords",
-        }
-    }
-}
-
 impl Visibility<'_> {
+    /// Why the version is hidden; empty when it is visible
     fn hidden(
         &self,
         repo: &Repository,
         cpv: &Cpv,
         entry: &portage_metadata::CacheEntry,
-    ) -> Option<Hidden> {
+    ) -> Vec<FilterReason> {
         let meta = &entry.metadata;
         let Some(resolved) = self.policy else {
             let arch = self.arch;
@@ -620,21 +605,13 @@ impl Visibility<'_> {
                 let k = k.to_string();
                 k == arch || k == format!("~{arch}") || k == "*" || k == "~*"
             });
-            return (!accepted).then_some(Hidden::Keywords);
+            return if accepted {
+                Vec::new()
+            } else {
+                vec![FilterReason::Keyword("**".into())]
+            };
         };
-        if is_masked(
-            &resolved.package_mask,
-            &resolved.package_unmask,
-            cpv,
-            &meta.slot,
-            repo.name(),
-        ) {
-            return Some(Hidden::Mask);
-        }
-        let accepted = resolved
-            .accept_keywords
-            .accepts(&meta.keywords, cpv, Some(meta.slot.slot));
-        (!accepted).then_some(Hidden::Keywords)
+        filter_reasons(cpv, meta, repo.name(), &resolved.as_policy())
     }
 }
 
@@ -644,7 +621,7 @@ struct Latest {
     entry: portage_metadata::CacheEntry,
     visible: bool,
     /// The newest version of all and why it is hidden, when it is not the one shown
-    newer: Option<(portage_atom::Version, Hidden)>,
+    newer: Option<(portage_atom::Version, Vec<FilterReason>)>,
 }
 
 /// The newest visible version, or the newest of all when none is
@@ -659,14 +636,14 @@ fn latest_visible(
     let cat = repo.category(cpn.category.as_str())?;
     let pkg = cat.package(cpn.package.as_str())?;
     let ebuilds = pkg.ebuilds().ok()?;
-    let mut newest: Option<(Cpv, portage_metadata::CacheEntry, Option<Hidden>)> = None;
+    let mut newest: Option<(Cpv, portage_metadata::CacheEntry, Vec<FilterReason>)> = None;
     for eb in ebuilds.iter().rev() {
         let Some(entry) = entry_for(repos, entries, idx, eb) else {
             continue;
         };
         let hidden = vis.hidden(repo, eb.cpv(), &entry);
-        if hidden.is_none() {
-            let newer = newest.and_then(|(cpv, _, why)| Some((cpv.version, why?)));
+        if hidden.is_empty() {
+            let newer = newest.map(|(cpv, _, why)| (cpv.version, why));
             return Some(Latest {
                 cpv: eb.cpv().clone(),
                 entry,
@@ -752,7 +729,7 @@ fn print_search_block(
         writeln!(
             out,
             "      {C_LABEL}Newer version masked:{C_LABEL:#}    {version} {C_MASKED}[ {} ]{C_MASKED:#}",
-            why.label()
+            crate::query::depgraph::output::masked_by(why)
         )
         .ok();
     }
@@ -1234,7 +1211,71 @@ mod tests {
         let latest = latest_visible(&repos, &entries, 0, &cpn, &KW).unwrap();
         assert_eq!(latest.cpv.version.to_string(), "1");
         let (newer, why) = latest.newer.unwrap();
-        assert_eq!((newer.to_string(), why.label()), ("2".into(), "keywords"));
+        assert_eq!(newer.to_string(), "2");
+        assert!(matches!(why[..], [FilterReason::Keyword(_)]));
+    }
+
+    #[test]
+    fn a_newer_version_under_an_unaccepted_license_is_hidden() {
+        use portage_repo::AcceptSet;
+        use portage_resolve::repo::{AcceptKeywords, AcceptOverlay, PolicyMaskList};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ov");
+        std::fs::create_dir_all(root.join("profiles")).unwrap();
+        std::fs::create_dir_all(root.join("app-misc/foo")).unwrap();
+        std::fs::write(root.join("profiles/repo_name"), "ov\n").unwrap();
+        std::fs::write(root.join("profiles/categories"), "app-misc\n").unwrap();
+        std::fs::create_dir_all(root.join("metadata")).unwrap();
+        std::fs::write(root.join("metadata/layout.conf"), "masters =\n").unwrap();
+        for (version, license) in [("1", "MIT"), ("2", "EULA")] {
+            std::fs::write(
+                root.join(format!("app-misc/foo/foo-{version}.ebuild")),
+                format!("EAPI=8\nDESCRIPTION=\"d\"\nSLOT=\"0\"\nKEYWORDS=\"amd64\"\nLICENSE=\"{license}\"\n"),
+            )
+            .unwrap();
+        }
+        let repos = [Repository::builder().in_memory_cache().open(&root).unwrap()];
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cpn = Cpn::parse("app-misc/foo").unwrap();
+        let entries = rt.block_on(async {
+            let mut entries = uncached_entry_maps(&repos).await;
+            check_matched(&repos, &mut entries, [(cpn, 0)].iter()).await;
+            entries
+        });
+        let accept_all =
+            || AcceptOverlay::new(AcceptSet::from_tokens_plain(&["*".into()]), Vec::new());
+        let policy = ResolvedPolicy {
+            accept_keywords: AcceptKeywords::from_global(
+                &gentoo_core::Arch::intern("amd64"),
+                &["amd64"],
+            ),
+            accept_licenses: AcceptOverlay::new(
+                AcceptSet::from_tokens_plain(&["MIT".into()]),
+                Vec::new(),
+            ),
+            accept_properties: accept_all(),
+            accept_restrict: accept_all(),
+            package_mask: PolicyMaskList::default(),
+            package_unmask: PolicyMaskList::default(),
+            defaults: Default::default(),
+            conf: Default::default(),
+            env_use: Default::default(),
+            package_use: Vec::new(),
+            profile_package_use: Vec::new(),
+            force_mask: Default::default(),
+        };
+        let vis = Visibility {
+            arch: "amd64",
+            policy: Some(&policy),
+        };
+        let latest = latest_visible(&repos, &entries, 0, &cpn, &vis).unwrap();
+        assert_eq!(latest.cpv.version.to_string(), "1");
+        let (newer, why) = latest.newer.unwrap();
+        assert_eq!(newer.to_string(), "2");
+        assert!(matches!(&why[..], [FilterReason::License(l)] if l == &["EULA"]));
     }
 
     #[test]

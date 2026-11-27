@@ -588,7 +588,7 @@ pub(super) struct UnsatisfiableTarget {
 }
 
 /// Portage's `(masked by: …)` parenthetical for one filtered version
-fn masked_by(reasons: &[FilterReason]) -> String {
+pub(crate) fn masked_by(reasons: &[FilterReason]) -> String {
     let parts: Vec<String> = reasons
         .iter()
         .map(|r| match r {

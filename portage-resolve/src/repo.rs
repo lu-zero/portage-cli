@@ -2067,6 +2067,73 @@ pub fn filter_reasons_for_atom(
         .collect()
 }
 
+/// Why the policy excludes one version: keyword, mask, license, properties, restrict
+///
+/// Empty when the version is visible.
+pub fn filter_reasons(
+    cpv: &Cpv,
+    meta: &portage_metadata::EbuildMetadata,
+    repo: Interned<DefaultInterner>,
+    policy: &ResolvePolicy,
+) -> Vec<FilterReason> {
+    let slot = Some(meta.slot.slot);
+    let mut reasons = Vec::new();
+    if let Some(kw) = policy
+        .accept_keywords
+        .keyword_needed(&meta.keywords, cpv, slot)
+    {
+        reasons.push(FilterReason::Keyword(kw));
+    }
+    if is_masked(
+        policy.package_mask,
+        policy.package_unmask,
+        cpv,
+        &meta.slot,
+        repo,
+    ) {
+        reasons.push(FilterReason::Masked);
+    }
+    if let Some(lic) = &meta.license {
+        let accept = policy.accept_licenses.effective_for(cpv, slot);
+        // Evaluate `use? ( … )` branches against the version's effective
+        // USE so a non-FREE license behind a disabled flag is not flagged.
+        let needed = if license_has_conditional(lic) {
+            let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
+            licenses_needed(lic, &accept, &use_predicate(&cfg))
+        } else {
+            licenses_needed(lic, &accept, &|_| false)
+        };
+        if !needed.is_empty() {
+            reasons.push(FilterReason::License(needed));
+        }
+    }
+    if !meta.properties.is_empty() {
+        let accept = policy.accept_properties.effective_for(cpv, slot);
+        let needed = if restrict_has_conditional(&meta.properties) {
+            let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
+            accept.restrict_needed(&meta.properties, &use_predicate(&cfg))
+        } else {
+            accept.restrict_needed(&meta.properties, &|_| false)
+        };
+        if !needed.is_empty() {
+            reasons.push(FilterReason::Properties(needed));
+        }
+    }
+    if !meta.restrict.is_empty() {
+        let accept = policy.accept_restrict.effective_for(cpv, slot);
+        let needed = if restrict_has_conditional(&meta.restrict) {
+            let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
+            accept.restrict_needed(&meta.restrict, &use_predicate(&cfg))
+        } else {
+            accept.restrict_needed(&meta.restrict, &|_| false)
+        };
+        if !needed.is_empty() {
+            reasons.push(FilterReason::Restrict(needed));
+        }
+    }
+    reasons
+}
+
 /// Every version of `cpn` within `version_set` that the policy excludes
 ///
 /// With the reasons (keyword / mask / license).
@@ -2090,62 +2157,7 @@ pub fn filter_reasons_for(
         let meta = &cache.metadata;
         let slot = Some(meta.slot.slot);
 
-        let mut reasons = Vec::new();
-
-        if let Some(kw) = policy
-            .accept_keywords
-            .keyword_needed(&meta.keywords, cpv, slot)
-        {
-            reasons.push(FilterReason::Keyword(kw));
-        }
-        if is_masked(
-            policy.package_mask,
-            policy.package_unmask,
-            cpv,
-            &meta.slot,
-            repo_name_of(data, cpv),
-        ) {
-            reasons.push(FilterReason::Masked);
-        }
-        if let Some(lic) = &meta.license {
-            let accept = policy.accept_licenses.effective_for(cpv, slot);
-            // Evaluate `use? ( … )` branches against the version's effective
-            // USE so a non-FREE license behind a disabled flag is not flagged.
-            let needed = if license_has_conditional(lic) {
-                let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
-                licenses_needed(lic, &accept, &use_predicate(&cfg))
-            } else {
-                licenses_needed(lic, &accept, &|_| false)
-            };
-            if !needed.is_empty() {
-                reasons.push(FilterReason::License(needed));
-            }
-        }
-        if !meta.properties.is_empty() {
-            let accept = policy.accept_properties.effective_for(cpv, slot);
-            let needed = if restrict_has_conditional(&meta.properties) {
-                let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
-                accept.restrict_needed(&meta.properties, &use_predicate(&cfg))
-            } else {
-                accept.restrict_needed(&meta.properties, &|_| false)
-            };
-            if !needed.is_empty() {
-                reasons.push(FilterReason::Properties(needed));
-            }
-        }
-        if !meta.restrict.is_empty() {
-            let accept = policy.accept_restrict.effective_for(cpv, slot);
-            let needed = if restrict_has_conditional(&meta.restrict) {
-                let cfg = crate::effective_use::effective_use_metadata(policy, cpv, meta, slot);
-                accept.restrict_needed(&meta.restrict, &use_predicate(&cfg))
-            } else {
-                accept.restrict_needed(&meta.restrict, &|_| false)
-            };
-            if !needed.is_empty() {
-                reasons.push(FilterReason::Restrict(needed));
-            }
-        }
-
+        let reasons = filter_reasons(cpv, meta, repo_name_of(data, cpv), policy);
         if !reasons.is_empty() {
             candidates.push(AutounmaskCandidate {
                 cpv: cpv.clone(),
