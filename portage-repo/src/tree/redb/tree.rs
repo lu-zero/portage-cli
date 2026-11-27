@@ -1,17 +1,18 @@
 //! The tree database as a [`TreeSource`], and the package directories copied out of it for builds
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::io;
+use std::sync::{Arc, RwLock};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use portage_atom::{Cpn, Cpv};
 use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTable};
 
-use std::sync::Arc;
-
 use super::schema::{
-    Codecs, DICTS, EBUILDS, KIND_BLOB, KIND_TREE, META, MODE_DIR, MODE_LINK, Objects, Oid,
-    PACKAGES, PATHS, TREE_SCHEMA, check_schema, db_err, is_link_loop, open_err, resolve,
-    row_is_link, safe_entry_name, tree_entries,
+    Codecs, DICTS, EBUILDS, IndexedTree, KIND_BLOB, KIND_TREE, META, MODE_DIR, MODE_LINK,
+    ObjectBody, Objects, Oid, PACKAGES, PATHS, TREE_SCHEMA, TreeEntry, check_schema, db_err,
+    is_link_loop, open_err, resolve, row_is_link, safe_entry_name, tree_entries,
 };
 use crate::tree::{EntryKind, TreeSource};
 
@@ -21,6 +22,9 @@ pub struct RedbTree {
     pub(super) file: Utf8PathBuf,
     pub(super) codecs: Arc<Codecs>,
     root: Oid,
+    /// Tree objects already decoded: named by their content, and the database cannot change
+    /// under a reader, so an entry is never stale
+    trees: RwLock<HashMap<Oid, Arc<IndexedTree>>>,
 }
 
 impl RedbTree {
@@ -47,17 +51,84 @@ impl RedbTree {
             file,
             codecs,
             root,
+            trees: RwLock::default(),
         })
     }
 
-    /// The tables objects are read from, in a new read transaction
-    fn objects(&self) -> io::Result<Objects> {
-        Objects::open(&self.db.begin_read().map_err(db_err)?, &self.codecs)
+    /// The git mode and oid at `rel`, following symlinks
+    fn resolve(&self, lookup: &Lookup, rel: &str) -> io::Result<Option<(Vec<u8>, Oid)>> {
+        resolve(&self.root, rel, true, |oid| lookup.get(oid))
+    }
+}
+
+/// A decoded object body: a cached tree, shared, or anything else read for this call
+enum Body {
+    Tree(Arc<IndexedTree>),
+    Owned(Vec<u8>),
+}
+
+impl AsRef<[u8]> for Body {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Body::Tree(tree) => tree.as_ref().as_ref(),
+            Body::Owned(data) => data,
+        }
+    }
+}
+
+impl ObjectBody for Body {
+    fn entry(&self, name: &[u8]) -> Option<TreeEntry<'_>> {
+        match self {
+            Body::Tree(tree) => tree.entry(name),
+            Body::Owned(data) => data.entry(name),
+        }
+    }
+}
+
+/// Object reads for one call: trees from the cache, the rest through tables opened when first needed
+struct Lookup<'t> {
+    tree: &'t RedbTree,
+    objects: OnceCell<Objects>,
+}
+
+impl<'t> Lookup<'t> {
+    fn new(tree: &'t RedbTree) -> Self {
+        Lookup {
+            tree,
+            objects: OnceCell::new(),
+        }
     }
 
-    /// The git mode and oid at `rel`, following symlinks
-    fn resolve(&self, objects: &Objects, rel: &str) -> io::Result<Option<(Vec<u8>, Oid)>> {
-        resolve(&self.root, rel, true, |oid| objects.get(oid))
+    /// The object `oid` decoded, with its kind byte
+    fn get(&self, oid: &Oid) -> io::Result<Option<(u8, Body)>> {
+        let cached = self
+            .tree
+            .trees
+            .read()
+            .ok()
+            .and_then(|t| t.get(oid).cloned());
+        if let Some(data) = cached {
+            return Ok(Some((KIND_TREE, Body::Tree(data))));
+        }
+        let objects = match self.objects.get() {
+            Some(objects) => objects,
+            None => {
+                let txn = self.tree.db.begin_read().map_err(db_err)?;
+                let opened = Objects::open(&txn, &self.tree.codecs)?;
+                self.objects.get_or_init(|| opened)
+            }
+        };
+        Ok(match objects.get(oid)? {
+            Some((KIND_TREE, data)) => {
+                let data = Arc::new(IndexedTree::new(data));
+                if let Ok(mut trees) = self.tree.trees.write() {
+                    trees.insert(*oid, Arc::clone(&data));
+                }
+                Some((KIND_TREE, Body::Tree(data)))
+            }
+            Some((kind, data)) => Some((kind, Body::Owned(data))),
+            None => None,
+        })
     }
 }
 
@@ -95,7 +166,7 @@ impl TreeSource for RedbTree {
                 .get(2..22)
                 .and_then(|o| Oid::try_from(o).ok())
                 .ok_or_else(|| db_err("malformed path entry"))?,
-            None => match self.resolve(&objects, rel.as_str())? {
+            None => match self.resolve(&Lookup::new(self), rel.as_str())? {
                 Some((mode, oid)) if mode != MODE_DIR => oid,
                 _ => return Ok(None),
             },
@@ -107,21 +178,21 @@ impl TreeSource for RedbTree {
     }
 
     fn list(&self, rel: &Utf8Path) -> io::Result<Option<Vec<(String, EntryKind)>>> {
-        let objects = self.objects()?;
-        let Some((_, oid)) = self.resolve(&objects, rel.as_str())? else {
+        let lookup = Lookup::new(self);
+        let Some((_, oid)) = self.resolve(&lookup, rel.as_str())? else {
             return Ok(None);
         };
-        let Some((KIND_TREE, data)) = objects.get(&oid)? else {
+        let Some((KIND_TREE, data)) = lookup.get(&oid)? else {
             return Ok(None);
         };
         let mut out = Vec::new();
-        for e in tree_entries(&data) {
+        for e in tree_entries(data.as_ref()) {
             let Ok(name) = String::from_utf8(e.name.to_vec()) else {
                 continue;
             };
             // A link is what it points to; a broken one or a loop is left out, as `FsTree` does.
             let mode = if e.mode == MODE_LINK {
-                match self.resolve(&objects, rel.join(&name).as_str()) {
+                match self.resolve(&lookup, rel.join(&name).as_str()) {
                     Ok(Some((mode, _))) => mode,
                     Ok(None) => continue,
                     Err(e) if is_link_loop(&e) => continue,
@@ -136,9 +207,8 @@ impl TreeSource for RedbTree {
     }
 
     fn kind(&self, rel: &Utf8Path) -> io::Result<Option<EntryKind>> {
-        let objects = self.objects()?;
         Ok(self
-            .resolve(&objects, rel.as_str())?
+            .resolve(&Lookup::new(self), rel.as_str())?
             .map(|(mode, _)| kind_of(&mode)))
     }
 
@@ -175,13 +245,13 @@ impl TreeSource for RedbTree {
         // Touched before anything is looked up in it, so another em pruning meanwhile keeps it.
         std::fs::create_dir_all(&root)?;
         std::fs::File::open(&root)?.set_modified(std::time::SystemTime::now())?;
-        let objects = self.objects()?;
+        let lookup = Lookup::new(self);
         for rel in rels {
             let dest = root.join(rel);
             if dest.symlink_metadata().is_ok() {
                 continue;
             }
-            let Some((mode, oid)) = self.resolve(&objects, rel.as_str())? else {
+            let Some((mode, oid)) = self.resolve(&lookup, rel.as_str())? else {
                 continue;
             };
             // Each path appears whole or not at all, so a concurrent em never sees half of it.
@@ -192,7 +262,7 @@ impl TreeSource for RedbTree {
                 .ok_or_else(|| db_err("non-UTF-8 staging directory"))?
                 .join("x");
             let source = Source {
-                objects: &objects,
+                objects: &lookup,
                 root: &self.root,
             };
             source.write(rel.as_str(), &mode, &oid, &tmp, 0, &mut Vec::new())?;
@@ -250,7 +320,7 @@ const MAX_COPY_DEPTH: usize = 32;
 
 /// The tree a package directory is copied from
 struct Source<'t> {
-    objects: &'t Objects,
+    objects: &'t Lookup<'t>,
     root: &'t Oid,
 }
 
@@ -282,7 +352,8 @@ impl Source<'_> {
                     let Some((KIND_BLOB, text)) = self.objects.get(oid)? else {
                         return Err(missing());
                     };
-                    std::os::unix::fs::symlink(String::from_utf8(text).map_err(db_err)?, dest)
+                    let text = std::str::from_utf8(text.as_ref()).map_err(db_err)?;
+                    std::os::unix::fs::symlink(text, dest)
                 }
                 Some((mode, target)) => self.write(rel, &mode, &target, dest, depth + 1, copying),
                 None => Ok(()),
@@ -293,7 +364,7 @@ impl Source<'_> {
             (MODE_DIR, KIND_TREE) => {
                 std::fs::create_dir(dest)?;
                 copying.push(*oid);
-                for e in tree_entries(&data) {
+                for e in tree_entries(data.as_ref()) {
                     let name = std::str::from_utf8(e.name)
                         .ok()
                         .filter(|_| safe_entry_name(e.name));

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use redb::{
     MultimapTableDefinition, ReadTransaction, ReadableMultimapTable, ReadableTable, TableDefinition,
@@ -378,11 +378,11 @@ const MAX_LINKS: usize = 40;
 /// The git mode and oid at `rel` in the tree `root`, following the symlinks along it as a
 /// filesystem would (the last component's only when `follow_last`); `None` when nothing is there
 /// or a link points outside the tree, which has nothing beyond its root
-pub(super) fn resolve(
+pub(super) fn resolve<B: ObjectBody>(
     root: &Oid,
     rel: &str,
     follow_last: bool,
-    object: impl Fn(&Oid) -> io::Result<Option<(u8, Vec<u8>)>>,
+    object: impl Fn(&Oid) -> io::Result<Option<(u8, B)>>,
 ) -> io::Result<Option<(Vec<u8>, Oid)>> {
     let parts = |path: &str| -> Vec<String> {
         path.split('/')
@@ -416,7 +416,7 @@ pub(super) fn resolve(
         let Some((KIND_TREE, data)) = object(&parent)? else {
             return Ok(None);
         };
-        let Some(entry) = tree_entries(&data).find(|e| e.name == part.as_bytes()) else {
+        let Some(entry) = data.entry(part.as_bytes()) else {
             return Ok(None);
         };
         if entry.mode == MODE_LINK && (follow_last || !pending.is_empty()) {
@@ -430,10 +430,10 @@ pub(super) fn resolve(
                     hex::encode(entry.oid)
                 )));
             };
-            match String::from_utf8(target) {
+            match std::str::from_utf8(target.as_ref()) {
                 // An empty target names nothing (`ENOENT`), not the link's own directory.
                 Ok(target) if !target.is_empty() && !target.starts_with('/') => {
-                    pending.extend(parts(&target))
+                    pending.extend(parts(target))
                 }
                 _ => return Ok(None),
             }
@@ -454,6 +454,19 @@ pub(super) struct TreeEntry<'a> {
     pub(super) oid: &'a Oid,
 }
 
+/// The entry at the start of `data`, and the length it takes
+fn entry_at(data: &[u8]) -> Option<(TreeEntry<'_>, usize)> {
+    let sp = data.iter().position(|&b| b == b' ')?;
+    let nul = sp + data[sp..].iter().position(|&b| b == 0)?;
+    let oid: &Oid = data.get(nul + 1..nul + 21)?.try_into().ok()?;
+    let entry = TreeEntry {
+        mode: &data[..sp],
+        name: &data[sp + 1..nul],
+        oid,
+    };
+    Some((entry, nul + 21))
+}
+
 /// Whether a tree entry may be called `name`: the others would land outside the directory, or make it a git repository
 pub(super) fn safe_entry_name(name: &[u8]) -> bool {
     !(name.is_empty()
@@ -466,17 +479,69 @@ pub(super) fn safe_entry_name(name: &[u8]) -> bool {
 /// The entries of a git tree object body: `<octal mode> <name>\0<20-byte oid>`, repeated
 pub(super) fn tree_entries(mut data: &[u8]) -> impl Iterator<Item = TreeEntry<'_>> {
     std::iter::from_fn(move || {
-        let sp = data.iter().position(|&b| b == b' ')?;
-        let nul = sp + data[sp..].iter().position(|&b| b == 0)?;
-        let oid: &Oid = data.get(nul + 1..nul + 21)?.try_into().ok()?;
-        let entry = TreeEntry {
-            mode: &data[..sp],
-            name: &data[sp + 1..nul],
-            oid,
-        };
-        data = &data[nul + 21..];
+        let (entry, len) = entry_at(data)?;
+        data = &data[len..];
         Some(entry)
     })
+}
+
+/// A decoded object body, and how to find a name in it when it is a tree
+pub(super) trait ObjectBody: AsRef<[u8]> {
+    /// The tree entry called `name`
+    fn entry(&self, name: &[u8]) -> Option<TreeEntry<'_>> {
+        tree_entries(self.as_ref()).find(|e| e.name == name)
+    }
+}
+
+impl ObjectBody for Vec<u8> {}
+
+/// A tree object body with its entries' offsets in name order, for lookups by binary search
+pub(super) struct IndexedTree {
+    data: Box<[u8]>,
+    /// Built on the first lookup: a listing never needs it
+    by_name: OnceLock<Box<[u32]>>,
+}
+
+impl IndexedTree {
+    pub(super) fn new(data: Vec<u8>) -> Self {
+        IndexedTree {
+            data: data.into_boxed_slice(),
+            by_name: OnceLock::new(),
+        }
+    }
+
+    fn by_name(&self) -> &[u32] {
+        self.by_name.get_or_init(|| {
+            let data = &self.data;
+            let mut by_name = Vec::new();
+            let mut at = 0;
+            while let Some((_, len)) = data.get(at..).and_then(entry_at) {
+                by_name.extend(u32::try_from(at).ok());
+                at += len;
+            }
+            let name = |off: &u32| entry_at(&data[*off as usize..]).map(|(e, _)| e.name);
+            // Git orders a directory as if its name ended in `/`; plain byte order is what a search needs.
+            by_name.sort_by(|a, b| name(a).cmp(&name(b)));
+            by_name.into_boxed_slice()
+        })
+    }
+}
+
+impl AsRef<[u8]> for IndexedTree {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl ObjectBody for IndexedTree {
+    fn entry(&self, name: &[u8]) -> Option<TreeEntry<'_>> {
+        let at = |off: &u32| entry_at(&self.data[*off as usize..]).map(|(e, _)| e);
+        let by_name = self.by_name();
+        let found = by_name
+            .binary_search_by(|off| at(off).map_or(&[][..], |e| e.name).cmp(name))
+            .ok()?;
+        at(&by_name[found])
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +588,30 @@ mod tests {
         let plain = codecs.encode(ObjectKind::Blob, Some(Class::Text), long.as_bytes());
         assert_eq!(plain[..2], [KIND_BLOB, CODEC_ZSTD]);
         assert_eq!(codecs.decode(&plain).unwrap().1, long.as_bytes());
+    }
+
+    #[test]
+    fn an_indexed_tree_finds_every_name_whatever_order_git_wrote() {
+        // Git order: a directory sorts as `a/`, after `a-c` and `a.b`; plain byte order puts it first.
+        let mut body = Vec::new();
+        for (mode, name, oid) in [
+            ("100644", "a-c", 1),
+            ("100644", "a.b", 2),
+            ("40000", "a", 3),
+            ("100644", "b", 4),
+        ] {
+            body.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            body.extend_from_slice(&[oid; 20]);
+        }
+        let tree = IndexedTree::new(body.clone());
+        for name in ["a", "a-c", "a.b", "b"] {
+            let (indexed, scanned) = (tree.entry(name.as_bytes()), body.entry(name.as_bytes()));
+            let indexed = indexed.map(|e| *e.oid);
+            assert!(indexed.is_some(), "{name}");
+            assert_eq!(indexed, scanned.map(|e| *e.oid), "{name}");
+        }
+        assert!(tree.entry(b"a/").is_none());
+        assert!(tree.entry(b"c").is_none());
     }
 
     #[test]
