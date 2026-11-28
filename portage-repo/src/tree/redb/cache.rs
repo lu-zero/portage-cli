@@ -41,7 +41,9 @@ impl EntrySource for RedbCache {
         Box::pin(async move {
             match self.read_entries(repo) {
                 Ok((mut out, gaps)) => {
-                    out.extend(crate::entries::backend_gaps(repo, gaps).await);
+                    let sourced = crate::entries::backend_gaps(repo, gaps).await;
+                    out.reserve_exact(sourced.len());
+                    out.extend(sourced);
                     out
                 }
                 Err(e) => {
@@ -362,7 +364,9 @@ impl RedbCache {
                 parts.extend(h.join().map_err(|_| db_err("entry worker panicked"))??);
             }
             parts.sort_unstable_by_key(|(i, _, _)| *i);
-            let (mut parsed, mut gaps) = (Vec::new(), Vec::new());
+            // Sized up front: grown by doubling, the whole repository's entries would hold up to twice their size
+            let mut parsed = Vec::with_capacity(parts.iter().map(|(_, p, _)| p.len()).sum());
+            let mut gaps = Vec::with_capacity(parts.iter().map(|(_, _, g)| g.len()).sum());
             for (_, part, part_gaps) in parts {
                 parsed.extend(part);
                 gaps.extend(part_gaps);
