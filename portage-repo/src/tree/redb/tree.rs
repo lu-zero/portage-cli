@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use portage_atom::{Cpn, Cpv};
-use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTable};
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::schema::{
     Codecs, DICTS, EBUILDS, ECLASSES, ENTRIES, IndexedTree, KIND_BLOB, KIND_TREE, META, MODE_DIR,
@@ -14,6 +14,22 @@ use super::schema::{
     db_err, is_link_loop, open_err, resolve, row_is_link, safe_entry_name, tree_entries,
 };
 use crate::tree::{EntryKind, TreeSource};
+
+/// Lookups walk B-trees a page at a time, so a cold file is far cheaper read ahead whole; the kernel caps each
+/// `WILLNEED` at the device's readahead window, hence the steps
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn read_ahead(file: &std::fs::File) {
+    const STEP: u64 = 4 << 20;
+    let len = file.metadata().map_or(0, |m| m.len());
+    for off in (0..len).step_by(STEP as usize) {
+        let _ = rustix::fs::fadvise(
+            file,
+            off,
+            std::num::NonZeroU64::new(STEP),
+            rustix::fs::Advice::WillNeed,
+        );
+    }
+}
 
 /// A repository tree read from a redb database
 pub struct RedbTree {
@@ -40,7 +56,15 @@ impl RedbTree {
     /// Open the database at `file`
     pub fn open(file: impl Into<Utf8PathBuf>) -> io::Result<Self> {
         let file = file.into();
-        let db = ReadOnlyDatabase::open(&file).map_err(|e| open_err(e, "em sync"))?;
+        let handle = std::fs::File::open(&file)?;
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Ok(ahead) = handle.try_clone() {
+            std::thread::spawn(move || read_ahead(&ahead));
+        }
+        let backend = redb::backends::FileBackend::new(handle).map_err(db_err)?;
+        let db = redb::Builder::new()
+            .open_read_only_with_backend(backend)
+            .map_err(|e| open_err(e, "em sync"))?;
         let txn = db.begin_read().map_err(db_err)?;
         check_schema(&txn, TREE_SCHEMA)?;
         let meta = txn.open_table(META).map_err(db_err)?;
