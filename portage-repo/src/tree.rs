@@ -13,7 +13,7 @@ use portage_metadata::CacheEntry;
 
 use crate::error::Result;
 use crate::metadata_cache::{DirMetadataCache, MetadataCache};
-use crate::repo::Repository;
+use crate::repo::{Ebuild, Repository};
 
 /// What a directory child is
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,12 @@ pub trait TreeSource: Send + Sync {
 pub trait EntrySource: Send + Sync {
     /// Every valid `(cpv, entry)` of `repo`
     fn entries<'a>(&'a self, repo: &'a Repository) -> BoxFuture<'a, Vec<(Cpv, CacheEntry)>>;
+    /// Valid entries of only `ebuilds`, for a caller that needs a few packages; the rest are sourced
+    fn ebuild_entries<'a>(
+        &'a self,
+        repo: &'a Repository,
+        ebuilds: Vec<Ebuild>,
+    ) -> BoxFuture<'a, Vec<(Cpv, CacheEntry)>>;
     /// Every stored entry's text, unchecked (only the highest version of each package when
     /// `latest_per_cpn`); `None` means read the checkout's md5-cache directory
     fn raw_entries(&self, _latest_per_cpn: bool) -> Option<io::Result<Vec<(Cpv, String)>>> {
@@ -297,6 +303,14 @@ pub struct FsEntries;
 impl EntrySource for FsEntries {
     fn entries<'a>(&'a self, repo: &'a Repository) -> BoxFuture<'a, Vec<(Cpv, CacheEntry)>> {
         Box::pin(crate::entries::repo_entries(repo))
+    }
+
+    fn ebuild_entries<'a>(
+        &'a self,
+        repo: &'a Repository,
+        ebuilds: Vec<Ebuild>,
+    ) -> BoxFuture<'a, Vec<(Cpv, CacheEntry)>> {
+        Box::pin(crate::entries::ebuild_entries(repo, ebuilds))
     }
 }
 

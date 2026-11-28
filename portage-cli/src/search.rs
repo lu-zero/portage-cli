@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Version};
 use portage_atom_pubgrub::{PortagePackage, UseFlagState};
-use portage_repo::{Repository, ebuild_entries, repo_entries};
+use portage_repo::Repository;
 use portage_resolve::effective_use::effective_use;
 use portage_resolve::repo::{FilterReason, ResolvedPolicy, filter_reasons};
 
@@ -260,7 +260,7 @@ async fn described(
     rest: &[(usize, Repository)],
     homepage: bool,
 ) -> Result<Vec<Described>> {
-    // `repo_entries` checks each cache entry against its ebuild, so a stale or missing one is sourced afresh.
+    // `Repository::entries` checks each cache entry against its ebuild, so a stale or missing one is sourced afresh.
     let mut from_repos = Vec::new();
     for (position, repository) in rest {
         from_repos.extend(sourced(repository, *position, homepage).await);
@@ -295,7 +295,7 @@ fn newest_per_package(found: impl IntoIterator<Item = Described>) -> Vec<Describ
 /// The descriptions of a repository with no md5-cache, from its user-side cache or by sourcing
 /// its ebuilds (what emerge's `aux_get` does for such an overlay)
 async fn sourced(repo: &Repository, position: usize, homepage: bool) -> Vec<Described> {
-    let entries = repo_entries(repo).await;
+    let entries = repo.entries().await;
     newest_per_package(entries.into_iter().map(|(cpv, entry)| Described {
         cpv,
         repo: position,
@@ -500,7 +500,7 @@ async fn uncached_entry_maps(repos: &[Repository]) -> Vec<Entries> {
         maps.push(if repo.has_primary_cache() {
             Entries::new()
         } else {
-            repo_entries(repo).await.into_iter().collect()
+            repo.entries().await.into_iter().collect()
         });
     }
     maps
@@ -543,7 +543,7 @@ async fn check_matched<'a>(
     }
     for (idx, ebuilds) in wanted.into_iter().enumerate() {
         if !ebuilds.is_empty() {
-            entries[idx].extend(ebuild_entries(&repos[idx], ebuilds).await);
+            entries[idx].extend(repos[idx].ebuild_entries(ebuilds).await);
         }
     }
 }

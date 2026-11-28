@@ -435,12 +435,11 @@ pub(crate) fn reconcile_gap_index(repo: &Repository, covered: &HashSet<Cpv>) {
     write_gap_index(&path, &stamp, remaining.iter());
 }
 
-/// Checked entries for only `ebuilds` of `repo`, for a caller that needs a few packages
+/// A checkout's entries for only `ebuilds`
 ///
 /// A cached entry (primary, then secondary) is kept when its `_md5_` matches the ebuild and its
-/// eclasses are unchanged, as Portage's `aux_get` validates it; the rest are sourced. The cost
-/// is that of the given ebuilds, not of the whole repository as with [`repo_entries`].
-pub async fn ebuild_entries(
+/// eclasses are unchanged, as Portage's `aux_get` validates it; the rest are sourced.
+pub(crate) async fn ebuild_entries(
     repo: &Repository,
     ebuilds: Vec<crate::repo::Ebuild>,
 ) -> Vec<(Cpv, CacheEntry)> {

@@ -534,6 +534,12 @@ impl Repository {
         self.entry_source.entries(self).await
     }
 
+    /// Valid metadata entries of only `ebuilds`, answered by the storage backend: the cost is
+    /// that of those ebuilds, not of the whole repository as with [`Repository::entries`]
+    pub async fn ebuild_entries(&self, ebuilds: Vec<Ebuild>) -> Vec<(Cpv, CacheEntry)> {
+        self.entry_source.ebuild_entries(self, ebuilds).await
+    }
+
     /// How the repository's metadata entries are produced
     pub(crate) fn entry_source(&self) -> &dyn EntrySource {
         &*self.entry_source
