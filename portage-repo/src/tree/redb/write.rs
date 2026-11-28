@@ -1256,6 +1256,75 @@ mod tests {
         assert!(!nested.exists(), "the location itself stays logical");
     }
 
+    // Stored entries are checked against the digests the writer recorded; the rest are sourced.
+    #[tokio::test]
+    async fn a_few_packages_entries_match_the_whole_repositorys() {
+        let ebuild = |desc: &str| format!("EAPI=8\nSLOT=0\nDESCRIPTION=\"{desc}\"\n");
+        let inheriting = "EAPI=8\ninherit e\nSLOT=0\nDESCRIPTION=\"sourced\"\n".to_string();
+        let eclass = "# e\n";
+        let entry = |text: &str, eclass: &str| {
+            let md5 = md5::compute(text);
+            let e = md5::compute(eclass);
+            format!("DESCRIPTION=stored\nEAPI=8\nSLOT=0\n_eclasses_=e\t{e:x}\n_md5_={md5:x}\n")
+        };
+        let (fresh, edited, missing) = (ebuild("sourced"), ebuild("sourced"), ebuild("sourced"));
+        let entries = [
+            ("app-misc/fresh-1", entry(&fresh, eclass)),
+            ("app-misc/edited-1", entry("before the edit", eclass)),
+            ("app-misc/stale-1", entry(&inheriting, "# e, older\n")),
+        ];
+        let mut files = vec![
+            ("app-misc/fresh/fresh-1.ebuild".to_string(), fresh),
+            ("app-misc/edited/edited-1.ebuild".to_string(), edited),
+            ("app-misc/stale/stale-1.ebuild".to_string(), inheriting),
+            ("app-misc/missing/missing-1.ebuild".to_string(), missing),
+            ("eclass/e.eclass".to_string(), eclass.to_string()),
+            (
+                "metadata/layout.conf".to_string(),
+                "masters =\n".to_string(),
+            ),
+            ("profiles/repo_name".to_string(), "t\n".to_string()),
+            (CATEGORIES.0.to_string(), CATEGORIES.1.to_string()),
+        ];
+        files.extend(entries.map(|(k, text)| (format!("metadata/md5-cache/{k}"), text)));
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let (_dir, location) = location();
+        TreeWriter::import(&location, update(None, &fixture(&files), [1; 20])).unwrap();
+
+        let repo = crate::Repository::builder()
+            .in_memory_cache()
+            .open(location.clone())
+            .unwrap();
+        let ebuilds: Vec<_> = repo
+            .categories()
+            .into_iter()
+            .flat_map(|c| c.packages())
+            .flat_map(|p| p.ebuilds().unwrap())
+            .collect();
+        let described = |entries: Vec<(Cpv, portage_metadata::CacheEntry)>| {
+            let mut out: Vec<_> = entries
+                .into_iter()
+                .map(|(cpv, e)| format!("{cpv} {}", e.metadata.description))
+                .collect();
+            out.sort();
+            out
+        };
+        let few = described(repo.ebuild_entries(ebuilds).await);
+        assert_eq!(
+            few,
+            [
+                "app-misc/edited-1 sourced",
+                "app-misc/fresh-1 stored",
+                "app-misc/missing-1 sourced",
+                "app-misc/stale-1 sourced",
+            ]
+        );
+        assert_eq!(few, described(repo.entries().await));
+    }
+
     #[test]
     fn a_locked_or_corrupt_tree_never_falls_back_to_the_checkout() {
         let (_dir, location) = location();

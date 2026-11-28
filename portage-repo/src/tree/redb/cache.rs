@@ -68,7 +68,17 @@ impl EntrySource for RedbCache {
         repo: &'a Repository,
         ebuilds: Vec<crate::repo::Ebuild>,
     ) -> BoxFuture<'a, Vec<(Cpv, CacheEntry)>> {
-        Box::pin(crate::entries::ebuild_entries(repo, ebuilds))
+        Box::pin(async move {
+            let cpvs = || ebuilds.iter().map(|e| e.cpv().clone()).collect();
+            let (mut out, gaps) = self
+                .read_ebuild_entries(repo, &ebuilds)
+                .unwrap_or_else(|e| {
+                    tracing::error!("repo '{}': {}: {e}", repo.name(), self.tree.file);
+                    (Vec::new(), cpvs())
+                });
+            out.extend(crate::entries::backend_gaps(repo, gaps).await);
+            out
+        })
     }
 }
 
@@ -173,6 +183,33 @@ fn md5_matches(recorded: Option<&str>, digest: &[u8]) -> bool {
         .is_some_and(|hex| hex::decode_to_slice(hex, &mut bytes).is_ok() && bytes[..] == *digest)
 }
 
+/// A stored `[oid][body]` entry row, parsed; `None` when it is not a readable entry
+fn decode_entry(codecs: &Codecs, row: &[u8]) -> io::Result<Option<CacheEntry>> {
+    let (kind, data) = codecs.decode(entry_body(row)?)?;
+    Ok((kind == KIND_BLOB)
+        .then(|| {
+            std::str::from_utf8(&data)
+                .ok()
+                .and_then(|text| CacheEntry::parse(text).ok())
+        })
+        .flatten())
+}
+
+/// Whether `entry` records the ebuild's `digest` and, given `stored`, the eclasses' digests
+fn is_valid(
+    entry: &CacheEntry,
+    digest: &[u8],
+    stored: Option<&HashMap<Interned<DefaultInterner>, md5::Digest>>,
+) -> bool {
+    md5_matches(entry.md5.as_deref(), digest)
+        && stored.is_none_or(|stored| {
+            entry
+                .eclasses
+                .iter()
+                .all(|(name, d)| stored.get(name) == Some(d))
+        })
+}
+
 impl RedbCache {
     /// The md5 of every eclass, recorded when the tree was written
     fn eclass_digests(&self) -> io::Result<HashMap<Interned<DefaultInterner>, md5::Digest>> {
@@ -215,23 +252,11 @@ impl RedbCache {
                 }
             }
             let Ok(cpv) = Cpv::parse(key) else { continue };
-            let decoded = found.map(|v| entry_body(v.value()).and_then(|b| codecs.decode(b)));
-            let entry = match decoded.transpose()? {
-                Some((KIND_BLOB, data)) => std::str::from_utf8(&data)
-                    .ok()
-                    .and_then(|text| CacheEntry::parse(text).ok()),
-                _ => None,
-            };
-            let valid = entry.filter(|entry| {
-                md5_matches(entry.md5.as_deref(), digest.value())
-                    && stored.is_none_or(|stored| {
-                        entry
-                            .eclasses
-                            .iter()
-                            .all(|(name, d)| stored.get(name) == Some(d))
-                    })
-            });
-            match valid {
+            let entry = found.map(|v| decode_entry(codecs, v.value())).transpose()?;
+            match entry
+                .flatten()
+                .filter(|e| is_valid(e, digest.value(), stored))
+            {
                 Some(entry) => out.push((cpv, entry)),
                 None => gaps.push(cpv),
             }
@@ -239,15 +264,48 @@ impl RedbCache {
         Ok(())
     }
 
+    /// The stored eclass digests to check entries against; `None` when a master may provide
+    /// inherited eclasses, which then go through that master's tree in [`with_masters`]
+    fn stored_eclasses(
+        &self,
+        repo: &Repository,
+    ) -> io::Result<Option<HashMap<Interned<DefaultInterner>, md5::Digest>>> {
+        repo.masters()
+            .is_empty()
+            .then(|| self.eclass_digests())
+            .transpose()
+    }
+
+    /// The valid stored entries of `ebuilds`, and those that have none, by key lookups
+    fn read_ebuild_entries(
+        &self,
+        repo: &Repository,
+        ebuilds: &[crate::repo::Ebuild],
+    ) -> io::Result<Split> {
+        let stored = self.stored_eclasses(repo)?;
+        let tables = &self.tree.tables;
+        let (mut out, mut gaps) = (Vec::new(), Vec::new());
+        for ebuild in ebuilds {
+            let cpv = ebuild.cpv();
+            let key = format!("{}/{}-{}", cpv.cpn.category, cpv.cpn.package, cpv.version);
+            let digest = tables.ebuilds.get(key.as_str()).map_err(db_err)?;
+            let row = tables.entries.get(key.as_str()).map_err(db_err)?;
+            let entry = match (&digest, row) {
+                (Some(digest), Some(row)) => decode_entry(&self.tree.codecs, row.value())?
+                    .filter(|e| is_valid(e, digest.value(), stored.as_ref())),
+                _ => None,
+            };
+            match entry {
+                Some(entry) => out.push((cpv.clone(), entry)),
+                None => gaps.push(cpv.clone()),
+            }
+        }
+        Ok(with_masters(repo, stored.is_some(), (out, gaps)))
+    }
+
     /// The valid entries, and the ebuilds that have none
     fn read_entries(&self, repo: &Repository) -> io::Result<Split> {
-        // Inherited eclasses may come from a master on another backend: those go through the
-        // master's tree, the own ones are compared with the stored digests.
-        let stored = if repo.masters().is_empty() {
-            Some(self.eclass_digests()?)
-        } else {
-            None
-        };
+        let stored = self.stored_eclasses(repo)?;
         // Split the key space at category names; the ranges between them cover every key,
         // listed category or not. Workers take ranges in turn.
         let mut cuts: Vec<String> = match self.tree.read(Utf8Path::new("profiles/categories"))? {
@@ -270,7 +328,7 @@ impl RedbCache {
             .collect();
         let next = AtomicUsize::new(0);
         let workers = crate::default_worker_count().clamp(1, ranges.len());
-        let (parsed, mut gaps) = std::thread::scope(|s| {
+        let (parsed, gaps) = std::thread::scope(|s| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     let (ranges, next) = (&ranges, &next);
@@ -312,16 +370,21 @@ impl RedbCache {
             Ok::<_, io::Error>((parsed, gaps))
         })?;
 
-        if stored.is_some() {
-            return Ok((parsed, gaps));
-        }
-        let mut digests = HashMap::new();
-        let (fresh, stale): (Vec<_>, Vec<_>) = parsed
-            .into_iter()
-            .partition(|(_, entry)| repo.is_fresh_cached(entry, &mut digests));
-        gaps.extend(stale.into_iter().map(|(cpv, _)| cpv));
-        Ok((fresh, gaps))
+        Ok(with_masters(repo, stored.is_some(), (parsed, gaps)))
     }
+}
+
+/// `split` with its entries' eclasses checked through the trees, unless `checked` already
+fn with_masters(repo: &Repository, checked: bool, (parsed, mut gaps): Split) -> Split {
+    if checked {
+        return (parsed, gaps);
+    }
+    let mut digests = HashMap::new();
+    let (fresh, stale): (Vec<_>, Vec<_>) = parsed
+        .into_iter()
+        .partition(|(_, entry)| repo.is_fresh_cached(entry, &mut digests));
+    gaps.extend(stale.into_iter().map(|(cpv, _)| cpv));
+    (fresh, gaps)
 }
 
 #[cfg(test)]
