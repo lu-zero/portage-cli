@@ -31,6 +31,9 @@ fn read_ahead(file: &std::fs::File) {
     }
 }
 
+/// redb's page cache, a copy of pages the kernel caches too: a resolve keeps 23 MB of it, a search 7 MB
+const CACHE_BYTES: usize = 32 << 20;
+
 /// A repository tree read from a redb database
 pub struct RedbTree {
     pub(super) file: Utf8PathBuf,
@@ -63,6 +66,7 @@ impl RedbTree {
         }
         let backend = redb::backends::FileBackend::new(handle).map_err(db_err)?;
         let db = redb::Builder::new()
+            .set_cache_size(CACHE_BYTES)
             .open_read_only_with_backend(backend)
             .map_err(|e| open_err(e, "em sync"))?;
         let txn = db.begin_read().map_err(db_err)?;
