@@ -91,7 +91,7 @@ file, version atoms and `package.env` per toolchain open).
 | `ProfileStack::build_in` parses repos.conf for every profile (malformed one now fails all): think it through | 🔴 | review 2026-10-22 |
 | One resolved Portage config: `Settings` landed 2026-10-23 (envvar, --info, resolver, merge protection); build env seeding waits on FEATURES parity | 🟡 | [[portage-config-layering]], [[features-parity]] |
 | `FEATURES=candy`: a progress-bar build display (indicatif) as an activity-bus sink, landed 2026-11-01 | ✅ | [[features-parity]] |
-| `for-portage-repo` is rebased on upstream main c7748ddd; master pins c506eaba (2026-11-24, upstream jiff + nested-word quoting, winnow pattern fixes) | ✅ | — |
+| `for-portage-repo` is rebased on upstream main a5f53cf4 (v0.5.0); master pins 7ef505a3 (2026-11-29, upstream nix 0.32 + jiff 1.0) | ✅ | — |
 | Parity: a target atom's USE requirement was ignored (`sys-libs/zlib[minizip]`); fixed 2026-10-27, with emerge's `Missing IUSE` and version narrowing | ✅ | — |
 | Parity: `texlive-core` pulls a perl stack via `virtual/perl-File-Temp`; firefox misses `python-3.15` | 🔴 | found 2026-10-14 by `bench-em-vs-emerge.sh`, not yet filed |
 
