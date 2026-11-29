@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use gentoo_core::Arch;
 use portage_repo::Repository;
+use portage_repo::tree::{EntryKind, TreeSource};
 
 use crate::config_plan::{self, ConfigEntry};
 
@@ -34,32 +35,34 @@ fn release_key(path: &str) -> Option<portage_atom::Version> {
         .find_map(|seg| portage_atom::Version::parse(seg).ok())
 }
 
-/// `default/linux/<arch>/**/prefix` leaves on disk, as paths relative to `profiles/`.
+/// `default/linux/<arch>/**/prefix` leaves in the tree, as paths relative to `profiles/`.
 ///
 /// `profiles.desc` is pkgcheck's scan list, not an inventory: only amd64 and
 /// x86 register their `.../prefix` leaves, though arm, arm64, ppc64le and
 /// riscv ship them too. `split-usr` variants are skipped, as in the registered case.
-fn on_disk_prefix_leaves(profiles: &Utf8Path, arch: &str) -> Vec<String> {
-    fn walk(dir: &Utf8Path, rel: &str, out: &mut Vec<String>) {
-        let Ok(entries) = dir.read_dir_utf8() else {
+fn prefix_leaves(tree: &dyn TreeSource, arch: &str) -> Vec<String> {
+    fn walk(tree: &dyn TreeSource, rel: &Utf8Path, out: &mut Vec<String>) {
+        let Ok(Some(entries)) = tree.list(rel) else {
             return;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) || name == "split-usr" {
+        for (name, kind) in entries {
+            if kind != EntryKind::Dir || name == "split-usr" {
                 continue;
             }
-            let path = format!("{rel}/{name}");
+            let path = rel.join(&name);
             if name == "prefix" {
-                out.push(path);
+                out.push(path.strip_prefix("profiles").unwrap_or(&path).to_string());
             } else {
-                walk(entry.path(), &path, out);
+                walk(tree, &path, out);
             }
         }
     }
-    let rel = format!("default/linux/{arch}");
     let mut leaves = Vec::new();
-    walk(&profiles.join(&rel), &rel, &mut leaves);
+    walk(
+        tree,
+        &Utf8Path::new("profiles/default/linux").join(arch),
+        &mut leaves,
+    );
     leaves
 }
 
@@ -84,7 +87,7 @@ fn default_profile_for_arch(repo: &Repository) -> Result<String> {
         .map(|d| d.path().to_owned())
         .collect();
     if candidates.is_empty() {
-        candidates = on_disk_prefix_leaves(&repo.path().join("profiles"), arch.as_str());
+        candidates = prefix_leaves(repo.tree(), arch.as_str());
     }
     candidates.sort_by_key(|p| release_key(p));
     candidates.pop().with_context(|| {

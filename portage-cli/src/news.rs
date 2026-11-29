@@ -13,11 +13,13 @@
 //! kind — matching `NewsItem.isRelevant`'s `all_match`/`any_match`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use portage_atom::{Cpv, Dep};
 use portage_repo::ReposConf;
+use portage_repo::tree::TreeSource;
 
 use crate::advisory::{
     self, effective_arch, installed_packages, print_item_banner, print_list_header, print_sub_line,
@@ -177,9 +179,33 @@ fn state_path(eroot: &Utf8Path, repo: &str, kind: &str) -> Utf8PathBuf {
     news_lib_dir(eroot).join(format!("news-{repo}.{kind}"))
 }
 
-/// A repo's news directory, if it has one on disk
-fn repo_news_dir(repo_path: &Utf8Path) -> Utf8PathBuf {
-    repo_path.join("metadata/news")
+/// A repository's news items under `metadata/news`, read from wherever it is stored
+struct News {
+    tree: Arc<dyn TreeSource>,
+}
+
+impl News {
+    fn open(repo_path: &Utf8Path) -> Result<Self> {
+        let tree = portage_repo::tree::tree_at(repo_path)
+            .with_context(|| format!("opening {repo_path}"))?;
+        Ok(News { tree })
+    }
+
+    /// The item names; none when the repository has no news directory
+    fn names(&self) -> Result<Vec<String>> {
+        let dir = Utf8Path::new("metadata/news");
+        let listed = self
+            .tree
+            .list(dir)
+            .with_context(|| format!("reading {}", self.tree.display(dir)))?;
+        Ok(listed.into_iter().flatten().map(|(name, _)| name).collect())
+    }
+
+    /// An item's text; `None` when it is missing or unreadable
+    fn text(&self, name: &str) -> Option<String> {
+        let rel = Utf8PathBuf::from(format!("metadata/news/{name}/{name}.{LANGUAGE_ID}.txt"));
+        String::from_utf8(self.tree.read(&rel).ok()??).ok()
+    }
 }
 
 /// Rescan a repo's news dir and promote any newly-relevant item into
@@ -187,13 +213,17 @@ fn repo_news_dir(repo_path: &Utf8Path) -> Utf8PathBuf {
 fn update_repo(
     eroot: &Utf8Path,
     repo: &str,
-    repo_path: &Utf8Path,
+    news: &News,
     ctx: &RelevanceCtx,
     installed: &[(Cpv, portage_vdb::SlotName)],
 ) -> Result<()> {
-    let news_dir = repo_news_dir(repo_path);
-    let Ok(entries) = std::fs::read_dir(news_dir.as_std_path()) else {
-        return Ok(());
+    let names = match news.names() {
+        Ok(names) if !names.is_empty() => names,
+        Ok(_) => return Ok(()),
+        Err(e) => {
+            warn_line!("{repo}: {e:#}");
+            return Ok(());
+        }
     };
 
     let unread_path = state_path(eroot, repo, "unread");
@@ -203,17 +233,11 @@ fn update_repo(
     let mut skip = read_line_set(&skip_path);
     let skip_orig = skip.clone();
 
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
+    for name in names {
         if skip.contains(&name) {
             continue;
         }
-        let item_file = news_dir
-            .join(&name)
-            .join(format!("{name}.{LANGUAGE_ID}.txt"));
-        let Ok(text) = std::fs::read_to_string(item_file.as_std_path()) else {
+        let Some(text) = news.text(&name) else {
             continue;
         };
         let parsed = parse_item(&text);
@@ -244,6 +268,7 @@ struct Item {
     unread: bool,
     title: Option<String>,
     posted: Option<String>,
+    text: Option<String>,
 }
 
 /// Every repo's news items, `unread` first status per item, sorted by item
@@ -265,39 +290,39 @@ fn collect_items(globals: &Cli, eroot: &Utf8Path, update: bool) -> Result<Vec<It
         let repo_path = Utf8Path::from_path(path)
             .map(Utf8Path::to_path_buf)
             .unwrap_or_default();
+        let news = match News::open(&repo_path) {
+            Ok(news) => news,
+            Err(e) => {
+                warn_line!("{}: {e:#}", entry.name);
+                continue;
+            }
+        };
         if update {
-            update_repo(eroot, &entry.name, &repo_path, &ctx, &installed)?;
+            update_repo(eroot, &entry.name, &news, &ctx, &installed)?;
         }
         let unread = read_line_set(&state_path(eroot, &entry.name, "unread"));
         let read = read_line_set(&state_path(eroot, &entry.name, "read"));
         for name in &unread {
-            items.push(load_item(&entry.name, name, &repo_path, true));
+            items.push(load_item(&entry.name, name, &news, true));
         }
         for name in &read {
-            items.push(load_item(&entry.name, name, &repo_path, false));
+            items.push(load_item(&entry.name, name, &news, false));
         }
     }
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
 }
 
-fn load_item(repo: &str, name: &str, repo_path: &Utf8Path, unread: bool) -> Item {
-    let item_file = repo_news_dir(repo_path)
-        .join(name)
-        .join(format!("{name}.{LANGUAGE_ID}.txt"));
-    let (title, posted) = match std::fs::read_to_string(item_file.as_std_path()) {
-        Ok(text) => {
-            let parsed = parse_item(&text);
-            (parsed.title, parsed.posted)
-        }
-        Err(_) => (None, None),
-    };
+fn load_item(repo: &str, name: &str, news: &News, unread: bool) -> Item {
+    let text = news.text(name);
+    let parsed = text.as_deref().map(parse_item);
     Item {
         repo: repo.to_string(),
         name: name.to_string(),
         unread,
-        title,
-        posted,
+        title: parsed.as_ref().and_then(|p| p.title.clone()),
+        posted: parsed.and_then(|p| p.posted),
+        text,
     }
 }
 
@@ -390,15 +415,12 @@ fn run_read(globals: &Cli, ids: &[String]) -> Result<()> {
     let mut newly_read: Vec<(&str, &str)> = Vec::new();
     for (n, &idx) in targets.iter().enumerate() {
         let item = &items[idx];
-        let item_file = repo_news_dir(&repo_path_for(globals, &item.repo)?)
-            .join(&item.name)
-            .join(format!("{}.{LANGUAGE_ID}.txt", item.name));
-        match std::fs::read_to_string(item_file.as_std_path()) {
-            Ok(text) => {
+        match &item.text {
+            Some(text) => {
                 if n > 0 {
                     println!();
                 }
-                let parsed = parse_item(&text);
+                let parsed = parse_item(text);
                 let title = parsed.title.as_deref().unwrap_or(&item.name);
                 print_item_banner(title, &item.name);
                 if let Some(author) = &parsed.author {
@@ -412,7 +434,7 @@ fn run_read(globals: &Cli, ids: &[String]) -> Result<()> {
                 print!("{}", &text[body_start..]);
                 println!();
             }
-            Err(_) => warn_line!("news item {} no longer exists", item.name),
+            None => warn_line!("news item {} no longer exists", item.name),
         }
         if item.unread {
             newly_read.push((&item.repo, &item.name));
@@ -428,21 +450,6 @@ fn run_read(globals: &Cli, ids: &[String]) -> Result<()> {
         write_line_set(&state_path(&eroot, repo, "read"), &read)?;
     }
     Ok(())
-}
-
-fn repo_path_for(globals: &Cli, repo: &str) -> Result<Utf8PathBuf> {
-    let conf = globals
-        .outer_roots()
-        .repos_conf()
-        .context("reading repos.conf")?;
-    let entry = conf.find(repo).context("repo no longer configured")?;
-    let path = entry
-        .location
-        .as_path()
-        .context("virtual repo has no path")?;
-    Ok(Utf8Path::from_path(path)
-        .map(Utf8Path::to_path_buf)
-        .unwrap_or_default())
 }
 
 fn run_purge(globals: &Cli) -> Result<()> {

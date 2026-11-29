@@ -90,8 +90,8 @@ impl Storage {
     }
 }
 
-/// The tree of the repository at `location`, as [`storage_at`] finds it
-pub(crate) fn tree_at(location: &Utf8Path) -> io::Result<Arc<dyn TreeSource>> {
+/// The files of the repository configured at `location`, wherever its storage keeps them
+pub fn tree_at(location: &Utf8Path) -> io::Result<Arc<dyn TreeSource>> {
     Ok(Arc::new(FsTree::new(location)))
 }
 

@@ -23,12 +23,14 @@
 //! the overwhelmingly common case of a single `<unaffected range="ge">`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use aho_corasick::AhoCorasick;
 use anyhow::{Context, Result, anyhow};
 use camino::{Utf8Path, Utf8PathBuf};
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Dep, Version};
+use portage_repo::tree::TreeSource;
 use portage_vdb::SlotName;
 
 use crate::advisory::{
@@ -287,8 +289,9 @@ pub(crate) fn security_atoms(
     let injected = read_injected(eroot);
     let mentions_installed = installed_cpn_matcher(installed);
     let mut atom_strs = BTreeSet::new();
-    for id in list_ids(repo_path)? {
-        let xml = match read_glsa(repo_path, &id) {
+    let advisories = Advisories::open(repo_path)?;
+    for id in advisories.ids()? {
+        let xml = match advisories.read(&id) {
             Ok(x) => x,
             Err(e) => {
                 warn_line!("{id}: {e:#}");
@@ -376,8 +379,58 @@ pub(crate) fn security_atoms_from_roots(roots: &portage_resolve::Roots) -> Resul
     security_atoms(&repo_path, &installed, &arch, eroot)
 }
 
-fn glsa_dir(repo_path: &Utf8Path) -> Utf8PathBuf {
-    repo_path.join("metadata/glsa")
+/// The advisories a repository ships under `metadata/glsa`, read from wherever it is stored
+struct Advisories {
+    tree: Arc<dyn TreeSource>,
+}
+
+impl Advisories {
+    fn open(repo_path: &Utf8Path) -> Result<Self> {
+        let tree = portage_repo::tree::tree_at(repo_path)
+            .with_context(|| format!("opening {repo_path}"))?;
+        Ok(Advisories { tree })
+    }
+
+    fn rel(id: &str) -> Utf8PathBuf {
+        Utf8PathBuf::from(format!("metadata/glsa/glsa-{id}.xml"))
+    }
+
+    /// Every GLSA id available, sorted
+    fn ids(&self) -> Result<Vec<String>> {
+        let dir = Utf8Path::new("metadata/glsa");
+        let shown = || self.tree.display(dir);
+        let entries = self
+            .tree
+            .list(dir)
+            .with_context(|| format!("reading {}", shown()))?
+            .with_context(|| format!("reading {}: no such directory", shown()))?;
+        let mut ids: Vec<String> = entries
+            .into_iter()
+            .filter_map(|(name, _)| {
+                name.strip_prefix("glsa-")
+                    .and_then(|n| n.strip_suffix(".xml"))
+                    .map(str::to_string)
+            })
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    fn read(&self, id: &str) -> Result<String> {
+        let rel = Self::rel(id);
+        let shown = || self.tree.display(&rel);
+        let bytes = self
+            .tree
+            .read(&rel)
+            .with_context(|| format!("reading {}", shown()))?
+            .with_context(|| format!("reading {}: no such file", shown()))?;
+        String::from_utf8(bytes).with_context(|| format!("reading {}", shown()))
+    }
+
+    fn load(&self, id: &str) -> Result<Glsa> {
+        parse_glsa(&self.read(id)?)
+            .with_context(|| format!("parsing {}", self.tree.display(&Self::rel(id))))
+    }
 }
 
 /// Where `glsa_injected` lives for `eroot` — see [`advisory::state_dir`] for the
@@ -404,23 +457,6 @@ fn mark_injected(eroot: &Utf8Path, ids: &[String]) -> Result<()> {
     write_line_set(&injected_path(eroot), &all)
 }
 
-/// Every GLSA id available in the repo, sorted
-fn list_ids(repo_path: &Utf8Path) -> Result<Vec<String>> {
-    let dir = glsa_dir(repo_path);
-    let entries = std::fs::read_dir(dir.as_std_path()).with_context(|| format!("reading {dir}"))?;
-    let mut ids: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|name| {
-            name.strip_prefix("glsa-")
-                .and_then(|n| n.strip_suffix(".xml"))
-                .map(str::to_string)
-        })
-        .collect();
-    ids.sort();
-    Ok(ids)
-}
-
 /// Matches any installed package's CPN, for rejecting a GLSA before parsing
 /// it.
 ///
@@ -442,23 +478,9 @@ fn installed_cpn_matcher(installed: &[(Cpv, SlotName)]) -> Option<AhoCorasick> {
     AhoCorasick::new(&cpns).ok()
 }
 
-fn read_glsa(repo_path: &Utf8Path, id: &str) -> Result<String> {
-    let path = glsa_dir(repo_path).join(format!("glsa-{id}.xml"));
-    std::fs::read_to_string(path.as_std_path()).with_context(|| format!("reading {path}"))
-}
-
-fn load(repo_path: &Utf8Path, id: &str) -> Result<Glsa> {
-    parse_glsa(&read_glsa(repo_path, id)?).with_context(|| {
-        format!(
-            "parsing {}",
-            glsa_dir(repo_path).join(format!("glsa-{id}.xml"))
-        )
-    })
-}
-
 fn run_list(globals: &Cli) -> Result<()> {
-    let repo_path = Utf8PathBuf::from(globals.repo_path());
-    let ids = list_ids(&repo_path)?;
+    let advisories = Advisories::open(Utf8Path::new(&globals.repo_path()))?;
+    let ids = advisories.ids()?;
     if ids.is_empty() {
         println!("(no known GLSAs)");
         return Ok(());
@@ -476,7 +498,7 @@ fn run_list(globals: &Cli) -> Result<()> {
     let budget = crate::style::term_width().saturating_sub(num_width + 5);
     let mut affected_count = 0usize;
     for (i, id) in ids.iter().enumerate() {
-        let glsa = match load(&repo_path, id) {
+        let glsa = match advisories.load(id) {
             Ok(g) => g,
             Err(e) => {
                 warn_line!("{id}: {e:#}");
@@ -496,9 +518,9 @@ fn run_list(globals: &Cli) -> Result<()> {
 }
 
 fn run_check(globals: &Cli, ids: &[String]) -> Result<()> {
-    let repo_path = Utf8PathBuf::from(globals.repo_path());
+    let advisories = Advisories::open(Utf8Path::new(&globals.repo_path()))?;
     let targets = if ids.is_empty() {
-        list_ids(&repo_path)?
+        advisories.ids()?
     } else {
         ids.to_vec()
     };
@@ -509,7 +531,7 @@ fn run_check(globals: &Cli, ids: &[String]) -> Result<()> {
 
     let mut affected_count = 0usize;
     for id in &targets {
-        let glsa = load(&repo_path, id)?;
+        let glsa = advisories.load(id)?;
         if is_vulnerable(&glsa, &installed, &arch, &injected) {
             if affected_count > 0 {
                 println!();
@@ -531,9 +553,9 @@ fn run_check(globals: &Cli, ids: &[String]) -> Result<()> {
 }
 
 async fn run_fix(globals: &Cli, ids: &[String]) -> Result<()> {
-    let repo_path = Utf8PathBuf::from(globals.repo_path());
+    let advisories = Advisories::open(Utf8Path::new(&globals.repo_path()))?;
     let targets = if ids.is_empty() {
-        list_ids(&repo_path)?
+        advisories.ids()?
     } else {
         ids.to_vec()
     };
@@ -548,7 +570,7 @@ async fn run_fix(globals: &Cli, ids: &[String]) -> Result<()> {
         if injected.contains(id) {
             continue;
         }
-        let glsa = load(&repo_path, id)?;
+        let glsa = advisories.load(id)?;
         let glsa_atoms = fix_atoms(&glsa, &installed, &arch);
         if !glsa_atoms.is_empty() {
             fixed_ids.push(id.clone());

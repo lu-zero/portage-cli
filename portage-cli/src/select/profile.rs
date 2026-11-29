@@ -12,6 +12,7 @@ use std::io::Write as _;
 
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
+use portage_repo::tree::EntryKind;
 use portage_repo::{MakeConf, ProfileDesc, Repository};
 
 use super::config_portage_dir;
@@ -163,10 +164,18 @@ fn set(globals: &Cli, target: &str) -> Result<()> {
         target.to_string()
     };
 
-    let profile_dir = repo.path().join("profiles").join(&profile_path);
-    if !profile_dir.is_dir() {
-        bail!("profile '{profile_path}' not found at {profile_dir}");
+    let rel = Utf8Path::new("profiles").join(&profile_path);
+    let found = repo
+        .tree()
+        .kind(&rel)
+        .with_context(|| format!("reading {}", repo.tree().display(&rel)))?;
+    if found != Some(EntryKind::Dir) {
+        bail!(
+            "profile '{profile_path}' not found at {}",
+            repo.tree().display(&rel)
+        );
     }
+    let profile_dir = repo.path().join(&rel);
 
     let link = make_profile_link(globals);
     if let Some(parent) = link.parent() {

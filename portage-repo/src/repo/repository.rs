@@ -546,7 +546,7 @@ impl Repository {
     }
 
     /// Where the repository's files are read from
-    pub(crate) fn tree(&self) -> &dyn TreeSource {
+    pub fn tree(&self) -> &dyn TreeSource {
         &*self.tree
     }
 
