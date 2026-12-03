@@ -256,7 +256,9 @@ mod tests {
             "a locked work dir is a live build"
         );
 
-        // Once the build is done the log becomes collectable.
+        // Once the build is done the log becomes collectable. Unlocked, not just closed: a child
+        // another test forks meanwhile shares `f` until it execs.
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::Unlock).unwrap();
         drop(f);
         assert_eq!(collect(base).len(), 2);
     }
