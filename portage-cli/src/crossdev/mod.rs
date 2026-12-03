@@ -1417,16 +1417,11 @@ fn sysroot(target: &CrossTarget, globals: &Cli) -> Utf8PathBuf {
 /// portage's well-known default, so the very first `--init-target` on a
 /// fresh root can still find the real ebuild tree to symlink/reference.
 pub(crate) fn main_repo(globals: &Cli) -> Result<Repository> {
-    let target_conf = globals.outer_roots().repos_conf().ok();
-    let host_conf = ReposConf::load_rooted(Utf8Path::new("/"), &[]).ok();
-    let entry = target_conf
-        .as_ref()
-        .and_then(|c| c.main_repo().or_else(|| c.find("gentoo")))
-        .or_else(|| {
-            host_conf
-                .as_ref()
-                .and_then(|c| c.main_repo().or_else(|| c.find("gentoo")))
-        });
+    let target_conf = globals.outer_roots().repos_conf()?;
+    let host_conf = ReposConf::load_rooted(Utf8Path::new("/"), &[])?;
+    let entry = [&target_conf, &host_conf]
+        .into_iter()
+        .find_map(|c| c.main_repo().or_else(|| c.find("gentoo")));
     match entry {
         Some(e) => crate::repo_open::open(e.location.as_path().unwrap_or(std::path::Path::new(".")))
             .with_context(|| format!("opening main repo at {}", e.location.as_path().map(|p| p.display().to_string()).unwrap_or_else(|| "(virtual)".to_string()))),

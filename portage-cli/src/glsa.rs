@@ -342,13 +342,10 @@ pub(crate) fn security_atoms_from_roots(roots: &portage_resolve::Roots) -> Resul
     // Main repo from repos.conf (mirrors `cli.repo_path()` minus its `--repo`
     // short-circuit), defaulting to the conventional Gentoo location.
     let repo_path = roots
-        .repos_conf()
-        .ok()
-        .and_then(|rc| {
-            rc.main_repo()
-                .and_then(|m| m.location.as_path())
-                .map(std::path::PathBuf::from)
-        })
+        .repos_conf()?
+        .main_repo()
+        .and_then(|m| m.location.as_path())
+        .map(std::path::PathBuf::from)
         .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
         .unwrap_or_else(|| Utf8PathBuf::from("/var/db/repos/gentoo"));
 

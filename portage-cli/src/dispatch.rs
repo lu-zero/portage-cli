@@ -31,6 +31,11 @@ use crate::{binpkg, maint, pkg, query, regen, search, select, setup, use_flags, 
 /// with nothing else). `--info` (an `EmergeModeArgs` field) is the action of
 /// any emerge run it is on, with or without atoms.
 pub(crate) async fn run(cli: &cli::Cli) -> Result<()> {
+    // Checked once here, as emerge does at startup, so the readers that fall back when no repository
+    // is configured never mistake a broken file for an absent one.
+    if cli.applet.as_ref().is_none_or(reads_repositories) {
+        cli.roots().repos_conf()?;
+    }
     if info_wins(cli) {
         return crate::info::run(cli).await;
     }
@@ -47,6 +52,21 @@ pub(crate) async fn run(cli: &cli::Cli) -> Result<()> {
             std::process::exit(1);
         }
     }
+}
+
+/// Whether `applet` reads any repository; the others keep working with a broken `repos.conf`.
+fn reads_repositories(applet: &Applet) -> bool {
+    !matches!(
+        applet,
+        Applet::Helper(_)
+            | Applet::Worker(_)
+            | Applet::Read(_)
+            | Applet::Log(_)
+            | Applet::Atom(_)
+            | Applet::Active(_)
+            | Applet::Etc(_)
+            | Applet::Env(_)
+    )
 }
 
 /// `--info` on an emerge run. As in emerge, it never merges its atoms.
@@ -821,6 +841,30 @@ mod tests {
         assert!(info_wins(&parse_cli(&[
             "em", "emerge", "--info", "firefox"
         ])));
+    }
+
+    #[tokio::test]
+    async fn a_broken_repos_conf_stops_a_command_before_it_starts() {
+        let (_active, _guard) = crate::test_support::isolate_active_state();
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("etc/portage/repos.conf");
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::write(conf.join("x.conf"), "[x]\nlocation = /nowhere\njunk\n").unwrap();
+        let root = dir.path().to_str().unwrap();
+        let err = super::run(&parse_cli(&[
+            "em",
+            "--config-root",
+            root,
+            "-p",
+            "app-misc/foo",
+        ]))
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .ends_with("x.conf:3: expected `key = value`, found `junk`"),
+            "{err}"
+        );
     }
 
     #[test]

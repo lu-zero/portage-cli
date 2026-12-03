@@ -264,15 +264,14 @@ fn resolve_repo_target(
     };
     let path = Path::new(arg);
     if path.is_dir() {
-        let masters = ReposConf::load().ok().and_then(|c| {
-            c.repos()
-                .iter()
-                .find(|e| e.location.as_path() == Some(path))
-                .and_then(|e| e.masters.clone())
-        });
+        let masters = ReposConf::load()?
+            .repos()
+            .iter()
+            .find(|e| e.location.as_path() == Some(path))
+            .and_then(|e| e.masters.clone());
         return Ok((path.to_path_buf(), masters));
     }
-    if let Some(entry) = ReposConf::load().ok().and_then(|c| c.find(arg).cloned())
+    if let Some(entry) = ReposConf::load()?.find(arg).cloned()
         && let Some(p) = entry.location.as_path()
     {
         return Ok((p.to_path_buf(), entry.masters.clone()));

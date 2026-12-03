@@ -47,14 +47,11 @@ pub async fn run(cli: &Cli, args: &RegenArgs) -> Result<()> {
     } = args;
     let (jobs, dedup) = (*jobs, *dedup);
     let main_repo_path = cli.repo_path();
-    let conf = ReposConf::load().ok();
+    let conf = ReposConf::load()?;
 
     // Resolve targets: explicit names/paths, or every non-main conf repo.
     let mut targets: Vec<(PathBuf, Option<Vec<String>>)> = Vec::new();
     if repos_args.is_empty() {
-        let Some(conf) = &conf else {
-            bail!("no repos named and no repos.conf found");
-        };
         let main = conf
             .main_repo()
             .and_then(|m| m.location.as_path().map(PathBuf::from));
@@ -74,14 +71,13 @@ pub async fn run(cli: &Cli, args: &RegenArgs) -> Result<()> {
         for arg in repos_args {
             let path = Path::new(arg);
             if path.is_dir() {
-                let masters = conf.as_ref().and_then(|c| {
-                    c.repos()
-                        .iter()
-                        .find(|e| e.location.as_path() == Some(path))
-                        .and_then(|e| e.masters.clone())
-                });
+                let masters = conf
+                    .repos()
+                    .iter()
+                    .find(|e| e.location.as_path() == Some(path))
+                    .and_then(|e| e.masters.clone());
                 targets.push((path.to_path_buf(), masters));
-            } else if let Some(entry) = conf.as_ref().and_then(|c| c.find(arg)) {
+            } else if let Some(entry) = conf.find(arg) {
                 if let Some(p) = entry.location.as_path() {
                     targets.push((p.to_path_buf(), entry.masters.clone()));
                 } else {
