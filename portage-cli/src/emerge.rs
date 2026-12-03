@@ -1577,6 +1577,24 @@ fn packages_for_unmerge(
     packages
 }
 
+/// The keyword, mask and USE policy of the configured profile, which `-s` shows versions and
+/// sizes by; `None` when the profile does not resolve
+async fn search_policy(cli: &cli::Cli) -> Option<portage_resolve::repo::ResolvedPolicy> {
+    let repo = crate::crossdev::main_repo(cli).ok()?;
+    let roots = cli.roots();
+    let env = portage_resolve::use_env::build_use_env(
+        &repo,
+        roots.config(),
+        roots.config_overlay(),
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| tracing::debug!("search shows versions by keywords alone: {e:#}"))
+    .ok()?;
+    Some(portage_resolve::repo::ResolvedPolicy::from_use_env(env, &cli.arch()).0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1874,22 +1892,4 @@ mod tests {
         let vdb = crate::vdb::open_roots_vdb(&cli, &outer).unwrap();
         assert_eq!(packages_for_unmerge(&vdb, &[&victim]).len(), 1);
     }
-}
-
-/// The keyword, mask and USE policy of the configured profile, which `-s` shows versions and
-/// sizes by; `None` when the profile does not resolve
-async fn search_policy(cli: &cli::Cli) -> Option<portage_resolve::repo::ResolvedPolicy> {
-    let repo = crate::crossdev::main_repo(cli).ok()?;
-    let roots = cli.roots();
-    let env = portage_resolve::use_env::build_use_env(
-        &repo,
-        roots.config(),
-        roots.config_overlay(),
-        None,
-        None,
-    )
-    .await
-    .map_err(|e| tracing::debug!("search shows versions by keywords alone: {e:#}"))
-    .ok()?;
-    Some(portage_resolve::repo::ResolvedPolicy::from_use_env(env, &cli.arch()).0)
 }
