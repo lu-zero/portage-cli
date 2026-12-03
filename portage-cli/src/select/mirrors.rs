@@ -68,7 +68,7 @@ async fn list_mirrors(globals: &Cli, country: Option<&str>, region: Option<&str>
         } else {
             String::new()
         };
-        println!(
+        anstream::println!(
             "  [{i}] {uri} ({country} – {name}){marker}",
             i = i + 1,
             uri = endpoint.uri,

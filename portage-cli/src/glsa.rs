@@ -508,7 +508,7 @@ fn run_list(globals: &Cli) -> Result<()> {
         }
         let line = truncate_to_budget(format!("{id}  {}", glsa.title), budget);
         let mark = status_marker(affected, 'A');
-        println!("{:>num_width$}  {mark}  {line}", i + 1);
+        anstream::println!("{:>num_width$}  {mark}  {line}", i + 1);
     }
     print_summary(affected_count, "affected", ids.len(), "GLSA", "GLSAs");
     Ok(())
@@ -538,7 +538,7 @@ fn run_check(globals: &Cli, ids: &[String]) -> Result<()> {
             affected_count += 1;
         } else if !ids.is_empty() {
             // Explicit id list: report the non-affected ones too.
-            println!("{C_GOOD}-{C_GOOD:#} {id} ({}) not affected", glsa.title);
+            anstream::println!("{C_GOOD}-{C_GOOD:#} {id} ({}) not affected", glsa.title);
         }
     }
     if affected_count == 0 {

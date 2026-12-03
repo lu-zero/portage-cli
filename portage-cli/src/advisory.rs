@@ -113,7 +113,7 @@ pub(crate) fn status_marker(active: bool, letter: char) -> String {
 
 /// A list's header banner ("News items:", "GLSAs:")
 pub(crate) fn print_list_header(title: &str) {
-    println!("{C_BOLD}{title}{C_BOLD:#}\n");
+    anstream::println!("{C_BOLD}{title}{C_BOLD:#}\n");
 }
 
 /// The right-aligned row-number column width for `count` rows
@@ -147,13 +147,15 @@ pub(crate) fn print_summary(active: usize, verb: &str, total: usize, singular: &
 /// `news read` and `glsa check`'s affected-item report so a single named
 /// thing looks the same everywhere it's shown in full.
 pub(crate) fn print_item_banner(title: &str, tag: &str) {
-    println!("{C_MARKER_INFO}*{C_MARKER_INFO:#} {C_BOLD}{title}{C_BOLD:#} {C_DIM}({tag}){C_DIM:#}");
+    anstream::println!(
+        "{C_MARKER_INFO}*{C_MARKER_INFO:#} {C_BOLD}{title}{C_BOLD:#} {C_DIM}({tag}){C_DIM:#}"
+    );
 }
 
 /// A dim `Label: value` sub-line under an item banner (`Author:`/`Posted:`/
 /// `Synopsis:`).
 pub(crate) fn print_sub_line(label: &str, value: &str) {
-    println!("  {C_DIM}{label}:{C_DIM:#} {value}");
+    anstream::println!("  {C_DIM}{label}:{C_DIM:#} {value}");
 }
 
 #[cfg(test)]

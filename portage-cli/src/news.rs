@@ -357,7 +357,7 @@ fn run_list(globals: &Cli) -> Result<()> {
         };
         let line = truncate_to_budget(format!("{posted:<12} {repo_tag}{title}"), budget);
         let mark = status_marker(item.unread, 'N');
-        println!("{:>num_width$}  {mark}  {line}", i + 1);
+        anstream::println!("{:>num_width$}  {mark}  {line}", i + 1);
     }
 
     let unread = items.iter().filter(|i| i.unread).count();
