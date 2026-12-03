@@ -12,9 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use portage_atom::Cpn;
-use portage_repo::{
-    RegenItem, RegenMode, RegenOpts, RegenWriteTarget, ReposConf, SourceOpts, regen_cache,
-};
+use portage_repo::{RegenItem, RegenMode, RegenOpts, RegenWriteTarget, SourceOpts, regen_cache};
 
 use crate::activity::{
     ACTIVITY_EVENT_VERSION, ActivityBus, ActivityEvent, ActivityMergeRoot, ActivityMode, PkgKind,
@@ -47,7 +45,7 @@ pub async fn run(cli: &Cli, args: &RegenArgs) -> Result<()> {
     } = args;
     let (jobs, dedup) = (*jobs, *dedup);
     let main_repo_path = cli.repo_path();
-    let conf = ReposConf::load()?;
+    let conf = cli.roots().repos_conf()?;
 
     // Resolve targets: explicit names/paths, or every non-main conf repo.
     let mut targets: Vec<(PathBuf, Option<Vec<String>>)> = Vec::new();

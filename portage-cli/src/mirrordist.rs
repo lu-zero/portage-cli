@@ -36,7 +36,7 @@ use portage_distfiles::{
     RestrictGate, is_atomic_temp_name,
 };
 use portage_metadata::{RawCacheEntry, RestrictExpr, SrcUriEntry};
-use portage_repo::{CacheReadOpts, ManifestEntry, ReposConf, Repository, cache_entries_parallel};
+use portage_repo::{CacheReadOpts, ManifestEntry, Repository, cache_entries_parallel};
 
 use crate::cli;
 
@@ -264,14 +264,16 @@ fn resolve_repo_target(
     };
     let path = Path::new(arg);
     if path.is_dir() {
-        let masters = ReposConf::load()?
+        let masters = cli
+            .roots()
+            .repos_conf()?
             .repos()
             .iter()
             .find(|e| e.location.as_path() == Some(path))
             .and_then(|e| e.masters.clone());
         return Ok((path.to_path_buf(), masters));
     }
-    if let Some(entry) = ReposConf::load()?.find(arg).cloned()
+    if let Some(entry) = cli.roots().repos_conf()?.find(arg).cloned()
         && let Some(p) = entry.location.as_path()
     {
         return Ok((p.to_path_buf(), entry.masters.clone()));

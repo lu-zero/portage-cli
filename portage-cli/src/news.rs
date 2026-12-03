@@ -18,7 +18,6 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use portage_atom::{Cpv, Dep};
-use portage_repo::ReposConf;
 use portage_repo::tree::TreeSource;
 
 use crate::advisory::{
@@ -46,7 +45,7 @@ impl RelevanceCtx {
 /// The main repo (for `current_profile`'s `profiles/`-relative resolution)
 /// plus that profile, if `make.profile` resolves.
 fn main_repo_and_profile(globals: &Cli) -> Option<(portage_repo::Repository, Option<String>)> {
-    let conf = ReposConf::load().ok()?;
+    let conf = globals.outer_roots().repos_conf().ok()?;
     let entry = conf.main_repo().or_else(|| conf.find("gentoo"))?;
     let repo = crate::repo_open::open(entry.location.as_path()?).ok()?;
     let profile = crate::select::profile::current_profile(globals, &repo);
