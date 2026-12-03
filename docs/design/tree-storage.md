@@ -602,7 +602,5 @@ Measured on ::gentoo (2026-11-07), each result compared table by table, refcount
   than wait for each other.
 - **Staleness.** Nothing warns when a `git-redb` repository goes unsynced for long.
 - **Import peak memory.** 384 MiB to 1.1 GiB for the same input.
-- **Blocking reads in the async shell.** `inherit` reads and parses eclasses inside the parse
-  cache's synchronous `get_or_insert_with` closure, and sourcing, `FILESDIR` and `eapply` use
-  `std::fs` from async functions. Find out what that costs on a busy runtime (tokio worker
-  threads blocked on I/O during parallel sourcing) before settling `TreeSource`'s shape for good.
+- **Synchronous reads.** `TreeSource` reads synchronously, as both backends and most callers do;
+  an async read method can sit beside it if sourcing under `--jobs` is ever shown to stall the runtime.
