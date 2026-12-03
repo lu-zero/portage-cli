@@ -338,7 +338,7 @@ pub struct BinRepoEntry {
 /// cancel to left-to-right order (see unit tests below). Simplification vs
 /// real portage's `ConfigParser`: no `%(VAR)s` interpolation, no
 /// `[DEFAULT]` section inheritance (same as `ReposConf`'s handling).
-pub(crate) async fn portage_binhosts(globals: &Cli) -> Vec<BinRepoEntry> {
+pub(crate) async fn portage_binhosts(globals: &Cli) -> anyhow::Result<Vec<BinRepoEntry>> {
     let config_root = globals
         .roots()
         .config()
@@ -353,10 +353,18 @@ pub(crate) async fn portage_binhosts(globals: &Cli) -> Vec<BinRepoEntry> {
         "etc/portage/binrepos.conf",
     ] {
         let path = config_root.join(rel);
-        for file in portage_repo::ini::collect_conf_files(path.as_std_path()).unwrap_or_default() {
-            if let Ok(contents) = std::fs::read_to_string(&file) {
-                portage_repo::ini::merge_sections(&mut sections, &mut order, &contents);
-            }
+        for file in portage_repo::ini::collect_conf_files(path.as_std_path())? {
+            let contents = match std::fs::read_to_string(&file) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(
+                        anyhow::Error::new(e).context(format!("reading {}", file.display()))
+                    );
+                }
+            };
+            portage_repo::ini::merge_sections(&mut sections, &mut order, &contents)
+                .map_err(|e| e.in_file(&file))?;
         }
     }
 
@@ -370,7 +378,7 @@ pub(crate) async fn portage_binhosts(globals: &Cli) -> Vec<BinRepoEntry> {
             .filter(|v| !v.is_empty()),
     };
 
-    combine_binhosts(&sections, &order, binhost_var.as_deref())
+    Ok(combine_binhosts(&sections, &order, binhost_var.as_deref()))
 }
 
 /// The pure core of [`portage_binhosts`]: combine parsed `binrepos.conf`
@@ -878,7 +886,7 @@ mod tests {
     ) {
         let mut sections = std::collections::HashMap::new();
         let mut order = Vec::new();
-        portage_repo::ini::merge_sections(&mut sections, &mut order, contents);
+        portage_repo::ini::merge_sections(&mut sections, &mut order, contents).unwrap();
         (sections, order)
     }
 
@@ -988,7 +996,7 @@ mod tests {
         // `/etc/portage/binrepos.conf`.
         let root = dir.path().to_str().unwrap();
         let cli = crate::cli::parse_cli(&["em", "emerge", "--root", root, "--config-root", root]);
-        let result = portage_binhosts(&cli).await;
+        let result = portage_binhosts(&cli).await.unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].name, "myhost");
         assert_eq!(result[0].sync_uri, "https://example.invalid/binhost");

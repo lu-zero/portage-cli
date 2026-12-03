@@ -141,7 +141,8 @@ impl ReposConf {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(super::util::io_err(&file, e)),
                 };
-                ini::merge_sections(&mut sections, &mut order, &contents);
+                ini::merge_sections(&mut sections, &mut order, &contents)
+                    .map_err(|e| e.in_file(&file))?;
             }
         }
 

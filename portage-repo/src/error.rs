@@ -41,6 +41,17 @@ pub enum Error {
     #[error("invalid profile: {0}")]
     InvalidProfile(String),
 
+    /// A line of an INI-style config file (`repos.conf`, `binrepos.conf`, `sets.conf`) that does not parse
+    #[error("{}:{line}: {message}", path.display())]
+    InvalidConfig {
+        /// The file
+        path: PathBuf,
+        /// 1-based line number
+        line: usize,
+        /// What is wrong with the line
+        message: String,
+    },
+
     /// No set of this name is backed by anything this resolver can read
     ///
     /// No `etc/portage/sets/<name>` file and no `sets.conf` section naming

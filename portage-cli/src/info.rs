@@ -288,7 +288,7 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
     let toolchain = toolchain_versions(cli, &repo, chost.as_deref()).await;
 
     let binary_repositories: Vec<BinaryRepoInfo> = crate::binpkg::portage_binhosts(cli)
-        .await
+        .await?
         .into_iter()
         .map(|r| BinaryRepoInfo {
             name: r.name,

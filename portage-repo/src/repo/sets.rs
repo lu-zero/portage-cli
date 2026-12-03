@@ -260,7 +260,8 @@ fn lookup_sets_conf(path: &Utf8Path, name: &str) -> Result<Option<PathBuf>> {
     };
     let mut sections = HashMap::new();
     let mut order = Vec::new();
-    ini::merge_sections(&mut sections, &mut order, &content);
+    ini::merge_sections(&mut sections, &mut order, &content)
+        .map_err(|e| e.in_file(path.as_std_path()))?;
     let Some(section) = sections.get(name) else {
         return Ok(None);
     };

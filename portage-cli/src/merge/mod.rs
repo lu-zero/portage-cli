@@ -671,7 +671,7 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
 
     // Fetch each configured remote binhost's Packages index. `-g`/`-G` only.
     let remote_indices: Vec<portage_binpkg::RemoteBinpkgIndex> = if want_remote {
-        let binhosts = binpkg::portage_binhosts(globals).await;
+        let binhosts = binpkg::portage_binhosts(globals).await?;
         if binhosts.is_empty() {
             crate::style::warn_line!(
                 "--getbinpkg set but no binhost configured (PORTAGE_BINHOST unset, no binrepos.conf)",
