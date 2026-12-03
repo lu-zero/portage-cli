@@ -14,7 +14,7 @@ cargo nextest run --workspace --exclude portage-bench
 # nextest does *not* run doctests — also run:
 cargo test --workspace --exclude portage-bench --doc
 
-cargo clippy --workspace --exclude portage-bench -- -D warnings
+cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings
 cargo fmt --all -- --check
 
 # CI `doc` job (rustdoc warnings are hard errors)
@@ -53,7 +53,7 @@ examples, or manual runs; fail fast, fix, re-run.
 | Job | Local equivalent |
 |-----|------------------|
 | `test` | `cargo test --workspace --exclude portage-bench` (unit + integration + **doctests**) |
-| `clippy` | `cargo clippy --workspace --exclude portage-bench -- -D warnings` |
+| `clippy` | `cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings` |
 | `fmt` | `cargo fmt --all -- --check` |
 | `doc` | `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --exclude portage-bench --no-deps` |
 | `cli-reference` | `just docs-check` (stricter than CI: compares content, not just the page set) |

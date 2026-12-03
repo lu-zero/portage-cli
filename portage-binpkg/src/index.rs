@@ -1238,7 +1238,7 @@ USE: nls
 ";
         let raw = parse_index_blocks(text);
         assert_eq!(raw.len(), 1);
-        assert!(raw[0].get("CHOST").is_none());
+        assert!(!raw[0].contains_key("CHOST"));
         let idx = BinpkgIndex::parse(text, PathBuf::from("/pkgdir"));
         let e = idx.get("app-test/foo-1.0").unwrap();
         assert_eq!(e.len(), 1);

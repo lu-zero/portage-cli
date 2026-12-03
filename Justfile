@@ -14,7 +14,7 @@ fmt-check:
     cargo fmt --all -- --check
 
 clippy:
-    cargo clippy --workspace --exclude portage-bench -- -D warnings
+    cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings
 
 # Rustdoc warnings (broken links, bad code blocks) are hard errors in CI
 doc:

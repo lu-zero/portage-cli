@@ -214,7 +214,7 @@ All run on `stable` and the declared MSRV (currently 1.95):
 |---|---|
 | `test` | `cargo test --workspace --exclude portage-bench` (unit + integration + **doctests**) |
 | `msrv` | `cargo msrv verify --rust-version 1.95 --path portage-cli` |
-| `clippy` | `cargo clippy --workspace --exclude portage-bench -- -D warnings` |
+| `clippy` | `cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings` |
 | `fmt` | `cargo fmt --all -- --check` |
 | `bench-smoke` | `cargo check -p portage-bench --benches` (compiles benches, doesn't run them) |
 | `coverage` | `cargo llvm-cov --workspace --exclude portage-bench --all-features --lcov` → Codecov |
@@ -323,7 +323,7 @@ individual commands):
    `cargo test` for the bulk suite — see above) **plus**
    `cargo test --workspace --exclude portage-bench --doc` (nextest does
    not run doctests; CI’s `test` job does).
-3. `cargo clippy --workspace --exclude portage-bench -- -D warnings`.
+3. `cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings`.
 4. `cargo fmt --all -- --check` (CI enforces this; `clippy` passing is not
    sufficient on its own).
 5. `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --exclude portage-bench
