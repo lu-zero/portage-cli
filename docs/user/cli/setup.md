@@ -15,7 +15,7 @@ em setup [OPTIONS]
 
 * `--extra-path <DIR>...` — Directory holding host tools this prefix should borrow while it has none of its own, put ahead of the sanitised build `PATH`. Repeatable.
 
-  `--local` only, and only for the setup itself: builds sanitise `$HOME` and `/usr/local` off `PATH` so a local install cannot shadow the Gentoo toolchain, which also hides a hand-installed GNU sed/grep from the very first merges. `em setup --local` finds the usual locations by itself; this is for anywhere else you keep them.
+  `--local` only: builds sanitise `$HOME` and `/usr/local` off `PATH` so a local install cannot shadow the Gentoo toolchain, which also hides a hand-installed GNU sed/grep. `em setup --local` finds the usual locations by itself and records what the prefix borrows for its later merges; this is for anywhere else you keep them.
 * `-v, --verbose...` — Increase verbosity: `-v` labels each build phase, `-vv`/`-vvv` add `em`'s own debug/trace logs (see also `RUST_LOG`).
 * `-q, --quiet` — Suppress non-error output
 * `--arch <ARCH>` — Target architecture for operations \[default: current system architecture\]
