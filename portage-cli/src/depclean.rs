@@ -20,7 +20,9 @@
 //! and accepted when there are some (`_select_pkg_from_installed`). USE deps are checked against
 //! the recorded `USE`. A `||` group is decided after the rest of the walk and keeps one fully
 //! installed branch: one already kept, else one with a newer version of a shared package, else the
-//! leftmost (`dep_zapdeps`). No `-P`/`--prune`, and the world file is never modified.
+//! leftmost (`dep_zapdeps`). No `-P`/`--prune`.
+//!
+//! Unless `--deselect=n`, target atoms are not kept by their own world entries.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -578,6 +580,18 @@ pub async fn run_with_targets(
         // or Err), kept as a belt-and-braces guard against future refactors.
         bail!("depclean: no valid target atoms");
     }
+    // Targets are not kept by their own world entries: emerge's default `--deselect=y`.
+    let seeds = if target_atoms.is_empty() || !cli.mode().clean_world() {
+        world_atoms
+    } else {
+        let mut seeds = crate::maint::world::resolve_set(roots.config(), &root, "system")
+            .context("depclean: cannot read @system")?;
+        seeds.extend(
+            crate::maint::world::resolve_set(roots.config(), &root, "selected-sets")
+                .context("depclean: cannot read the world_sets file")?,
+        );
+        seeds
+    };
     let with_bdeps = merge_flags.depclean_bdeps();
 
     let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
@@ -602,7 +616,7 @@ pub async fn run_with_targets(
         &installed,
         &deps,
         &preferred,
-        &world_atoms,
+        &seeds,
         &exclude_atoms,
         &target_atoms,
         with_bdeps,
@@ -642,6 +656,11 @@ pub async fn run_with_targets(
         "Depcleaning",
     )
     .await
+}
+
+/// Whether `dep` named a removed package and now matches nothing installed
+pub(crate) fn orphaned(dep: &Dep, removed: &HashSet<Cpn>, remaining: &[InstalledPackage]) -> bool {
+    removed.contains(&dep.cpn) && matching(dep, None, remaining).next().is_none()
 }
 
 #[cfg(test)]
@@ -939,5 +958,36 @@ mod tests {
             removed(&installed, &["app-misc/p", "app-misc/c"], &[]),
             ["app-misc/a-1", "app-misc/b-1"]
         );
+    }
+
+    #[test]
+    fn a_target_named_in_world_is_removed_and_its_entries_forgotten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(&vdb_root, "app-misc", "k-1", "", "");
+        write_fake_package(&vdb_root, "app-misc", "k-2", "", "");
+        write_field(&vdb_root, "app-misc", "k-2", "SLOT", "2");
+        write_fake_package(&vdb_root, "app-misc", "p-1", "app-misc/k:2", "");
+        let installed: Vec<InstalledPackage> =
+            open_vdb(tmp.path()).packages().into_iter().collect();
+        let deps = installed_deps(&installed, None);
+        let target = [Dep::parse("app-misc/k").unwrap()];
+
+        // No seeds: the world entries `app-misc/k:0` and `app-misc/k:2` do not keep a target.
+        let clean = compute_cleanlist(&installed, &deps, &HashSet::new(), &[], &[], &target, false);
+        let names: Vec<String> = clean.remove.iter().map(|p| p.cpv().to_string()).collect();
+        assert_eq!(names, ["app-misc/k-1"]);
+
+        let remaining: Vec<InstalledPackage> = installed
+            .iter()
+            .filter(|p| p.cpv().to_string() != "app-misc/k-1")
+            .cloned()
+            .collect();
+        let removed: HashSet<Cpn> = clean.remove.iter().map(|p| p.cpv().cpn).collect();
+        let world = |a| orphaned(&Dep::parse(a).unwrap(), &removed, &remaining);
+        assert!(world("app-misc/k:0"));
+        assert!(!world("app-misc/k:2"));
+        assert!(!world("app-misc/k"));
+        assert!(!world("app-misc/p"));
     }
 }

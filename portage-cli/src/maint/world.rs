@@ -398,6 +398,22 @@ pub fn remove_atoms(root: Option<&Utf8Path>, tokens: &[String]) -> Result<usize>
     Ok(world_removed + sets_removed)
 }
 
+/// Drop the `world` atoms a removal left matching nothing installed, as emerge's `cleanPackage` does
+///
+/// Returns how many lines went.
+pub(crate) fn forget_removed(
+    root: &Utf8Path,
+    vdb: &Vdb,
+    removed: &[portage_vdb::InstalledPackage],
+) -> Result<usize> {
+    let remaining: Vec<portage_vdb::InstalledPackage> = vdb.packages().into_iter().collect();
+    let removed: HashSet<portage_atom::Cpn> = removed.iter().map(|p| p.cpv().cpn).collect();
+    remove_matching_lines(&world_path(Some(root)), |t| {
+        !t.starts_with('@')
+            && Dep::parse(t).is_ok_and(|d| crate::depclean::orphaned(&d, &removed, &remaining))
+    })
+}
+
 /// Drop every non-blank, non-comment line of `path` for which `should_drop`
 /// is true, rewriting the file only when something actually changed — a
 /// missing `world_sets` (very common: most installs never register a
@@ -521,6 +537,33 @@ mod tests {
 
     fn read_world(root: &Utf8Path) -> String {
         std::fs::read_to_string(world_path(Some(root))).unwrap_or_default()
+    }
+
+    #[test]
+    fn forget_removed_drops_only_entries_left_without_a_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::try_from(tmp.path().to_owned()).unwrap();
+        for (pf, slot) in [("k-1", "0"), ("k-2", "2")] {
+            let dir = root.join("var/db/pkg/app-misc").join(pf);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SLOT"), slot).unwrap();
+        }
+        std::fs::create_dir_all(root.join("var/lib/portage")).unwrap();
+        let world = "# keep\napp-misc/k:0\napp-misc/k\napp-misc/k:2\n@extra\n";
+        std::fs::write(world_path(Some(&root)), world).unwrap();
+        let vdb = Vdb::open(root.join("var/db/pkg")).unwrap();
+        let removed: Vec<_> = vdb
+            .packages()
+            .into_iter()
+            .filter(|p| p.cpv().to_string() == "app-misc/k-1")
+            .collect();
+        std::fs::remove_dir_all(root.join("var/db/pkg/app-misc/k-1")).unwrap();
+
+        assert_eq!(forget_removed(&root, &vdb, &removed).unwrap(), 1);
+        assert_eq!(
+            read_world(&root),
+            "# keep\napp-misc/k\napp-misc/k:2\n@extra\n"
+        );
     }
 
     #[test]

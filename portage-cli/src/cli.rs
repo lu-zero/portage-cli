@@ -2175,6 +2175,18 @@ mod tests {
     }
 
     #[test]
+    fn deselect_is_an_action_unless_set_to_n() {
+        assert_eq!(
+            parse_cli(&["em", "-W", "pkg"]).mode().action(),
+            EmergeAction::Deselect
+        );
+        let n = parse_cli(&["em", "-C", "--deselect=n", "pkg"]).mode();
+        assert_eq!(n.action(), EmergeAction::Unmerge);
+        assert!(!n.clean_world());
+        assert!(parse_cli(&["em", "-C", "pkg"]).mode().clean_world());
+    }
+
+    #[test]
     fn merge_flags_before_an_explicit_emerge_word_accumulate() {
         let cli = parse_cli(&["em", "-X", "foo", "emerge", "-X", "bar", "pkg"]);
         assert_eq!(

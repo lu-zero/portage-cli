@@ -73,10 +73,18 @@ pub struct EmergeModeArgs {
     #[arg(short = 'P', long, effect = "destructive")]
     pub prune: bool,
 
-    /// Remove atoms and/or `@set`s from the world file, without unmerging
-    /// anything.
-    #[arg(short = 'W', long)]
-    pub deselect: bool,
+    /// Remove atoms and/or `@set`s from the world file, without unmerging anything
+    ///
+    /// `n`: removals (`-C`, `-P`, `-c`) leave the world file alone. Otherwise they drop the entries
+    /// left matching nothing installed, and a targeted `-c` does not keep a target for its world entry.
+    #[arg(
+        short = 'W',
+        long,
+        value_name = "y|n",
+        default_missing = "y",
+        require_equals
+    )]
+    pub deselect: Option<super::YesNo>,
 
     /// Resume the last saved merge (see `em maint cleanresume` to discard it instead)
     ///
@@ -128,13 +136,18 @@ impl EmergeModeArgs {
             EmergeAction::Search {
                 descriptions: self.searchdesc,
             }
-        } else if self.deselect {
+        } else if self.deselect == Some(super::YesNo::Y) {
             EmergeAction::Deselect
         } else if self.resume {
             EmergeAction::Resume
         } else {
             EmergeAction::Merge
         }
+    }
+
+    /// Whether removals update the world file: all but `--deselect=n`
+    pub fn clean_world(&self) -> bool {
+        self.deselect != Some(super::YesNo::N)
     }
 
     /// The set flags among those emerge refuses to combine; `-r` and `-W` are options there.
@@ -165,7 +178,7 @@ mod tests {
         };
         assert_eq!(mode.action(), EmergeAction::Unmerge);
         let mode = EmergeModeArgs {
-            deselect: true,
+            deselect: Some(crate::cli::YesNo::Y),
             search: true,
             ..Default::default()
         };
@@ -177,7 +190,7 @@ mod tests {
         );
         let mode = EmergeModeArgs {
             resume: true,
-            deselect: true,
+            deselect: Some(crate::cli::YesNo::Y),
             ..Default::default()
         };
         assert_eq!(mode.action(), EmergeAction::Deselect);
@@ -202,7 +215,7 @@ mod tests {
         let mode = EmergeModeArgs {
             search: true,
             searchdesc: true,
-            deselect: true,
+            deselect: Some(crate::cli::YesNo::Y),
             ..Default::default()
         };
         assert_eq!(mode.exclusive_actions(), ["--search"]);

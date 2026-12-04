@@ -128,7 +128,11 @@ Pick a different operation than a merge.
   Same behavior as the `em depclean [atoms]` applet — this flag exists for scripting convenience within a single `emerge`-style invocation.
   Effect: destructive (may delete or irreversibly overwrite).
 * `-P, --prune` — Remove all but the highest installed version of each atom given, ignoring dependencies (real emerge's own historical caveat applies — prefer `--depclean` for a dependency-aware clean). Effect: destructive (may delete or irreversibly overwrite).
-* `-W, --deselect` — Remove atoms and/or `@set`s from the world file, without unmerging anything.
+* `-W, --deselect[=<y|n>]` — Remove atoms and/or `@set`s from the world file, without unmerging anything
+
+  `n`: removals (`-C`, `-P`, `-c`) leave the world file alone. Otherwise they drop the entries left matching nothing installed, and a targeted `-c` does not keep a target for its world entry.
+  * `y`: Yes
+  * `n`: No
 * `-r, --resume` — Resume the last saved merge (see `em maint cleanresume` to discard it instead)
 
   Atoms are not accepted together with this flag — the package list comes from the saved state. Combine with other flags (e.g. `-r -X stuck/atom`) to adjust the resumed run.

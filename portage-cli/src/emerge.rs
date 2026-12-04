@@ -1351,7 +1351,15 @@ pub(crate) async fn run_unmerge_batch(
         println!(">>> Quitting.");
         return Ok(());
     }
-    execute_unmerge_batch(cli, roots, vdb, packages, exclude, verb, gerund).await
+    let result = execute_unmerge_batch(cli, roots, vdb, packages, exclude, verb, gerund).await;
+    if cli.mode().clean_world() {
+        match maint::world::forget_removed(roots.merge_root(), vdb, packages) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("removed {n} entries from the world file"),
+            Err(e) => crate::style::warn_line!("{verb}: could not update the world file: {e:#}"),
+        }
+    }
+    result
 }
 
 /// A shell with the profile and settings loaded, for phases of installed packages.
