@@ -38,34 +38,85 @@ pub struct SetDetail {
 impl SetDetail {
     /// A line that says what the set holds; `profile` is the path of the active profile
     ///
-    /// Written for `em`: the built-in sets by name, the others by the comment above their
-    /// definition, a static set by its file, else by class.
+    /// Portage's own: `emerge -s` prints it and `emerge -S` matches it. The built-in sets by name,
+    /// a static set by its file, the others by their class; a class Portage does not ship is
+    /// described by the comment above its definition, else by the class.
     pub fn description(&self, profile: Option<&str>) -> String {
-        let of_profile = profile
-            .map(|p| format!(" (profile {p})"))
-            .unwrap_or_default();
+        let profile = profile.unwrap_or("None");
         match self.name.as_str() {
-            "world" => "The profile, selected and system packages together".into(),
-            "profile" => format!("Packages the profile selects{of_profile}"),
-            "system" => format!("System packages{of_profile}"),
-            "selected" => "Packages and sets the user installed by name".into(),
-            "selected-packages" => "Packages the user installed by name".into(),
-            "selected-sets" => "Sets the user installed by name".into(),
-            "security" => "Packages a security advisory affects and that is not applied".into(),
-            "installed" => "A slot atom for every installed package".into(),
+            "world" => GENERIC.into(),
+            "profile" => format!("Profile packages for profile {profile}"),
+            "system" => format!("System packages for profile {profile}"),
+            "selected" => {
+                "Set of packages and subsets that were directly installed by the user".into()
+            }
+            "selected-packages" => {
+                "Set of packages that were directly installed by the user".into()
+            }
+            "selected-sets" => "Set of sets that were directly installed by the user".into(),
+            "security" => AFFECTED.into(),
+            "installed" => EVERYTHING.into(),
             _ => {
                 if let Some(file) = &self.file {
-                    format!("Package set from {file}")
+                    format!("Package set loaded from file {file}")
+                } else if let Some(text) = self.class.as_deref().and_then(class_description) {
+                    text.into()
                 } else if !self.comment.is_empty() {
                     self.comment.clone()
                 } else if let Some(class) = &self.class {
                     format!("Package set of class {class}")
                 } else {
-                    "Package set".into()
+                    GENERIC.into()
                 }
             }
         }
     }
+}
+
+const GENERIC: &str = "generic package set";
+const EVERYTHING: &str = "Package set which contains SLOT atoms to match all installed packages";
+const AFFECTED: &str = "Package set that includes all packages affected by an unapplied GLSA";
+
+/// The `description` of a set class Portage ships (`portage.sets.<module>.<Class>`), where it does
+/// not depend on the set's options
+fn class_description(class: &str) -> Option<&'static str> {
+    Some(match class.rsplit('.').next()? {
+        "EverythingSet" | "RebuiltBinaries" | "AgeSet" | "DateSet" => EVERYTHING,
+        "OwnerSet" => "Package set which contains all packages that own one or more files.",
+        "VariableSet" => {
+            "Package set which contains all packages that match specified values of a specified variable."
+        }
+        "SubslotChangedSet" => {
+            "Package set which contains all packages for which the subslot of the highest visible ebuild is different than the currently installed version."
+        }
+        "DowngradeSet" => {
+            "Package set which contains all packages for which the highest visible ebuild version is lower than the currently installed version."
+        }
+        "UnavailableSet" => {
+            "Package set which contains all installed packages for which there are no visible ebuilds corresponding to the same $CATEGORY/$PN:$SLOT."
+        }
+        "ChangedDepsSet" => {
+            "Package set which contains all installed packages for which the vdb *DEPEND entries are outdated compared to corresponding portdb entries."
+        }
+        "LibraryFileConsumerSet" => {
+            "Package set which contains all packages that consume the specified library file(s)."
+        }
+        "PreservedLibraryConsumerSet"
+        | "LibraryConsumerSet"
+        | "CategorySet"
+        | "DummyPackageSet" => GENERIC,
+        "AffectedSet" | "NewAffectedSet" => AFFECTED,
+        "NewGlsaSet" => {
+            "Package set that includes all packages possibly affected by an unapplied GLSA"
+        }
+        "SecuritySet" => "package set that includes all packages possibly affected by a GLSA",
+        "WorldSelectedSet" => {
+            "Set of packages and subsets that were directly installed by the user"
+        }
+        "WorldSelectedPackagesSet" => "Set of packages that were directly installed by the user",
+        "WorldSelectedSetsSet" => "Set of sets that were directly installed by the user",
+        _ => return None,
+    })
 }
 
 impl KnownSets {
@@ -812,8 +863,52 @@ mod tests {
             describe("live-rebuild"),
             "Installed ebuilds with \"live\" property."
         );
-        assert!(describe("alpha").starts_with("Package set from "));
+        assert!(describe("alpha").starts_with("Package set loaded from file "));
         assert_eq!(describe("last"), "Package set of class d");
+    }
+
+    #[test]
+    fn descriptions_are_portages() {
+        // What `emerge -s` prints and `emerge -S` matches, from Portage's set classes.
+        let dir = make_root(
+            "# Installed ebuilds with \"live\" property.\n[live-rebuild]\nclass = portage.sets.dbapi.VariableSet\n\n[downgrade]\nclass = portage.sets.dbapi.DowngradeSet\n",
+            &["mine"],
+        );
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let sets = KnownSets::load(Some(root));
+        let describe = |name: &str, profile| {
+            let set = sets.details().iter().find(|d| d.name == name).unwrap();
+            set.description(profile)
+        };
+        assert_eq!(
+            describe("live-rebuild", None),
+            "Package set which contains all packages that match specified values of a specified variable."
+        );
+        assert!(
+            describe("downgrade", None).ends_with("lower than the currently installed version.")
+        );
+        assert_eq!(
+            describe("mine", None),
+            format!("Package set loaded from file {root}/etc/portage/sets/mine")
+        );
+        let builtin = |name: &str, profile| {
+            SetDetail {
+                name: name.into(),
+                class: None,
+                comment: String::new(),
+                file: None,
+            }
+            .description(profile)
+        };
+        assert_eq!(
+            builtin("selected", None),
+            "Set of packages and subsets that were directly installed by the user"
+        );
+        assert_eq!(
+            builtin("system", Some("/p")),
+            "System packages for profile /p"
+        );
+        assert_eq!(builtin("world", None), "generic package set");
     }
 
     // --- resolve_vdb_set dispatch ---
