@@ -12,6 +12,10 @@
 //! the required set unconditionally, narrowing what depclean will even
 //! consider (`_calc_depclean`'s `args_set`/`protected_set` handling).
 //!
+//! A package's deps are its current ebuild's when the repository it came from still has that
+//! version (emerge's default `--dynamic-deps`). Without target atoms, a kept package's runtime
+//! dependency that nothing installed satisfies stops depclean before it removes anything.
+//!
 //! Deliberately simplified vs. real portage (documented, not silent):
 //! no USE-dep bracket verification when matching an atom against an
 //! installed package (only CPN/version/slot via `Dep::matches_cpv`) — a
@@ -30,51 +34,122 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use anyhow::{Context, Result, bail};
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpv, Dep, DepEntry};
+use portage_atom::{Cpv, Dep, DepEntry, SlotDep, SlotOperator};
+use portage_metadata::CacheEntry;
+use portage_resolve::repo::RawRepoData;
 use portage_vdb::InstalledPackage;
 
 use crate::cli;
 use crate::emerge::parse_atoms_strict;
 use crate::vdb::open_cli_vdb;
 
-/// Evaluate `pkg`'s own `RDEPEND`/`PDEPEND`/`IDEPEND` (+ `DEPEND`/`BDEPEND` under
-/// `with_bdeps`) against its own recorded `USE`, returning concrete,
-/// non-blocker atoms. `UseConditional`s are resolved by
-/// `DepEntry::evaluate_use`, matching the convention
-/// `bdepend_avail.rs`'s `collect_unsatisfied` already relies on.
-fn own_atoms(pkg: &InstalledPackage, with_bdeps: bool) -> Vec<Dep> {
-    let use_set: HashSet<Interned<DefaultInterner>> = pkg
-        .use_flags()
-        .unwrap_or_default()
+/// An installed package's dependencies, reduced with its recorded `USE`
+struct InstalledDeps {
+    /// `RDEPEND`, `PDEPEND` and `IDEPEND`: the classes Portage treats as hard
+    runtime: Vec<DepEntry>,
+    /// `DEPEND` and `BDEPEND`
+    build: Vec<DepEntry>,
+}
+
+impl InstalledDeps {
+    /// From `live`, the ebuild of this version in the repository it came from (emerge's default
+    /// `--dynamic-deps`), keeping the recorded built `:=` atoms; from the record without one.
+    fn of(pkg: &InstalledPackage, live: Option<&CacheEntry>) -> Self {
+        let recorded = |class: portage_vdb::Result<Option<Vec<DepEntry>>>| {
+            class.ok().flatten().unwrap_or_default()
+        };
+        let mut classes = [
+            recorded(pkg.rdepend()),
+            recorded(pkg.pdepend()),
+            recorded(pkg.idepend()),
+            recorded(pkg.depend()),
+            recorded(pkg.bdepend()),
+        ];
+        if let Some(meta) = live.map(|c| &c.metadata) {
+            let lists = [
+                &meta.rdepend,
+                &meta.pdepend,
+                &meta.idepend,
+                &meta.depend,
+                &meta.bdepend,
+            ];
+            let parsed: Vec<Vec<DepEntry>> = lists.iter().map(|l| l.list().to_vec()).collect();
+            if !lists.iter().any(|l| l.parse_failed()) {
+                for (class, mut current) in classes.iter_mut().zip(parsed) {
+                    built_slot_operator_atoms(class, &mut current);
+                    *class = current;
+                }
+            }
+        }
+        let use_set: HashSet<Interned<DefaultInterner>> = pkg
+            .use_flags()
+            .unwrap_or_default()
+            .iter()
+            .map(|f| Interned::intern(f))
+            .collect();
+        let [r, p, i, d, b] = classes;
+        Self {
+            runtime: DepEntry::evaluate_use(&[r, p, i].concat(), &use_set),
+            build: DepEntry::evaluate_use(&[d, b].concat(), &use_set),
+        }
+    }
+
+    /// The atoms the walk follows: runtime, and build-time under `with_bdeps`
+    fn atoms(&self, with_bdeps: bool) -> Vec<Dep> {
+        let mut atoms = Vec::new();
+        collect_atoms(&self.runtime, &mut atoms);
+        if with_bdeps {
+            collect_atoms(&self.build, &mut atoms);
+        }
+        atoms
+    }
+}
+
+/// Append to `out` the atoms of `recorded` that carry a built sub-slot (`:0/1=`)
+fn built_slot_operator_atoms(recorded: &[DepEntry], out: &mut Vec<DepEntry>) {
+    for e in recorded {
+        match e {
+            DepEntry::Atom(dep)
+                if matches!(
+                    &dep.slot_dep,
+                    Some(SlotDep::Slot {
+                        slot: Some(_),
+                        op: Some(SlotOperator::Equal)
+                    })
+                ) =>
+            {
+                out.push(e.clone());
+            }
+            DepEntry::AllOf(c) | DepEntry::AnyOf(c) => built_slot_operator_atoms(c, out),
+            DepEntry::UseConditional { children, .. } => built_slot_operator_atoms(children, out),
+            _ => {}
+        }
+    }
+}
+
+/// The repository's ebuild of `pkg`'s exact version from the repository it was installed from
+fn live_entry<'a>(raw: &'a RawRepoData, pkg: &InstalledPackage) -> Option<&'a CacheEntry> {
+    let repo = pkg.repository().ok()??;
+    pkg.eapi().ok()?;
+    raw.versions
+        .get(&pkg.cpv().cpn)?
         .iter()
-        .map(|f| Interned::intern(f))
-        .collect();
+        .find(|(cpv, _, from)| cpv == pkg.cpv() && *from == repo)
+        .map(|(_, cache, _)| cache)
+}
 
-    let mut entries = Vec::new();
-    if let Ok(Some(e)) = pkg.rdepend() {
-        entries.extend(e);
-    }
-    if let Ok(Some(e)) = pkg.pdepend() {
-        entries.extend(e);
-    }
-    // Portage's runtime keys include IDEPEND (EAPI 8): glibc's sys-apps/locale-gen and
-    // pinentry's eselect module are kept only through it.
-    if let Ok(Some(e)) = pkg.idepend() {
-        entries.extend(e);
-    }
-    if with_bdeps {
-        if let Ok(Some(e)) = pkg.depend() {
-            entries.extend(e);
-        }
-        if let Ok(Some(e)) = pkg.bdepend() {
-            entries.extend(e);
-        }
-    }
-
-    let evaluated = DepEntry::evaluate_use(&entries, &use_set);
-    let mut atoms = Vec::new();
-    collect_atoms(&evaluated, &mut atoms);
-    atoms
+/// [`InstalledDeps`] for every installed package; `raw` is `None` to read the records only
+fn installed_deps(
+    installed: &[InstalledPackage],
+    raw: Option<&RawRepoData>,
+) -> HashMap<Cpv, InstalledDeps> {
+    installed
+        .iter()
+        .map(|p| {
+            let live = raw.and_then(|raw| live_entry(raw, p));
+            (p.cpv().clone(), InstalledDeps::of(p, live))
+        })
+        .collect()
 }
 
 /// Flatten a (already USE-evaluated) `DepEntry` tree into concrete atoms, dropping blockers
@@ -95,6 +170,36 @@ fn collect_atoms(entries: &[DepEntry], out: &mut Vec<Dep>) {
     }
 }
 
+/// The atoms of `entries` nothing installed satisfies
+///
+/// A `||` group is unmet only when no branch is fully met; it then reports its first branch's.
+fn unmet(entries: &[DepEntry], installed: &[InstalledPackage], out: &mut Vec<Dep>) {
+    for e in entries {
+        match e {
+            DepEntry::Atom(dep) if dep.blocker.is_none() => {
+                if matching(dep, installed).next().is_none() {
+                    out.push(dep.clone());
+                }
+            }
+            DepEntry::AllOf(c) => unmet(c, installed, out),
+            DepEntry::AnyOf(c) => {
+                let mut first = None;
+                for branch in c {
+                    let mut missing = Vec::new();
+                    unmet(std::slice::from_ref(branch), installed, &mut missing);
+                    if missing.is_empty() {
+                        first = None;
+                        break;
+                    }
+                    first.get_or_insert(missing);
+                }
+                out.extend(first.unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Every installed package `dep` matches (CPN/version/slot only — see
 /// module doc on USE-dep brackets).
 fn matching<'a>(
@@ -106,20 +211,28 @@ fn matching<'a>(
         .filter(move |p| dep.matches_cpv(p.cpv(), p.slot().ok().as_ref()))
 }
 
+/// What depclean found: the packages to remove and the hard dependencies left unmet
+struct Clean {
+    remove: Vec<InstalledPackage>,
+    /// `(atom, the kept package that needs it)`, sorted
+    unresolved: Vec<(Dep, Cpv)>,
+}
+
 /// Everything reachable from `world_atoms` (+ `exclude_atoms`), walking the *installed*
 /// dependency graph only
 ///
 /// When `target_atoms` is non-empty, every installed package not matching one of them is
 /// folded into the reachable set first (real portage's `args_set`/`protected_set`: narrows
 /// candidates without treating anything else as fair game). Returns the packages installed
-/// but never reached.
+/// but never reached, and each kept package's runtime atoms nothing installed satisfies.
 fn compute_cleanlist(
     installed: &[InstalledPackage],
+    deps: &HashMap<Cpv, InstalledDeps>,
     world_atoms: &[Dep],
     exclude_atoms: &[Dep],
     target_atoms: &[Dep],
     with_bdeps: bool,
-) -> Vec<InstalledPackage> {
+) -> Clean {
     let mut kept: HashSet<Cpv> = HashSet::new();
     let mut queue: VecDeque<Cpv> = VecDeque::new();
 
@@ -146,20 +259,27 @@ fn compute_cleanlist(
         }
     }
 
+    let mut unresolved = Vec::new();
     while let Some(cpv) = queue.pop_front() {
-        let Some(pkg) = installed.iter().find(|p| *p.cpv() == cpv) else {
+        let Some(pkg_deps) = deps.get(&cpv) else {
             continue;
         };
-        for dep in own_atoms(pkg, with_bdeps) {
+        for dep in pkg_deps.atoms(with_bdeps) {
             seed(&dep, &mut kept, &mut queue);
         }
+        let mut missing = Vec::new();
+        unmet(&pkg_deps.runtime, installed, &mut missing);
+        unresolved.extend(missing.into_iter().map(|dep| (dep, cpv.clone())));
     }
+    unresolved.sort_by_cached_key(|(dep, cpv)| (cpv.to_string(), dep.to_string()));
+    unresolved.dedup();
 
-    installed
+    let remove = installed
         .iter()
         .filter(|p| !kept.contains(p.cpv()))
         .cloned()
-        .collect()
+        .collect();
+    Clean { remove, unresolved }
 }
 
 /// Safe removal order within `cleanlist`: a dependent (something in
@@ -169,7 +289,11 @@ fn compute_cleanlist(
 /// Any leftover from a genuine dependency cycle within `cleanlist` (rare) is
 /// appended in original order — safe either way, since preserve-libs still
 /// protects any file still physically needed regardless of order.
-fn removal_order(cleanlist: &[InstalledPackage], with_bdeps: bool) -> Vec<InstalledPackage> {
+fn removal_order(
+    cleanlist: &[InstalledPackage],
+    deps: &HashMap<Cpv, InstalledDeps>,
+    with_bdeps: bool,
+) -> Vec<InstalledPackage> {
     let by_cpv: HashMap<Cpv, InstalledPackage> = cleanlist
         .iter()
         .map(|p| (p.cpv().clone(), p.clone()))
@@ -180,7 +304,11 @@ fn removal_order(cleanlist: &[InstalledPackage], with_bdeps: bool) -> Vec<Instal
 
     for pkg in cleanlist {
         let mut targets = HashSet::new();
-        for dep in own_atoms(pkg, with_bdeps) {
+        let atoms = deps
+            .get(pkg.cpv())
+            .map(|d| d.atoms(with_bdeps))
+            .unwrap_or_default();
+        for dep in atoms {
             for other in cleanlist {
                 if other.cpv() != pkg.cpv()
                     && dep.matches_cpv(other.cpv(), other.slot().ok().as_ref())
@@ -262,14 +390,31 @@ pub async fn run_with_targets(
     let with_bdeps = merge_flags.depclean_bdeps();
 
     let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
-    let cleanlist = compute_cleanlist(
+    let repo_path = cli.repo_path();
+    let repo = crate::repo_open::open(&repo_path)
+        .with_context(|| format!("depclean: cannot open the repository at {repo_path}"))?;
+    let set = crate::repo_open::repo_set_from_conf(repo, &roots, cli.repo_flag().is_none());
+    let raw = portage_resolve::repo::load_repos(&set).await;
+    let deps = installed_deps(&installed, Some(&raw));
+    let clean = compute_cleanlist(
         &installed,
+        &deps,
         &world_atoms,
         &exclude_atoms,
         &target_atoms,
         with_bdeps,
     );
-    let cleanlist = removal_order(&cleanlist, with_bdeps);
+    // Portage's rule: with no target atoms, an unmet hard dependency of a kept package stops it.
+    if target_atoms.is_empty() && !clean.unresolved.is_empty() {
+        let mut msg =
+            String::from("depclean: kept packages need dependencies that are not installed:");
+        for (dep, parent) in &clean.unresolved {
+            msg.push_str(&format!("\n  {dep}, needed by {parent}"));
+        }
+        msg.push_str("\nNothing was removed. Update first: em -uDN @world");
+        bail!(msg);
+    }
+    let cleanlist = removal_order(&clean.remove, &deps, with_bdeps);
 
     if cleanlist.is_empty() {
         println!(">>> Nothing to depclean.");
@@ -302,7 +447,7 @@ mod tests {
     use portage_vdb::Vdb;
 
     // Write one fake installed package into `vdb_root/<cat>/<pf>/`:
-    // `SLOT`, `USE`, `RDEPEND`, `PDEPEND` — everything `own_atoms`/
+    // `SLOT`, `USE`, `RDEPEND`, `PDEPEND` — everything `InstalledDeps`/
     // `compute_cleanlist` reads. Mirrors `preserve_libs::tests`'
     // `write_fake_package` technique.
     fn write_fake_package(
@@ -318,6 +463,18 @@ mod tests {
         std::fs::write(dir.join("USE"), "").unwrap();
         std::fs::write(dir.join("RDEPEND"), rdepend).unwrap();
         std::fs::write(dir.join("PDEPEND"), pdepend).unwrap();
+    }
+
+    /// What depclean would remove, reading the recorded deps only
+    fn removal_candidates(
+        installed: &[InstalledPackage],
+        world: &[Dep],
+        exclude: &[Dep],
+        target: &[Dep],
+        with_bdeps: bool,
+    ) -> Vec<InstalledPackage> {
+        let deps = installed_deps(installed, None);
+        compute_cleanlist(installed, &deps, world, exclude, target, with_bdeps).remove
     }
 
     fn open_vdb(dir: &std::path::Path) -> Vdb {
@@ -338,7 +495,7 @@ mod tests {
         let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
         let world = vec![Dep::parse("app-misc/topapp").unwrap()];
 
-        let cleanlist = compute_cleanlist(&installed, &world, &[], &[], false);
+        let cleanlist = removal_candidates(&installed, &world, &[], &[], false);
 
         assert_eq!(cleanlist.len(), 1);
         assert_eq!(cleanlist[0].cpv().cpn.to_string(), "dev-libs/orphan");
@@ -359,7 +516,7 @@ mod tests {
         let vdb = open_vdb(tmp.path());
         let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
         let world = vec![Dep::parse("sys-libs/glibc").unwrap()];
-        let cleanlist = compute_cleanlist(&installed, &world, &[], &[], false);
+        let cleanlist = removal_candidates(&installed, &world, &[], &[], false);
         assert!(
             cleanlist.is_empty(),
             "IDEPEND target removed: {cleanlist:?}"
@@ -383,12 +540,12 @@ mod tests {
         // protected set unconditionally — and `topapp`'s own RDEPEND then
         // re-discovers `dev-libs/needed`, so nothing is actually removed.
         let target = vec![Dep::parse("dev-libs/needed").unwrap()];
-        let cleanlist = compute_cleanlist(&installed, &[], &[], &target, false);
+        let cleanlist = removal_candidates(&installed, &[], &[], &target, false);
         assert!(cleanlist.is_empty());
 
         // Targeting the real orphan instead: nothing protects it.
         let target = vec![Dep::parse("dev-libs/orphan").unwrap()];
-        let cleanlist = compute_cleanlist(&installed, &[], &[], &target, false);
+        let cleanlist = removal_candidates(&installed, &[], &[], &target, false);
         assert_eq!(cleanlist.len(), 1);
         assert_eq!(cleanlist[0].cpv().cpn.to_string(), "dev-libs/orphan");
     }
@@ -402,7 +559,7 @@ mod tests {
         let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
 
         let exclude = vec![Dep::parse("dev-libs/orphan").unwrap()];
-        let cleanlist = compute_cleanlist(&installed, &[], &exclude, &[], false);
+        let cleanlist = removal_candidates(&installed, &[], &exclude, &[], false);
         assert!(cleanlist.is_empty());
     }
 
@@ -432,7 +589,7 @@ mod tests {
 
         let vdb = open_vdb(tmp.path());
         let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
-        let ordered = removal_order(&installed, false);
+        let ordered = removal_order(&installed, &installed_deps(&installed, None), false);
         let names: Vec<String> = ordered.iter().map(|p| p.cpv().cpn.to_string()).collect();
 
         let pos_a = names.iter().position(|n| n == "dev-libs/a").unwrap();
@@ -440,5 +597,69 @@ mod tests {
         let pos_c = names.iter().position(|n| n == "dev-libs/c").unwrap();
         assert!(pos_a < pos_b, "a (dependent) should be removed before b");
         assert!(pos_b < pos_c, "b (dependent) should be removed before c");
+    }
+
+    #[test]
+    fn an_unmet_hard_dependency_of_a_kept_package_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(
+            &vdb_root,
+            "app-misc",
+            "kept-1",
+            "app-misc/gone || ( app-misc/absent app-misc/here ) || ( app-misc/no app-misc/nope )",
+            "",
+        );
+        std::fs::write(vdb_root.join("app-misc/kept-1/BDEPEND"), "app-misc/tool").unwrap();
+        write_fake_package(&vdb_root, "app-misc", "here-1", "", "");
+
+        let vdb = open_vdb(tmp.path());
+        let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
+        let deps = installed_deps(&installed, None);
+        let world = vec![Dep::parse("app-misc/kept").unwrap()];
+        let clean = compute_cleanlist(&installed, &deps, &world, &[], &[], true);
+        let unresolved: Vec<String> = clean
+            .unresolved
+            .iter()
+            .map(|(d, _)| d.to_string())
+            .collect();
+        // A met `||` is fine, an unmet one names its first branch; build-time deps never count.
+        assert_eq!(unresolved, ["app-misc/gone", "app-misc/no"]);
+    }
+
+    #[test]
+    fn the_ebuilds_current_deps_replace_the_record_keeping_built_slot_operators() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(
+            &vdb_root,
+            "acct-user",
+            "sshd-0-r3",
+            "acct-group/sshd dev-libs/lib:0/1=",
+            "",
+        );
+        let vdb = open_vdb(tmp.path());
+        let pkg = vdb.packages().into_iter().next().unwrap();
+        let live = CacheEntry::parse(
+            "EAPI=8\nSLOT=0\nDESCRIPTION=d\nRDEPEND=acct-group/sshd acct-user/root dev-libs/lib:=\n",
+        )
+        .unwrap();
+
+        let atoms = |deps: InstalledDeps| -> Vec<String> {
+            deps.atoms(false).iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(
+            atoms(InstalledDeps::of(&pkg, None)),
+            ["acct-group/sshd", "dev-libs/lib:0/1="]
+        );
+        assert_eq!(
+            atoms(InstalledDeps::of(&pkg, Some(&live))),
+            [
+                "acct-group/sshd",
+                "acct-user/root",
+                "dev-libs/lib:=",
+                "dev-libs/lib:0/1="
+            ]
+        );
     }
 }
