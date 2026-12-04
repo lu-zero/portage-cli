@@ -37,8 +37,10 @@ pub enum ColorChoice {
     #[default]
     Auto,
     /// Always colour.
+    #[arg(alias_hidden = "y")]
     Always,
     /// Never colour.
+    #[arg(alias_hidden = "n")]
     Never,
 }
 
@@ -736,6 +738,20 @@ mod tests {
     fn candidates(words: &[&str]) -> Vec<String> {
         let offered = winnow_args::complete::complete(Cli::HELP, words);
         offered.candidates.into_iter().map(|c| c.value).collect()
+    }
+
+    #[test]
+    fn color_takes_emerges_y_and_n() {
+        // `emerge --color` takes only y or n; em's own words stay the documented ones.
+        assert_eq!(emerge(["--color=n", "-p", "x"]).color, ColorChoice::Never);
+        assert_eq!(
+            emerge(["--color", "y", "-p", "x"]).color,
+            ColorChoice::Always
+        );
+        assert_eq!(
+            emerge(["--color=never", "-p", "x"]).color,
+            ColorChoice::Never
+        );
     }
 
     #[test]
