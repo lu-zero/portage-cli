@@ -1923,7 +1923,7 @@ pub fn collapse_duplicates(raw: RawRepoData, policy: &ResolvePolicy) -> RepoData
 /// The same acceptance bar [`Adapter::version_accepted`] applies,
 /// factored out so [`collapse_duplicates`] can use it before a
 /// [`RepoData`] (and thus an `Adapter`) exists to call it on.
-fn version_accepted_for(
+pub fn version_accepted_for(
     policy: &ResolvePolicy,
     cpv: &Cpv,
     cache: &CacheEntry,

@@ -16,25 +16,18 @@
 //! version (emerge's default `--dynamic-deps`). Without target atoms, a kept package's runtime
 //! dependency that nothing installed satisfies stops depclean before it removes anything.
 //!
-//! Deliberately simplified vs. real portage (documented, not silent):
-//! no USE-dep bracket verification when matching an atom against an
-//! installed package (only CPN/version/slot via `Dep::matches_cpv`) — a
-//! mismatched USE-dep atom still counts its target as kept, over-keeping
-//! rather than risking an under-keep. No virtual/provider indirection
-//! beyond literal atom matching. A `||` group walks *every* branch rather
-//! than preferring the one already satisfied by what's installed — also
-//! biased toward over-keeping, but coarser than the other
-//! simplifications: it can leave real orphans (an alternative branch's
-//! otherwise-unneeded package) un-removed where real depclean would
-//! clean them. No `-P`/`--prune`, no world-file `--deselect` side effect
-//! (the world file itself is never modified by this).
+//! An atom keeps one installed package: the highest match, among those whose ebuild is still offered
+//! and accepted when there are some (`_select_pkg_from_installed`). USE deps are checked against
+//! the recorded `USE`. A `||` group is decided after the rest of the walk and keeps one fully
+//! installed branch: one already kept, else one with a newer version of a shared package, else the
+//! leftmost (`dep_zapdeps`). No `-P`/`--prune`, and the world file is never modified.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::{Context, Result, bail};
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpv, Dep, DepEntry, SlotDep, SlotOperator};
+use portage_atom::{Cpn, Cpv, Dep, DepEntry, SlotDep, SlotOperator, UseDep, UseDepKind, Version};
 use portage_metadata::CacheEntry;
 use portage_resolve::repo::RawRepoData;
 use portage_vdb::InstalledPackage;
@@ -49,7 +42,11 @@ struct InstalledDeps {
     runtime: Vec<DepEntry>,
     /// `DEPEND` and `BDEPEND`
     build: Vec<DepEntry>,
+    /// The recorded `USE`, for the `flag?`/`flag=` USE deps of these atoms
+    use_flags: UseSet,
 }
+
+type UseSet = HashSet<Interned<DefaultInterner>>;
 
 impl InstalledDeps {
     /// From `live`, the ebuild of this version in the repository it came from (emerge's default
@@ -81,7 +78,7 @@ impl InstalledDeps {
                 }
             }
         }
-        let use_set: HashSet<Interned<DefaultInterner>> = pkg
+        let use_flags: UseSet = pkg
             .use_flags()
             .unwrap_or_default()
             .iter()
@@ -89,8 +86,9 @@ impl InstalledDeps {
             .collect();
         let [r, p, i, d, b] = classes;
         Self {
-            runtime: DepEntry::evaluate_use(&[r, p, i].concat(), &use_set),
-            build: DepEntry::evaluate_use(&[d, b].concat(), &use_set),
+            runtime: DepEntry::evaluate_use(&[r, p, i].concat(), &use_flags),
+            build: DepEntry::evaluate_use(&[d, b].concat(), &use_flags),
+            use_flags,
         }
     }
 
@@ -152,6 +150,26 @@ fn installed_deps(
         .collect()
 }
 
+/// The installed packages whose exact ebuild, from the repository they came from, `policy` accepts
+fn with_visible_ebuild(
+    installed: &[InstalledPackage],
+    raw: &RawRepoData,
+    policy: &portage_resolve::repo::ResolvePolicy,
+) -> HashSet<Cpv> {
+    installed
+        .iter()
+        .filter(|p| {
+            let Some(repo) = p.repository().ok().flatten() else {
+                return false;
+            };
+            live_entry(raw, p).is_some_and(|cache| {
+                portage_resolve::repo::version_accepted_for(policy, p.cpv(), cache, repo)
+            })
+        })
+        .map(|p| p.cpv().clone())
+        .collect()
+}
+
 /// Flatten a (already USE-evaluated) `DepEntry` tree into concrete atoms, dropping blockers
 ///
 /// A `||` group walks every branch (see module doc: an accepted over-keep simplification,
@@ -173,20 +191,30 @@ fn collect_atoms(entries: &[DepEntry], out: &mut Vec<Dep>) {
 /// The atoms of `entries` nothing installed satisfies
 ///
 /// A `||` group is unmet only when no branch is fully met; it then reports its first branch's.
-fn unmet(entries: &[DepEntry], installed: &[InstalledPackage], out: &mut Vec<Dep>) {
+fn unmet(
+    entries: &[DepEntry],
+    parent: &UseSet,
+    installed: &[InstalledPackage],
+    out: &mut Vec<Dep>,
+) {
     for e in entries {
         match e {
             DepEntry::Atom(dep) if dep.blocker.is_none() => {
-                if matching(dep, installed).next().is_none() {
+                if matching(dep, Some(parent), installed).next().is_none() {
                     out.push(dep.clone());
                 }
             }
-            DepEntry::AllOf(c) => unmet(c, installed, out),
+            DepEntry::AllOf(c) => unmet(c, parent, installed, out),
             DepEntry::AnyOf(c) => {
                 let mut first = None;
                 for branch in c {
                     let mut missing = Vec::new();
-                    unmet(std::slice::from_ref(branch), installed, &mut missing);
+                    unmet(
+                        std::slice::from_ref(branch),
+                        parent,
+                        installed,
+                        &mut missing,
+                    );
                     if missing.is_empty() {
                         first = None;
                         break;
@@ -200,15 +228,56 @@ fn unmet(entries: &[DepEntry], installed: &[InstalledPackage], out: &mut Vec<Dep
     }
 }
 
-/// Every installed package `dep` matches (CPN/version/slot only — see
-/// module doc on USE-dep brackets).
-fn matching<'a>(
+/// Every installed package `dep` matches, USE deps included
+///
+/// `parent` is the USE of the package whose dependency `dep` is; its `flag?`/`flag=` forms are
+/// read against it. Without one (a set or command-line atom) those forms count as met.
+fn matching<'i>(
     dep: &Dep,
-    installed: &'a [InstalledPackage],
-) -> impl Iterator<Item = &'a InstalledPackage> {
-    installed
+    parent: Option<&UseSet>,
+    installed: &'i [InstalledPackage],
+) -> impl Iterator<Item = &'i InstalledPackage> {
+    installed.iter().filter(move |p| {
+        dep.matches_cpv(p.cpv(), p.slot().ok().as_ref()) && use_deps_met(dep, parent, p)
+    })
+}
+
+/// Whether `pkg`'s recorded `USE` meets `dep`'s USE deps
+fn use_deps_met(dep: &Dep, parent: Option<&UseSet>, pkg: &InstalledPackage) -> bool {
+    let Some(use_deps) = dep.use_deps.as_deref().filter(|u| !u.is_empty()) else {
+        return true;
+    };
+    let enabled: Vec<Interned<DefaultInterner>> = pkg
+        .use_flags()
+        .unwrap_or_default()
         .iter()
-        .filter(move |p| dep.matches_cpv(p.cpv(), p.slot().ok().as_ref()))
+        .map(|f| Interned::intern(f))
+        .collect();
+    let iuse: Vec<Interned<DefaultInterner>> = pkg
+        .iuse()
+        .unwrap_or_default()
+        .iter()
+        .map(Interned::from)
+        .collect();
+    use_deps.iter().all(|ud| {
+        let kind = match (ud.kind, parent.map(|p| p.contains(&ud.flag))) {
+            (UseDepKind::Enabled | UseDepKind::Disabled, _) => ud.kind,
+            (_, None) => return true,
+            (UseDepKind::Conditional, Some(true)) | (UseDepKind::Equal, Some(true)) => {
+                UseDepKind::Enabled
+            }
+            (UseDepKind::EqualInverse, Some(false)) => UseDepKind::Enabled,
+            (UseDepKind::ConditionalInverse, Some(false)) | (UseDepKind::Equal, Some(false)) => {
+                UseDepKind::Disabled
+            }
+            (UseDepKind::EqualInverse, Some(true)) => UseDepKind::Disabled,
+            (UseDepKind::Conditional, Some(false))
+            | (UseDepKind::ConditionalInverse, Some(true)) => {
+                return true;
+            }
+        };
+        portage_resolve::use_dep_satisfied(&UseDep { kind, ..*ud }, &enabled, &iuse)
+    })
 }
 
 /// What depclean found: the packages to remove and the hard dependencies left unmet
@@ -228,51 +297,70 @@ struct Clean {
 fn compute_cleanlist(
     installed: &[InstalledPackage],
     deps: &HashMap<Cpv, InstalledDeps>,
+    preferred: &HashSet<Cpv>,
     world_atoms: &[Dep],
     exclude_atoms: &[Dep],
     target_atoms: &[Dep],
     with_bdeps: bool,
 ) -> Clean {
-    let mut kept: HashSet<Cpv> = HashSet::new();
-    let mut queue: VecDeque<Cpv> = VecDeque::new();
-
-    let seed = |dep: &Dep, kept: &mut HashSet<Cpv>, queue: &mut VecDeque<Cpv>| {
-        for pkg in matching(dep, installed) {
-            if kept.insert(pkg.cpv().clone()) {
-                queue.push_back(pkg.cpv().clone());
-            }
-        }
+    let mut walk = Walk {
+        installed,
+        preferred,
+        kept: HashSet::new(),
+        queue: VecDeque::new(),
+        disjunctions: VecDeque::new(),
     };
-
-    for dep in world_atoms.iter().chain(exclude_atoms.iter()) {
-        seed(dep, &mut kept, &mut queue);
+    for dep in world_atoms {
+        walk.keep_best(dep, None);
     }
-
+    // `--exclude` protects every match, not one.
+    for pkg in exclude_atoms
+        .iter()
+        .flat_map(|d| matching(d, None, installed))
+    {
+        walk.keep(pkg);
+    }
     if !target_atoms.is_empty() {
         for pkg in installed {
             let is_target = target_atoms
                 .iter()
                 .any(|d| d.matches_cpv(pkg.cpv(), pkg.slot().ok().as_ref()));
-            if !is_target && kept.insert(pkg.cpv().clone()) {
-                queue.push_back(pkg.cpv().clone());
+            if !is_target {
+                walk.keep(pkg);
             }
         }
     }
 
     let mut unresolved = Vec::new();
-    while let Some(cpv) = queue.pop_front() {
-        let Some(pkg_deps) = deps.get(&cpv) else {
-            continue;
-        };
-        for dep in pkg_deps.atoms(with_bdeps) {
-            seed(&dep, &mut kept, &mut queue);
+    loop {
+        while let Some(cpv) = walk.queue.pop_front() {
+            let Some(pkg_deps) = deps.get(&cpv) else {
+                continue;
+            };
+            let parent = Some(&pkg_deps.use_flags);
+            walk.visit(&pkg_deps.runtime, parent);
+            if with_bdeps {
+                walk.visit(&pkg_deps.build, parent);
+            }
+            let mut missing = Vec::new();
+            unmet(
+                &pkg_deps.runtime,
+                &pkg_deps.use_flags,
+                installed,
+                &mut missing,
+            );
+            unresolved.extend(missing.into_iter().map(|dep| (dep, cpv.clone())));
         }
-        let mut missing = Vec::new();
-        unmet(&pkg_deps.runtime, installed, &mut missing);
-        unresolved.extend(missing.into_iter().map(|dep| (dep, cpv.clone())));
+        let Some((choices, parent)) = walk.disjunctions.pop_front() else {
+            break;
+        };
+        if let Some(branch) = walk.choose(&choices, parent) {
+            walk.visit(std::slice::from_ref(branch), parent);
+        }
     }
     unresolved.sort_by_cached_key(|(dep, cpv)| (cpv.to_string(), dep.to_string()));
     unresolved.dedup();
+    let kept = walk.kept;
 
     let remove = installed
         .iter()
@@ -280,6 +368,109 @@ fn compute_cleanlist(
         .cloned()
         .collect();
     Clean { remove, unresolved }
+}
+
+/// The required-set walk: what is kept, what is still to visit, and the `||` groups left for last
+struct Walk<'a> {
+    installed: &'a [InstalledPackage],
+    /// Installed versions whose ebuild the repository still offers and accepts
+    preferred: &'a HashSet<Cpv>,
+    kept: HashSet<Cpv>,
+    queue: VecDeque<Cpv>,
+    /// Decided once everything else is walked, as Portage's `_dep_disjunctive_stack` is
+    disjunctions: VecDeque<(Vec<DepEntry>, Option<&'a UseSet>)>,
+}
+
+impl<'a> Walk<'a> {
+    fn keep(&mut self, pkg: &InstalledPackage) {
+        if self.kept.insert(pkg.cpv().clone()) {
+            self.queue.push_back(pkg.cpv().clone());
+        }
+    }
+
+    fn keep_best(&mut self, dep: &Dep, parent: Option<&UseSet>) {
+        if let Some(pkg) = self.best_match(dep, parent) {
+            self.keep(pkg);
+        }
+    }
+
+    /// The installed package `dep` keeps, as Portage's `_select_pkg_from_installed` picks it: the
+    /// highest match, among those with a visible ebuild of the same version when there are some
+    fn best_match(&self, dep: &Dep, parent: Option<&UseSet>) -> Option<&'a InstalledPackage> {
+        let matches: Vec<&InstalledPackage> = matching(dep, parent, self.installed).collect();
+        let visible = matches.iter().any(|p| self.preferred.contains(p.cpv()));
+        matches
+            .into_iter()
+            .filter(|p| !visible || self.preferred.contains(p.cpv()))
+            .max_by(|a, b| a.cpv().version.cmp(&b.cpv().version))
+    }
+
+    fn visit(&mut self, entries: &[DepEntry], parent: Option<&'a UseSet>) {
+        for e in entries {
+            match e {
+                DepEntry::Atom(dep) if dep.blocker.is_none() => self.keep_best(dep, parent),
+                DepEntry::AllOf(c) => self.visit(c, parent),
+                DepEntry::AnyOf(c) => self.disjunctions.push_back((c.clone(), parent)),
+                _ => {}
+            }
+        }
+    }
+
+    /// The `||` branch to keep: one fully installed, preferring a branch already kept, then one
+    /// holding a newer version of a package another branch also names, then the leftmost
+    fn choose<'c>(&self, choices: &'c [DepEntry], parent: Option<&UseSet>) -> Option<&'c DepEntry> {
+        let mut best: Option<(&DepEntry, Choice)> = None;
+        for branch in choices {
+            let Some(choice) = self.choice(branch, parent) else {
+                continue;
+            };
+            best = match best {
+                Some((_, ref current)) if !choice.beats(current) => best,
+                _ => Some((branch, choice)),
+            };
+        }
+        best.map(|(branch, _)| branch)
+    }
+
+    /// `None` when something in `branch` is not installed
+    fn choice(&self, branch: &DepEntry, parent: Option<&UseSet>) -> Option<Choice> {
+        let mut atoms = Vec::new();
+        collect_atoms(std::slice::from_ref(branch), &mut atoms);
+        let mut versions = HashMap::new();
+        let mut kept = true;
+        for dep in &atoms {
+            let pkg = self.best_match(dep, parent)?;
+            kept &= self.kept.contains(pkg.cpv());
+            let version = versions
+                .entry(pkg.cpv().cpn)
+                .or_insert_with(|| pkg.cpv().version.clone());
+            if pkg.cpv().version > *version {
+                *version = pkg.cpv().version.clone();
+            }
+        }
+        Some(Choice { kept, versions })
+    }
+}
+
+/// A fully installed `||` branch, as [`Walk::choose`] compares them
+struct Choice {
+    kept: bool,
+    versions: HashMap<Cpn, Version>,
+}
+
+impl Choice {
+    /// Whether this later branch goes before `earlier`, after Portage's `dep_zapdeps` promotion
+    fn beats(&self, earlier: &Choice) -> bool {
+        let (mut newer, mut older) = (false, false);
+        for (cpn, version) in &self.versions {
+            match earlier.versions.get(cpn).map(|v| version.cmp(v)) {
+                Some(std::cmp::Ordering::Greater) => newer = true,
+                Some(std::cmp::Ordering::Less) => older = true,
+                _ => {}
+            }
+        }
+        (newer && !older) || (self.kept && !earlier.kept && !(older && !newer))
+    }
 }
 
 /// Safe removal order within `cleanlist`: a dependent (something in
@@ -394,11 +585,23 @@ pub async fn run_with_targets(
     let repo = crate::repo_open::open(&repo_path)
         .with_context(|| format!("depclean: cannot open the repository at {repo_path}"))?;
     let set = crate::repo_open::repo_set_from_conf(repo, &roots, cli.repo_flag().is_none());
-    let raw = portage_resolve::repo::load_repos(&set).await;
+    let (raw, env) = tokio::join!(
+        portage_resolve::repo::load_repos(&set),
+        portage_resolve::use_env::build_use_env(
+            set.main(),
+            roots.config(),
+            roots.config_overlay(),
+            None,
+            None,
+        ),
+    );
+    let (resolved, _) = portage_resolve::repo::ResolvedPolicy::from_use_env(env?, &cli.arch());
     let deps = installed_deps(&installed, Some(&raw));
+    let preferred = with_visible_ebuild(&installed, &raw, &resolved.as_policy());
     let clean = compute_cleanlist(
         &installed,
         &deps,
+        &preferred,
         &world_atoms,
         &exclude_atoms,
         &target_atoms,
@@ -474,7 +677,16 @@ mod tests {
         with_bdeps: bool,
     ) -> Vec<InstalledPackage> {
         let deps = installed_deps(installed, None);
-        compute_cleanlist(installed, &deps, world, exclude, target, with_bdeps).remove
+        compute_cleanlist(
+            installed,
+            &deps,
+            &HashSet::new(),
+            world,
+            exclude,
+            target,
+            with_bdeps,
+        )
+        .remove
     }
 
     fn open_vdb(dir: &std::path::Path) -> Vdb {
@@ -617,7 +829,7 @@ mod tests {
         let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
         let deps = installed_deps(&installed, None);
         let world = vec![Dep::parse("app-misc/kept").unwrap()];
-        let clean = compute_cleanlist(&installed, &deps, &world, &[], &[], true);
+        let clean = compute_cleanlist(&installed, &deps, &HashSet::new(), &world, &[], &[], true);
         let unresolved: Vec<String> = clean
             .unresolved
             .iter()
@@ -660,6 +872,72 @@ mod tests {
                 "dev-libs/lib:=",
                 "dev-libs/lib:0/1="
             ]
+        );
+    }
+
+    fn write_field(vdb_root: &std::path::Path, cat: &str, pf: &str, field: &str, value: &str) {
+        std::fs::write(vdb_root.join(cat).join(pf).join(field), value).unwrap();
+    }
+
+    fn removed(installed: &[InstalledPackage], world: &[&str], preferred: &[&str]) -> Vec<String> {
+        let deps = installed_deps(installed, None);
+        let world: Vec<Dep> = world.iter().map(|a| Dep::parse(a).unwrap()).collect();
+        let preferred: HashSet<Cpv> = preferred.iter().map(|c| Cpv::parse(c).unwrap()).collect();
+        let mut names: Vec<String> =
+            compute_cleanlist(installed, &deps, &preferred, &world, &[], &[], false)
+                .remove
+                .iter()
+                .map(|p| p.cpv().to_string())
+                .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_atom_keeps_one_installed_match_preferring_a_visible_ebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(&vdb_root, "app-misc", "k-1", "", "");
+        write_fake_package(&vdb_root, "app-misc", "k-2", "", "");
+        write_field(&vdb_root, "app-misc", "k-2", "SLOT", "2");
+        let installed: Vec<InstalledPackage> =
+            open_vdb(tmp.path()).packages().into_iter().collect();
+
+        assert_eq!(removed(&installed, &["app-misc/k"], &[]), ["app-misc/k-1"]);
+        assert_eq!(
+            removed(&installed, &["app-misc/k"], &["app-misc/k-1"]),
+            ["app-misc/k-2"]
+        );
+        assert!(removed(&installed, &["app-misc/k:0", "app-misc/k:2"], &[]).is_empty());
+    }
+
+    #[test]
+    fn an_any_of_keeps_one_installed_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(
+            &vdb_root,
+            "app-misc",
+            "p-1",
+            "|| ( app-misc/b[x] app-misc/a app-misc/c )",
+            "",
+        );
+        write_fake_package(&vdb_root, "app-misc", "a-1", "", "");
+        write_fake_package(&vdb_root, "app-misc", "b-1", "", "");
+        write_field(&vdb_root, "app-misc", "b-1", "IUSE", "x");
+        write_fake_package(&vdb_root, "app-misc", "c-1", "", "");
+        let installed: Vec<InstalledPackage> =
+            open_vdb(tmp.path()).packages().into_iter().collect();
+
+        // b lacks USE=x, so the first branch that holds is a.
+        assert_eq!(
+            removed(&installed, &["app-misc/p"], &[]),
+            ["app-misc/b-1", "app-misc/c-1"]
+        );
+        // A branch already kept wins over an earlier one.
+        assert_eq!(
+            removed(&installed, &["app-misc/p", "app-misc/c"], &[]),
+            ["app-misc/a-1", "app-misc/b-1"]
         );
     }
 }
