@@ -4,7 +4,7 @@
 //! rather than guessed from behavior.
 //!
 //! The real algorithm: seed a "required" set from `@world`, walk every
-//! requirement's *installed* `RDEPEND`/`PDEPEND` (`DEPEND`/`BDEPEND`
+//! requirement's *installed* `RDEPEND`/`PDEPEND`/`IDEPEND` (`DEPEND`/`BDEPEND`
 //! excluded by default — build-time-only, the classic thing depclean
 //! clears out) transitively over what's actually installed, and anything
 //! installed but never reached is removal-eligible. When atoms are given
@@ -37,7 +37,7 @@ use crate::cli;
 use crate::emerge::parse_atoms_strict;
 use crate::vdb::open_cli_vdb;
 
-/// Evaluate `pkg`'s own `RDEPEND`/`PDEPEND` (+ `DEPEND`/`BDEPEND` under
+/// Evaluate `pkg`'s own `RDEPEND`/`PDEPEND`/`IDEPEND` (+ `DEPEND`/`BDEPEND` under
 /// `with_bdeps`) against its own recorded `USE`, returning concrete,
 /// non-blocker atoms. `UseConditional`s are resolved by
 /// `DepEntry::evaluate_use`, matching the convention
@@ -55,6 +55,11 @@ fn own_atoms(pkg: &InstalledPackage, with_bdeps: bool) -> Vec<Dep> {
         entries.extend(e);
     }
     if let Ok(Some(e)) = pkg.pdepend() {
+        entries.extend(e);
+    }
+    // Portage's runtime keys include IDEPEND (EAPI 8): glibc's sys-apps/locale-gen and
+    // pinentry's eselect module are kept only through it.
+    if let Ok(Some(e)) = pkg.idepend() {
         entries.extend(e);
     }
     if with_bdeps {
@@ -337,6 +342,28 @@ mod tests {
 
         assert_eq!(cleanlist.len(), 1);
         assert_eq!(cleanlist[0].cpv().cpn.to_string(), "dev-libs/orphan");
+    }
+
+    #[test]
+    fn idepend_keeps_its_target_like_rdepend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vdb_root = tmp.path().join("var/db/pkg");
+        write_fake_package(&vdb_root, "sys-libs", "glibc-2.43", "", "");
+        std::fs::write(
+            vdb_root.join("sys-libs/glibc-2.43/IDEPEND"),
+            "sys-apps/locale-gen",
+        )
+        .unwrap();
+        write_fake_package(&vdb_root, "sys-apps", "locale-gen-3.10", "", "");
+
+        let vdb = open_vdb(tmp.path());
+        let installed: Vec<InstalledPackage> = vdb.packages().into_iter().collect();
+        let world = vec![Dep::parse("sys-libs/glibc").unwrap()];
+        let cleanlist = compute_cleanlist(&installed, &world, &[], &[], false);
+        assert!(
+            cleanlist.is_empty(),
+            "IDEPEND target removed: {cleanlist:?}"
+        );
     }
 
     #[test]
