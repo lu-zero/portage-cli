@@ -96,7 +96,8 @@ impl SearchKey {
                 .is_some_and(|f| f.matches(subject, self.category))
     }
 
-    /// Whether the package set `name` matches: its last path segment, or all of it for a category key
+    /// Whether the package set `name` matches: its last path segment, or all of it for a category key.
+    /// Similarity does not apply: emerge matches set names by the pattern alone.
     pub fn matches_set(&self, name: &str) -> bool {
         let subject = if self.category {
             name
@@ -104,10 +105,6 @@ impl SearchKey {
             name.rsplit('/').next().unwrap_or(name)
         };
         self.pattern.is_match(subject)
-            || self
-                .fuzzy
-                .as_ref()
-                .is_some_and(|f| f.matches(subject, self.category))
     }
 
     /// Whether a description matches; similarity does not apply to it
@@ -300,6 +297,16 @@ mod tests {
         assert!(key("sel").matches_set("selected-sets"));
         assert!(key("^sub$").matches_set("my/sub"));
         assert!(!key("@my/sub").matches_set("other/sub"));
+    }
+
+    #[test]
+    fn a_set_matches_by_the_pattern_alone() {
+        // `emerge -s word` lists the package `world` by similarity but not the set @world.
+        let word = key("word");
+        assert!(word.matches_name("app-misc", "world"));
+        assert!(!word.matches_set("world"));
+        assert!(!key("sytem").matches_set("system"));
+        assert!(key("syst").matches_set("system"));
     }
 
     #[test]
