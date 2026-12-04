@@ -15,28 +15,26 @@ Both repos are public with no Pages site yet (checked 2026-11-18), so each repo 
 `luminem.org` itself moves to GitHub Pages too, built with Zola from `luminem/site` (a landing page listing the projects).
 An apex domain on Pages takes `A`/`AAAA` records to GitHub's Pages addresses instead of a `CNAME`, and replaces the current OVH host.
 
-## Building: mdBook (done for both)
+## Building: guidebook (done for both)
+
+Both use guidebook from the lu-zero fork (pinned rev; upstream still ships `<html lang="ja">`), mermaid built in.
 
 winnow-args: `site/SUMMARY.md` lists README, `docs/*.md`, CHANGELOG and CONTRIBUTING; `site/stage.py` copies those (and
 `docs/*.svg`) into `target/site-src` and points links to anything else (crates, benchmarks, examples, licenses) at GitHub.
 
-em:
+em (moved from mdBook 2026-12-04):
 
-- `site/book.toml` builds from `docs/` itself (`src = "../docs"`) into `target/site`; nothing moved.
-- `site/SUMMARY.in.md` is the hand-written outline; `site/summary.py` writes the gitignored `docs/SUMMARY.md`, titling each page from
-  its first heading and expanding the generated command reference (`x.md` + `x/`), so `just docs` never leaves it stale.
-- `site/repo-links.py`, an mdBook preprocessor, points links that leave `docs/` (AGENTS.md, sources, other crates) at GitHub.
-- `docs/README.md` is the front page (mdBook renders it as `index.html`; the first chapter there broke its relative links).
-- Mermaid: `mdbook-mermaid` turns the blocks into `pre.mermaid`, and `site/mermaid-init.js` loads mermaid 11.4.1 from jsDelivr
-  instead of vendoring `mermaid.min.js`. Each diagram keeps its own `config:` palette header.
-- `just site` builds, `just site-serve` previews. 0 broken internal links in the built site (2026-11-18).
+- `site/SUMMARY.in.md` is the hand-written outline; `site/stage.py` titles each page from its first heading, expands the generated
+  command reference (`x.md` + `x/`), copies the listed pages and every image from `docs/` into `target/site-src` (same paths, so
+  URLs did not change) and points links to anything else at GitHub at the built commit.
+- `docs/README.md` is the front page. `just site` builds, `just site-serve` previews. 0 broken internal links (2026-12-04).
+- Lost from mdBook: the GitHub repository icon and "edit this page" links (guidebook has no such option).
 
 ## Deploying: GitHub Actions, no `gh-pages` branch
 
 - Workflow `pages.yml`: on a push to `master` touching `docs/` or `site/` (and manual dispatch), run `./check-doc-links.py`, build with
-  mdBook (CI's `cli-reference` job already guards the generated pages), upload with `actions/upload-pages-artifact`, publish with `actions/deploy-pages`. Repo Settings → Pages → Source: GitHub Actions.
-- The address is not in the repo: `actions/configure-pages` gives the base path (`/portage-cli` on github.io, empty on a custom
-  domain) and the build passes it to mdBook as `MDBOOK_OUTPUT__HTML__SITE_URL`, so mapping a domain needs no commit.
+  guidebook (CI's `cli-reference` job already guards the generated pages), upload with `actions/upload-pages-artifact`, publish with `actions/deploy-pages`. Repo Settings → Pages → Source: GitHub Actions.
+- The address is not in the repo: guidebook links pages relatively, so mapping a domain needs no commit.
 - Custom domain set in Settings → Pages (with Actions deploys no `CNAME` file is needed), then "Enforce HTTPS" once the certificate is issued.
 
 ## Ownership, DNS and domain safety (needs Luca)
@@ -63,7 +61,7 @@ Records (add each custom domain in the repo's Pages settings first, then the DNS
 ## The shared pattern
 
 - A small template repo (or a directory copied by hand at first): `theme/` CSS with the shared palette, the `pages.yml` workflow as a
-  reusable `workflow_call` workflow, and a `book.toml` skeleton. Each project keeps only `site/book.toml`, `site/SUMMARY.md`, and a
+  reusable `workflow_call` workflow, and a `book.json` skeleton. Each project keeps only `site/book.json`, `site/SUMMARY.md`, and a
   ten-line `pages.yml` calling the shared workflow with its project name.
 - Start by copying into portage-cli; extract the template when winnow-args is the second user, not before.
 

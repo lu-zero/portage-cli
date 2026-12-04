@@ -23,14 +23,21 @@ jobs:
       - uses: actions/checkout@v4
       - id: pages
         uses: actions/configure-pages@v5
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: mdbook@0.5.4,mdbook-mermaid@0.17.1
+      # The upstream release still ships <html lang="ja">; pin the fork commit
+      # that carries the language fix until the upstream PR is released.
+      - name: Install guidebook from fork
+        run: |
+          cargo install guidebook \
+            --git https://github.com/lu-zero/guidebook.git \
+            --rev 42ddbd760bc8e08ea4bb267bb9973474ba572d86 \
+            --locked --root "$RUNNER_TEMP/guidebook"
+          echo "$RUNNER_TEMP/guidebook/bin" >> "$GITHUB_PATH"
       - run: ./check-doc-links.py
-      # lu-zero.github.io/portage-cli/ until a custom domain is set, then the domain's root.
-      - run: python3 site/summary.py && mdbook build site
-        env:
-          MDBOOK_OUTPUT__HTML__SITE_URL: ${{ steps.pages.outputs.base_path }}/
+      # Pages link relative to each other, so the site works at lu-zero.github.io/portage-cli/ and at a domain's root.
+      - run: |
+          python3 site/stage.py "$GITHUB_SHA"
+          guidebook build target/site-src -o target/site
+          touch target/site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
           path: target/site

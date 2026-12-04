@@ -1,8 +1,8 @@
 # Summary
 
-README.md
+- README.md
 
-# User guide
+## User guide
 
 - user/intro.md
 - user/applets.md
@@ -13,11 +13,11 @@ README.md
 - user/stages-and-testing.md
 - user/activity.md
 
-# Command reference
+## Command reference
 
 <!-- cli -->
 
-# Internals
+## Internals
 
 - design/architecture.md
 - design/dep-resolver.md
