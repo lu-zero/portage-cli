@@ -29,7 +29,7 @@ why probes go wrong), see [`em-prefix-experiment.md`](../design/em-prefix-experi
   — `em` doesn't reimplement cross-compilation, it just builds the aliased
   ebuild phases with the right env.
 - **Two package classes live in the same category (host emerge, not
-  cross-emerge).** `binutils`/`gcc`/`clang-crossdev-wrappers` (and any
+  cross-emerge).** `binutils`/`gcc` (and any
   `--ex-pkg` extra) are **host-arch** tools: they run on the build machine
   and produce code for the target, so they install onto the host/prefix, not
   the sysroot. Their keyword acceptance mirrors what the *host* would already
@@ -79,8 +79,8 @@ The tuple's suffix picks the libc/OS model (crossdev's own `parse_target`):
 | `...musl` | musl | yes | `aarch64-unknown-linux-musl` |
 | `...elf`, `...eabi`, `...newlib` | newlib (bare metal) | no | `riscv64-unknown-elf` |
 
-`-L`/`--llvm` rejects glibc targets outright (matching real crossdev — LLVM
-can't currently build glibc); use a musl or bare-metal tuple with `-L`.
+`-L`/`--llvm` on a glibc target keeps gcc for glibc and builds everything else with clang; see
+[LLVM/Clang](#llvmclang).
 
 ## Spec files
 
@@ -389,6 +389,12 @@ The host clang cross-targets the tuple through per-target wrappers, and the targ
   then the clang wrappers and the LLVM runtimes. The sysroot's profile adds `features/llvm`, makes clang the
   default compiler and keeps gcc for `sys-libs/glibc` only. This is the built-in form of a
   [spec](#spec-files) with both toolchains; `--print-spec` shows it.
+
+`em` writes the `<tuple>-clang`, `-clang++` and `-clang-cpp` wrappers itself, under the prefix, each running
+the prefix's clang on its own `etc/clang/cross/<tuple>.cfg`. The "clang wrappers" step merges `llvm-core/clang`
+and `llvm-core/lld` of the LLVM slot, then writes the scripts. A spec that sets `wrappers =
+"sys-devel/clang-crossdev-wrappers"` merges that ebuild instead, and `em` warns under `--prefix`/`--local`:
+the ebuild's scripts read the host's `/etc/clang/cross`, not the prefix's.
 
 ## Gaps vs crossdev
 
