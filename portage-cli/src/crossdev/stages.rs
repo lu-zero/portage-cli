@@ -39,7 +39,7 @@ use portage_repo::ProfileStack;
 
 use portage_atom::Dep;
 
-use super::spec::SysrootSpec;
+use super::spec::{ClangToolchain, SysrootSpec};
 use super::target::CrossTarget;
 
 /// gcc USE forced off for **every** cross gcc build (crossdev `GUSE_DISABLE`)
@@ -185,6 +185,25 @@ impl BootstrapKind {
         }
     }
 
+    /// The "clang wrappers" step: the ebuild when the spec names one, else the clang, lld and
+    /// slot config the wrappers run; the runtimes read that config from `${ESYSROOT}`
+    fn wrapper_atoms(&self, spec: &SysrootSpec, clang: &ClangToolchain) -> Vec<String> {
+        match &clang.wrappers {
+            Some(wrappers) => vec![self.llvm_atom(spec, wrappers)],
+            None => {
+                let slot = spec
+                    .llvm_slot()
+                    .map(|slot| format!(":{slot}"))
+                    .unwrap_or_default();
+                [&clang.compiler, &clang.linker]
+                    .map(|dep| format!("{}/{}{slot}", dep.cpn.category, dep.cpn.package))
+                    .into_iter()
+                    .chain(CLANG_CONFIGS.iter().map(|cfg| format!("{cfg}{slot}")))
+                    .collect()
+            }
+        }
+    }
+
     /// The kernel-headers step atom
     ///
     /// Native merges the `virtual/os-headers` meta (glibc DEPENDs on the virtual, which must be
@@ -259,7 +278,7 @@ pub fn toolchain_plan(
         // gcc. baselayout → wrappers → kernel headers → libc → runtimes.
         steps.push(StageStep {
             label: "clang wrappers".into(),
-            atoms: vec![kind.llvm_atom(spec, &clang.wrappers)],
+            atoms: kind.wrapper_atoms(spec, clang),
             use_override: vec![],
             nodeps: false,
             into_sysroot: false,
@@ -492,7 +511,7 @@ pub fn toolchain_plan(
     if let Some(clang) = &spec.toolchain.clang {
         steps.push(StageStep {
             label: "clang wrappers".into(),
-            atoms: vec![kind.llvm_atom(spec, &clang.wrappers)],
+            atoms: kind.wrapper_atoms(spec, clang),
             use_override: vec![],
             nodeps: false,
             into_sysroot: false,
@@ -1066,9 +1085,17 @@ mod tests {
                 .unwrap()
         };
         let cat = "cross_llvm-aarch64-unknown-linux-musl";
+        let wrappers = plan.steps.iter().find(|s| s.label == "clang wrappers");
         assert_eq!(
-            atom("clang wrappers"),
-            format!("={cat}/clang-crossdev-wrappers-21*")
+            wrappers.unwrap().atoms,
+            [
+                "llvm-core/clang:21",
+                "llvm-core/lld:21",
+                "llvm-runtimes/clang-rtlib-config:21",
+                "llvm-runtimes/clang-unwindlib-config:21",
+                "llvm-runtimes/clang-stdlib-config:21",
+                "llvm-core/clang-linker-config:21",
+            ]
         );
         assert_eq!(atom("libcxx"), format!("={cat}/libcxx-21*"));
         assert_eq!(atom("libc"), format!("{cat}/musl"));

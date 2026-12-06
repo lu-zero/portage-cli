@@ -86,8 +86,9 @@ pub struct ClangToolchain {
     pub compiler: Dep,
     /// The linker
     pub linker: Dep,
-    /// The per-target `<tuple>-clang` wrappers
-    pub wrappers: Dep,
+    /// The ebuild that installs the per-target `<tuple>-clang` wrappers; unset, em writes them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrappers: Option<Dep>,
     /// Compiler runtime (the libgcc replacement)
     pub rtlib: Dep,
     /// Stack unwinder
@@ -277,7 +278,12 @@ impl SysrootSpec {
         let Toolchains { gcc, clang } = &self.toolchain;
         let mut pkgs = Vec::new();
         pkgs.extend(gcc.as_ref().map(|t| t.binutils.cpn));
-        pkgs.extend(clang.as_ref().map(|t| t.wrappers.cpn));
+        pkgs.extend(
+            clang
+                .as_ref()
+                .and_then(|t| t.wrappers.as_ref())
+                .map(|w| w.cpn),
+        );
         pkgs.extend(self.kernel_headers.as_ref().map(|k| k.atom.cpn));
         pkgs.extend(gcc.as_ref().map(|t| t.compiler.cpn));
         pkgs.push(self.libc.atom.cpn);
@@ -344,14 +350,8 @@ impl SysrootSpec {
             roles.extend([&t.compiler, &t.binutils]);
         }
         if let Some(t) = clang {
-            roles.extend([
-                &t.linker,
-                &t.wrappers,
-                &t.rtlib,
-                &t.unwind,
-                &t.cxxabi,
-                &t.cxx,
-            ]);
+            roles.extend([&t.linker, &t.rtlib, &t.unwind, &t.cxxabi, &t.cxx]);
+            roles.extend(&t.wrappers);
         }
         roles.extend(&self.extra);
         roles.retain(|dep| **dep != Dep::new(dep.cpn));
@@ -408,7 +408,10 @@ impl SysrootSpec {
         if let Some(t) = clang {
             let expected = ClangToolchain::builtin(&self.tuple);
             ensure!(
-                t.cpns() == expected.cpns(),
+                t.cpns() == expected.cpns()
+                    && t.wrappers.as_ref().is_none_or(|w| {
+                        w.cpn == Cpn::new("sys-devel", "clang-crossdev-wrappers")
+                    }),
                 "the clang toolchain packages must be {}",
                 join(&expected.cpns())
             );
@@ -546,7 +549,7 @@ impl ClangToolchain {
         Self {
             compiler: atom("llvm-core", "clang"),
             linker: atom("llvm-core", "lld"),
-            wrappers: atom("sys-devel", "clang-crossdev-wrappers"),
+            wrappers: None,
             rtlib: atom("llvm-runtimes", "compiler-rt"),
             unwind: atom("llvm-runtimes", "libunwind"),
             cxxabi: atom("llvm-runtimes", "libcxxabi"),
@@ -557,16 +560,17 @@ impl ClangToolchain {
 
     fn cpns(&self) -> Vec<Cpn> {
         [
-            &self.compiler,
-            &self.linker,
-            &self.wrappers,
-            &self.rtlib,
-            &self.unwind,
-            &self.cxxabi,
-            &self.cxx,
+            Some(&self.compiler),
+            Some(&self.linker),
+            Some(&self.rtlib),
+            Some(&self.unwind),
+            Some(&self.cxxabi),
+            Some(&self.cxx),
         ]
+        .into_iter()
+        .flatten()
         .map(|dep| dep.cpn)
-        .to_vec()
+        .collect()
     }
 }
 
@@ -738,7 +742,7 @@ built-by = "gcc"
     }
 
     // The config generators read the spec; the built-in one must name what
-    // the in-code table does, in its order.
+    // the in-code table does, in its order, less the wrappers em writes itself.
     #[test]
     fn builtin_spec_lists_the_packages_of_its_target() {
         for (tuple, llvm) in [
@@ -751,6 +755,7 @@ built-by = "gcc"
             let table: Vec<Cpn> = target
                 .packages()
                 .into_iter()
+                .filter(|(_, pkg, _)| *pkg != "clang-crossdev-wrappers")
                 .map(|(cat, pkg, _)| Cpn::new(cat, pkg))
                 .collect();
             assert_eq!(

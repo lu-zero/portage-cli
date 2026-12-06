@@ -423,15 +423,32 @@ async fn setup(
     )
     .ok();
 
+    if globals.base_roots().eprefix().is_some()
+        && let Some(wrappers) = spec
+            .toolchain
+            .clang
+            .as_ref()
+            .and_then(|clang| clang.wrappers.as_ref())
+    {
+        crate::style::warn_line!(
+            "{wrappers} reads its config from the host's /etc/clang/cross, not the prefix's: \
+             unset `wrappers` in the spec to have em write them"
+        );
+    }
     if done_steps == 0 && !globals.pretend() {
         milestones::Milestones::clear(&sysroot_dir)?;
     }
     let post_step = {
         let target = target.clone();
         let mixed = spec.toolchain.gcc.is_some() && spec.toolchain.clang.is_some();
+        let em_wrappers = spec
+            .toolchain
+            .clang
+            .as_ref()
+            .is_some_and(|clang| clang.wrappers.is_none());
         let (plan, sysroot_dir, spec_text) = (&plan, &sysroot_dir, &spec_text);
         move |step: &stages::StageStep| {
-            post_step_cross(&target, globals, step, mixed)?;
+            post_step_cross(&target, globals, step, mixed, em_wrappers)?;
             let index = plan
                 .steps
                 .iter()
@@ -552,9 +569,20 @@ fn post_step_cross(
     globals: &Cli,
     step: &stages::StageStep,
     mixed: bool,
+    em_wrappers: bool,
 ) -> Result<()> {
     activate_toolchain(target, globals, step)?;
     match step.label.as_str() {
+        "clang wrappers" if em_wrappers => {
+            let slot = target
+                .llvm_slot
+                .context("the clang wrappers need an LLVM slot")?;
+            crate::select::compiler::install_clang_wrappers(
+                globals.outer_roots().merge_root(),
+                &target.tuple,
+                slot,
+            )?;
+        }
         "libc" => link_abi_osdirs(target, globals)?,
         // A mixed target's clang links gcc's runtimes until LLVM's are built for it.
         "gcc-stage2" if mixed => write_clang_cfg(target, globals, ClangRuntimes::Gcc)?,
@@ -1068,7 +1096,7 @@ async fn run_stage1(args: &crate::cli::StagesArgs, globals: &Cli) -> Result<()> 
         .ok();
         let post_step = {
             let target = target.clone();
-            move |step: &stages::StageStep| post_step_cross(&target, globals, step, false)
+            move |step: &stages::StageStep| post_step_cross(&target, globals, step, false, false)
         };
         run_staged(
             RunStagedOpts {

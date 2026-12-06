@@ -103,6 +103,31 @@ fn write_clang_configs(
     write_clang_gcc_install_cfg(eprefix, lib_path)
 }
 
+/// Write the `<tuple>-clang`, `-clang++` and `-clang-cpp` wrappers of LLVM `slot` under `eprefix`
+///
+/// Each runs that slot's clang on `<eprefix>/etc/clang/cross/<tuple>.cfg`, the file
+/// [`write_clang_configs`] and crossdev write, so the wrapper and its config share one root.
+pub fn install_clang_wrappers(eprefix: &Utf8Path, tuple: &str, slot: u64) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bindir = eprefix.join(format!("usr/lib/llvm/{slot}/bin"));
+    let cfg = eprefix.join(format!("etc/clang/cross/{tuple}.cfg"));
+    for exe in ["clang", "clang++", "clang-cpp"] {
+        let path = bindir.join(format!("{tuple}-{exe}"));
+        let body = format!(
+            "#!/bin/sh\nexec \"{bindir}/{exe}-{slot}\" --no-default-config --config=\"{cfg}\" \"$@\"\n"
+        );
+        write_atomic(&path, body)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("chmod {path}"))?;
+        env_d::symlink_force(
+            Utf8Path::new(&format!("{tuple}-{exe}")),
+            &bindir.join(format!("{tuple}-{exe}-{slot}")),
+        )?;
+    }
+    Ok(())
+}
+
 /// Native path: rewrite the existing global cfg in place, exactly as
 /// gcc-config's `-f` guard does: the file belongs to `llvm-core/clang-common`,
 /// and creating it where clang is not installed would leave a stray config
@@ -376,6 +401,40 @@ mod tests {
         assert!(!present("gfortran") && !present("tuple-gfortran") && !present("gdc"));
         assert!(present("unrelated"));
         assert_eq!(std::fs::read(usr_bin.join("gcc")).unwrap(), b"compiler\n");
+    }
+
+    // The wrappers must name the prefix's own cfg and clang, not the host's `/etc/clang`.
+    #[test]
+    fn clang_wrappers_point_into_the_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let eprefix = camino::Utf8Path::from_path(dir.path()).unwrap().to_owned();
+        let tuple = "x86_64-unknown-linux-gnu";
+        install_clang_wrappers(&eprefix, tuple, 23).unwrap();
+        install_clang_wrappers(&eprefix, tuple, 23).unwrap();
+
+        let bindir = eprefix.join("usr/lib/llvm/23/bin");
+        let wrapper = bindir.join(format!("{tuple}-clang++"));
+        let body = std::fs::read_to_string(&wrapper).unwrap();
+        assert!(
+            body.contains(&format!("exec \"{bindir}/clang++-23\" --no-default-config")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "--config=\"{eprefix}/etc/clang/cross/{tuple}.cfg\""
+            )),
+            "{body}"
+        );
+        assert_eq!(
+            std::fs::metadata(&wrapper).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::read_link(bindir.join(format!("{tuple}-clang-cpp-23"))).unwrap(),
+            std::path::Path::new(&format!("{tuple}-clang-cpp"))
+        );
     }
 
     // `gcc-config`'s clang hand-off: rewrite an existing
