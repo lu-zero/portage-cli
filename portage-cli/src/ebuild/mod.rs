@@ -256,27 +256,30 @@ pub struct RootContext<'a> {
     pub extra_path: &'a [Utf8PathBuf],
 }
 
-/// `LD_LIBRARY_PATH` for a build phase: the prefix's own `ld.so.conf`
-/// (`eprefix`), plus the host's own when sharing it for DEPEND (`sysroot`
-/// set — a `--prefix` overlay, not `--local`). Without this, build-time
-/// tools like `llvm-min-tblgen` died loading shared libraries neither path
-/// had been exported for.
+/// `LD_LIBRARY_PATH` for a build phase: the host's own `ld.so.conf` when sharing it
+/// for DEPEND (`sysroot` set — a `--prefix` overlay, not `--local`), then the prefix's
+/// (`eprefix`). Without this, build-time tools like `llvm-min-tblgen` died loading
+/// shared libraries neither path had been exported for.
+///
+/// Host first: the variable outranks `RUNPATH`, and the tools a build runs from the
+/// host must keep the host's libraries of the same soname.
 pub(crate) fn build_ld_library_path(
     eprefix: Option<&Utf8Path>,
     sysroot: Option<&Utf8Path>,
 ) -> Option<String> {
-    let mut dirs = Vec::new();
-    if let Some(eprefix) = eprefix {
-        let conf = eprefix.join("etc/ld.so.conf");
-        if let Ok(paths) = ldconfig::SearchPaths::from_file(&conf, None) {
-            dirs.extend(paths.iter().map(|p| p.to_string()));
-        }
-    }
-    if sysroot.is_some()
-        && let Ok(paths) = ldconfig::SearchPaths::from_file(Utf8Path::new("/etc/ld.so.conf"), None)
-    {
-        dirs.extend(paths.iter().map(|p| p.to_string()));
-    }
+    let prefix_conf = eprefix.map(|eprefix| eprefix.join("etc/ld.so.conf"));
+    let host_conf = sysroot.map(|_| Utf8Path::new("/etc/ld.so.conf"));
+    ld_library_dirs(host_conf, prefix_conf.as_deref())
+}
+
+/// The `ld.so.conf` directories of `host_conf`, then `prefix_conf`, joined for `LD_LIBRARY_PATH`
+fn ld_library_dirs(host_conf: Option<&Utf8Path>, prefix_conf: Option<&Utf8Path>) -> Option<String> {
+    let dirs: Vec<String> = [host_conf, prefix_conf]
+        .into_iter()
+        .flatten()
+        .filter_map(|conf| ldconfig::SearchPaths::from_file(conf, None).ok())
+        .flat_map(|paths| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+        .collect();
     (!dirs.is_empty()).then(|| dirs.join(":"))
 }
 
@@ -3842,6 +3845,25 @@ mod tests {
     use portage_vdb::ContentsKind;
     use std::fs;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn host_library_dirs_precede_the_prefix_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        let (host, prefix) = (dir.join("host.conf"), dir.join("prefix.conf"));
+        fs::write(&host, "/usr/lib/llvm/23/lib64\n/usr/lib64\n").unwrap();
+        fs::write(&prefix, "/p/usr/lib/llvm/23/lib64\n").unwrap();
+
+        assert_eq!(
+            ld_library_dirs(Some(&host), Some(&prefix)).as_deref(),
+            Some("/usr/lib/llvm/23/lib64:/usr/lib64:/p/usr/lib/llvm/23/lib64")
+        );
+        assert_eq!(
+            ld_library_dirs(None, Some(&prefix)).as_deref(),
+            Some("/p/usr/lib/llvm/23/lib64")
+        );
+        assert_eq!(ld_library_dirs(None, None), None);
+    }
 
     #[test]
     fn a_stale_vdb_stamp_drops_the_preserve_state() {
