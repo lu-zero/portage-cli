@@ -201,8 +201,42 @@ pub fn parse_cli_or_exit() -> Validated {
     }
     match crate::default_opts::parse(&args) {
         Ok(validated) => validated,
-        Err(error) => std::process::exit(winnow_args::report(&error, "em")),
+        Err(error) => {
+            let code = winnow_args::report(&error, "em");
+            if let Some(applet) = swallowed_applet(&args) {
+                eprintln!(
+                    "note: the line starts with a flag, so `{applet}` was read as an emerge argument; \
+                     put the flags after it: `em {applet} ...`"
+                );
+            }
+            std::process::exit(code)
+        }
     }
+}
+
+/// The word of `args` that names an applet other than `emerge`, when a leading flag made it an
+/// emerge argument, found by checking which word parses as the applet once moved to the front
+fn swallowed_applet(args: &[OsString]) -> Option<String> {
+    if !args.first()?.to_str()?.starts_with('-') {
+        return None;
+    }
+    (0..args.len()).find_map(|at| {
+        let word = args[at].to_str().filter(|w| !w.starts_with('-'))?;
+        let moved: Vec<&OsString> = std::iter::once(&args[at])
+            .chain(
+                args.iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != at)
+                    .map(|(_, a)| a),
+            )
+            .collect();
+        let applet = Cli::parse_from_argv(
+            std::iter::once(OsString::from("em")).chain(moved.into_iter().cloned()),
+        )
+        .ok()?
+        .applet?;
+        (!matches!(applet, Applet::Emerge(_))).then(|| word.to_owned())
+    })
 }
 
 /// A leading flag before any subcommand name routes into `emerge` (the
@@ -1893,6 +1927,24 @@ mod tests {
         assert_eq!(overlay_root_of(&cli).as_deref(), Some("/srv/x"));
         assert_eq!(emerge_applet(&cli).atoms, vec!["sys-libs/zlib".to_string()]);
         assert!(cli.pretend());
+    }
+
+    #[test]
+    fn a_leading_flag_that_swallowed_an_applet_is_named() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            swallowed_applet(&args(&[
+                "-p",
+                "-T",
+                "x86_64-unknown-linux-gnu",
+                "crossdev",
+                "-L"
+            ])),
+            Some("crossdev".to_owned())
+        );
+        // No leading flag, or no applet word: nothing to say.
+        assert_eq!(swallowed_applet(&args(&["crossdev", "-p", "-L"])), None);
+        assert_eq!(swallowed_applet(&args(&["-p", "sys-libs/zlib"])), None);
     }
 
     #[test]
