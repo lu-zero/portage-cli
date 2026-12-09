@@ -445,33 +445,43 @@ fn manifest_dir(pkg: &Value) -> Option<&Path> {
     Path::new(pkg["manifest_path"].as_str()?).parent()
 }
 
-/// Directories (relative to the workspace root) of the members `target_id` needs,
-/// or `None` when that is every member.
-fn member_closure(meta: &Value, target_id: &str, ws_root: &Path) -> Result<Option<Vec<PathBuf>>> {
+/// Directories (relative to the workspace root) of the members `target_id` needs.
+fn member_closure(meta: &Value, target_id: &str, ws_root: &Path) -> Result<Vec<PathBuf>> {
     let members: HashSet<&str> = meta["workspace_members"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let nodes: HashMap<&str, &Value> = meta["resolve"]["nodes"]
+    let packages: HashMap<&str, &Value> = meta["packages"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|n| Some((n["id"].as_str()?, n)))
+        .filter_map(|p| Some((p["id"].as_str()?, p)))
+        .collect();
+    // Path dependencies of every kind, not just the resolve graph: cargo loads a
+    // member's manifest even when the dependency is optional or not enabled.
+    let by_dir: HashMap<&Path, &str> = packages
+        .values()
+        .filter_map(|p| Some((manifest_dir(p)?, p["id"].as_str()?)))
         .collect();
     let mut needed = HashSet::new();
     let mut stack = vec![target_id];
     while let Some(id) = stack.pop() {
-        if needed.insert(id) {
-            let deps = nodes.get(id).and_then(|n| n["deps"].as_array());
-            stack.extend(deps.into_iter().flatten().filter_map(|d| d["pkg"].as_str()));
+        if !needed.insert(id) {
+            continue;
+        }
+        let deps = packages.get(id).and_then(|p| p["dependencies"].as_array());
+        for dep in deps.into_iter().flatten() {
+            if let Some(dir) = dep["path"].as_str() {
+                let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
+                if let Some(dep_id) = by_dir.get(dir.as_path()) {
+                    stack.push(dep_id);
+                }
+            }
         }
     }
     let kept: HashSet<&str> = members.intersection(&needed).copied().collect();
-    if kept.len() == members.len() {
-        return Ok(None);
-    }
     let mut dirs = Vec::new();
     for pkg in meta["packages"].as_array().into_iter().flatten() {
         if !pkg["id"].as_str().is_some_and(|id| kept.contains(id)) {
@@ -484,20 +494,51 @@ fn member_closure(meta: &Value, target_id: &str, ws_root: &Path) -> Result<Optio
         dirs.push(rel.to_path_buf());
     }
     dirs.sort();
-    Ok(Some(dirs))
+    Ok(dirs)
 }
 
 /// A scratch workspace of `members`, symlinked at their original relative paths,
 /// with the root manifest and lock of `ws_root`.
 fn isolate_workspace(ws_root: &Path, members: &[PathBuf]) -> Result<tempfile::TempDir> {
     let scratch = tempfile::TempDir::new()?;
-    for rel in members {
+    // Everything outside the member directories: build scripts read workspace-level
+    // assets (resources/, …) that no member path covers.
+    let holders: HashSet<&OsStr> = members
+        .iter()
+        .filter_map(|m| match m.components().next()? {
+            std::path::Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    for entry in std::fs::read_dir(ws_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let reserved = matches!(
+            name.to_str(),
+            Some("Cargo.toml" | "Cargo.lock" | "target" | ".git")
+        );
+        if reserved || holders.contains(name.as_os_str()) {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), scratch.path().join(&name))
+            .with_context(|| format!("linking {}", entry.path().display()))?;
+    }
+    // A nested member is already reachable through a linked ancestor, and linking it
+    // too fails: create_dir_all follows the ancestor symlink into the real tree.
+    let mut sorted: Vec<&PathBuf> = members.iter().collect();
+    sorted.sort_by_key(|p| p.components().count());
+    let mut linked: Vec<&Path> = Vec::new();
+    for rel in sorted {
+        if linked.iter().any(|l| rel.starts_with(l)) {
+            continue;
+        }
         let dest = scratch.path().join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::os::unix::fs::symlink(ws_root.join(rel), &dest)
             .with_context(|| format!("linking {}", dest.display()))?;
+        linked.push(rel);
     }
     let root_manifest = ws_root.join("Cargo.toml");
     let orig = std::fs::read_to_string(&root_manifest)
@@ -579,7 +620,7 @@ pub fn prepare_package(dir: &Path) -> Result<PreparedPackage> {
     let package = PackageMetadata::from_metadata(pkg)?;
     let target_id = pkg["id"].as_str().context("package without id")?;
 
-    let Some(members) = member_closure(&meta, target_id, &ws_root)? else {
+    if dir == ws_root {
         return Ok(PreparedPackage {
             _scratch: None,
             package,
@@ -589,7 +630,8 @@ pub fn prepare_package(dir: &Path) -> Result<PreparedPackage> {
             member_dir: None,
             cargo_cwd: dir,
         });
-    };
+    }
+    let members = member_closure(&meta, target_id, &ws_root)?;
     let scratch = isolate_workspace(&ws_root, &members)?;
     let member_dir = dir.strip_prefix(&ws_root)?.to_path_buf();
     let manifest = scratch.path().join(&member_dir).join("Cargo.toml");
@@ -676,6 +718,54 @@ mod tests {
         assert!(!lock.contains("name = \"c\""), "{lock}");
         let root = std::fs::read_to_string(p.source_root.join("Cargo.toml")).unwrap();
         assert!(!root.contains("path"), "unused patch kept: {root}");
+    }
+
+    #[test]
+    fn isolation_links_nested_member_through_its_ancestor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write(
+            &r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+        );
+        write(
+            &r.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\na-macro = { path = \"macro\" }\n",
+        );
+        write(
+            &r.join("crates/a/macro/Cargo.toml"),
+            "[package]\nname = \"a-macro\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write(&r.join("crates/a/src/lib.rs"), "");
+        write(&r.join("crates/a/macro/src/lib.rs"), "");
+        let p = prepare_package(&r.join("crates/a")).unwrap();
+        assert_eq!(p.member_dir.as_deref(), Some(Path::new("crates/a")));
+        assert!(p.source_root.join("crates/a/macro/Cargo.toml").is_file());
+    }
+
+    #[test]
+    fn isolation_keeps_member_dir_when_every_member_is_needed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write(
+            &r.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+        );
+        write(
+            &r.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nb = { path = \"../b\" }\n",
+        );
+        write(
+            &r.join("crates/b/Cargo.toml"),
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write(&r.join("crates/a/src/lib.rs"), "");
+        write(&r.join("crates/b/src/lib.rs"), "");
+        let p = prepare_package(&r.join("crates/a")).unwrap();
+        assert_eq!(p.member_dir.as_deref(), Some(Path::new("crates/a")));
+        assert!(p.source_root.join("crates/b/Cargo.toml").is_file());
     }
 
     #[test]
