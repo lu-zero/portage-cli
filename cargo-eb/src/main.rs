@@ -70,6 +70,44 @@ fn spdx_licenses(licenses: Vec<(String, Option<String>)>) -> Vec<(String, String
         .collect()
 }
 
+/// A distfile written aside, persisted only once the ebuild that names it renders.
+struct Staged {
+    tmp: tempfile::NamedTempFile,
+    dest: PathBuf,
+}
+
+impl Staged {
+    fn new(dest: PathBuf) -> Result<Self> {
+        let dir = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".cargo-eb-")
+            .tempfile_in(dir)
+            .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
+        Ok(Self { tmp, dest })
+    }
+
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn commit(self) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        self.tmp
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o644))
+            .with_context(|| format!("setting permissions on {}", self.dest.display()))?;
+        self.tmp
+            .persist(&self.dest)
+            .map_err(|err| err.error)
+            .with_context(|| format!("writing {}", self.dest.display()))?;
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -116,11 +154,14 @@ async fn main() -> Result<()> {
         }
     }
 
+    let mut staged: Vec<Staged> = Vec::new();
     let crates;
     let (deps, crate_licenses) = match &tarball_path {
         Some(path) => {
+            let tarball = Staged::new(path.clone())?;
             let vendored =
-                vendor::vendor_to_tarball(&prepared, path).context("vendoring crates")?;
+                vendor::vendor_to_tarball(&prepared, tarball.path()).context("vendoring crates")?;
+            staged.push(tarball);
             let deps = Deps::Tarball {
                 name: file_name(path)?,
                 extra_sources: vendored.extra_sources,
@@ -154,8 +195,10 @@ async fn main() -> Result<()> {
     };
 
     if let Some(path) = &snapshot_path {
-        archive::pack_source_tarball(&prepared.source_root, &p, path)
+        let snapshot = Staged::new(path.clone())?;
+        archive::pack_source_tarball(&prepared.source_root, &p, snapshot.path())
             .context("packing source snapshot")?;
+        staged.push(snapshot);
     }
     let member_dir = match prepared.member_dir.as_deref().filter(|_| want_snapshot) {
         Some(d) => Some(
@@ -187,6 +230,9 @@ async fn main() -> Result<()> {
         None => ebuild::render_ebuild(&input)?,
     };
 
+    for distfile in staged {
+        distfile.commit()?;
+    }
     std::fs::write(&outfile, &ebuild_str)
         .with_context(|| format!("writing {}", outfile.display()))?;
     println!("{}", outfile.display());
