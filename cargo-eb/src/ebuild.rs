@@ -17,6 +17,9 @@ const WORKSPACE_MEMBER_MARKER: &str = "# Workspace member\nS=\"";
 const CRATE_LICENSES_MARKER: &str = "# Dependent crate licenses\nLICENSE+=\"";
 const CARGO_FEATURES_MARKER: &str = "# Cargo features\nIUSE+=\"";
 const GIT_CRATES_START: &str = "declare -A GIT_CRATES=(";
+const CRATES_MARKER: &str = "\nCRATES=\"";
+/// The `src_unpack` the template writes when the tarball carries git sources.
+const GENERATED_SRC_UNPACK: &str = "src_unpack() {\n\tcargo_src_unpack\n\t# Vendored git sources\n\tcat \"${ECARGO_HOME}/sources.toml\" >> \"${ECARGO_HOME}/config.toml\" || die\n}\n";
 const GENERATED_CONFIGURE_ARGS: [&str; 2] = ["--no-default-features", "--frozen"];
 
 /// Where the dependencies come from.
@@ -398,6 +401,37 @@ fn replace_configure_call(hay: &mut String, args: &str) -> bool {
     false
 }
 
+/// How an existing ebuild gets its dependencies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExistingDeps {
+    Tarball,
+    Crates,
+    Ambiguous,
+}
+
+fn existing_deps(hay: &str) -> ExistingDeps {
+    match (
+        hay.contains(CRATE_TARBALL_MARKER),
+        hay.contains(CRATES_MARKER),
+    ) {
+        (true, false) => ExistingDeps::Tarball,
+        (false, true) => ExistingDeps::Crates,
+        _ => ExistingDeps::Ambiguous,
+    }
+}
+
+/// Remove `range` and one newline on each side when it sits on its own lines.
+fn remove_block(hay: &mut String, range: std::ops::Range<usize>) {
+    let mut range = range;
+    if hay[..range.start].ends_with('\n') {
+        range.start -= 1;
+    }
+    if hay[range.end..].starts_with('\n') {
+        range.end += 1;
+    }
+    hay.replace_range(range, "");
+}
+
 /// Rewrite the generated parts of `existing`; maintainer `IUSE=`/`LICENSE=` stay.
 pub fn update_ebuild(existing: &str, input: &Input<'_>) -> Result<String> {
     let g = Generated::new(input)?;
@@ -413,29 +447,61 @@ pub fn update_ebuild(existing: &str, input: &Input<'_>) -> Result<String> {
         None => {}
     }
 
-    if let Some(dir) = input.member_dir {
-        replace_quoted(
+    match input.member_dir {
+        Some(dir) => replace_quoted(
             &mut out,
             WORKSPACE_MEMBER_MARKER,
             &format!("${{WORKDIR}}/${{P}}/{dir}"),
-        )?;
+        )?,
+        None if out.contains(WORKSPACE_MEMBER_MARKER) => {
+            let start = out.find(WORKSPACE_MEMBER_MARKER).unwrap();
+            let after = start + WORKSPACE_MEMBER_MARKER.len();
+            let close = after + out[after..].find('"').context("unclosed S=")? + 1;
+            remove_block(&mut out, start..close);
+        }
+        None => {}
     }
     replace_rust_min_ver(&mut out, input.pkg.rust_version.as_deref())?;
 
+    let existing = existing_deps(&out);
+    if existing == ExistingDeps::Ambiguous && out.contains(CRATE_TARBALL_MARKER) {
+        bail!("the ebuild has both CRATES= and a crate tarball SRC_URI; remove one and re-run");
+    }
     match input.deps {
         Deps::Tarball {
             name,
             extra_sources,
         } => {
-            replace_quoted(&mut out, CRATE_TARBALL_MARKER, &format!(" {name}"))?;
-            if extra_sources && !out.contains("sources.toml") {
+            if existing == ExistingDeps::Crates {
                 bail!(
-                    "the vendor tarball now carries git sources; add a src_unpack that appends \
-                     ${{ECARGO_HOME}}/sources.toml to ${{ECARGO_HOME}}/config.toml"
+                    "the ebuild uses CRATES= but this run produces a vendor tarball; \
+                     regenerate the ebuild or pass --no-tarball"
                 );
             }
+            replace_quoted(&mut out, CRATE_TARBALL_MARKER, &format!(" {name}"))?;
+            match (extra_sources, out.find(GENERATED_SRC_UNPACK)) {
+                (false, Some(start)) => {
+                    remove_block(&mut out, start..start + GENERATED_SRC_UNPACK.len())
+                }
+                (false, None) if out.contains("sources.toml") => tracing::warn!(
+                    "src_unpack mentions sources.toml but is not the generated one; left as is"
+                ),
+                (true, None) if !out.contains("sources.toml") => bail!(
+                    "the vendor tarball now carries git sources; add a src_unpack that appends \
+                     ${{ECARGO_HOME}}/sources.toml to ${{ECARGO_HOME}}/config.toml"
+                ),
+                _ => {}
+            }
         }
-        Deps::Crates { .. } => update_crates(&mut out, &g)?,
+        Deps::Crates { .. } => {
+            if existing == ExistingDeps::Tarball {
+                bail!(
+                    "the ebuild uses a vendor tarball but this run produces CRATES=; \
+                     regenerate the ebuild or drop --no-tarball"
+                );
+            }
+            update_crates(&mut out, &g)?;
+        }
     }
 
     if out.contains(CRATE_LICENSES_MARKER) {
@@ -683,6 +749,86 @@ mod tests {
             out.contains("RUST_MIN_VER=\"1.90\"\ninherit cargo"),
             "{out}"
         );
+    }
+
+    fn tarball_ebuild(extra_unpack: bool, member: bool) -> String {
+        let mut s =
+            String::from("EAPI=8\n\n# Crate tarball\nSRC_URI+=\" foo-1.0.0-crates.tar.xz\"\n");
+        if member {
+            s.push_str("\n# Workspace member\nS=\"${WORKDIR}/${P}/crates/foo\"\n");
+        }
+        s.push_str("\ninherit cargo\n\nKEYWORDS=\"~amd64\"\n");
+        if extra_unpack {
+            s.push('\n');
+            s.push_str(GENERATED_SRC_UNPACK);
+        }
+        s
+    }
+
+    #[test]
+    fn update_drops_the_generated_src_unpack_without_git_sources() {
+        let p = pkg(None);
+        let i = input(
+            &p,
+            Deps::Tarball {
+                name: "foo-1.0.0-crates.tar.xz",
+                extra_sources: false,
+            },
+        );
+        let out = update_ebuild(&tarball_ebuild(true, false), &i).unwrap();
+        assert!(!out.contains("src_unpack"), "{out}");
+        assert_eq!(update_ebuild(&out, &i).unwrap(), out);
+    }
+
+    #[test]
+    fn update_keeps_a_src_unpack_it_did_not_generate() {
+        let p = pkg(None);
+        let i = input(
+            &p,
+            Deps::Tarball {
+                name: "foo-1.0.0-crates.tar.xz",
+                extra_sources: false,
+            },
+        );
+        let mut existing = tarball_ebuild(false, false);
+        existing.push_str(
+            "\nsrc_unpack() {\n\tcargo_src_unpack\n\tcat \"${ECARGO_HOME}/sources.toml\"\n}\n",
+        );
+        let out = update_ebuild(&existing, &i).unwrap();
+        assert!(out.contains("src_unpack"), "{out}");
+    }
+
+    #[test]
+    fn update_rejects_a_deps_mode_switch() {
+        let p = pkg(None);
+        let tarball = input(
+            &p,
+            Deps::Tarball {
+                name: "foo-1.0.0-crates.tar.xz",
+                extra_sources: false,
+            },
+        );
+        let crates = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n";
+        let err = update_ebuild(crates, &tarball).unwrap_err();
+        assert!(err.to_string().contains("vendor tarball"), "{err}");
+        let err =
+            update_ebuild(&tarball_ebuild(false, false), &input(&p, no_crates())).unwrap_err();
+        assert!(err.to_string().contains("CRATES="), "{err}");
+    }
+
+    #[test]
+    fn update_removes_a_stale_workspace_member() {
+        let p = pkg(None);
+        let deps = || Deps::Tarball {
+            name: "foo-1.0.0-crates.tar.xz",
+            extra_sources: false,
+        };
+        let out = update_ebuild(&tarball_ebuild(false, true), &input(&p, deps())).unwrap();
+        assert!(!out.contains("Workspace member"), "{out}");
+        let mut i = input(&p, deps());
+        i.member_dir = Some("crates/foo");
+        let out = update_ebuild(&tarball_ebuild(false, true), &i).unwrap();
+        assert!(out.contains("S=\"${WORKDIR}/${P}/crates/foo\""), "{out}");
     }
 
     #[test]
