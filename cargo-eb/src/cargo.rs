@@ -402,18 +402,46 @@ pub fn crate_license(manifest: &Path) -> Option<String> {
         .map(|l| l.replace('/', " OR "))
 }
 
+/// Where the package's sources and lockfile live.
+#[derive(Debug)]
+pub enum Layout {
+    /// The package is the workspace root.
+    Root,
+    /// A workspace member, isolated in a scratch workspace.
+    Isolated {
+        /// Must outlive everything reading the isolated tree.
+        scratch: tempfile::TempDir,
+        member_dir: PathBuf,
+    },
+}
+
 /// The package to generate for, with its lockfile and the tree to snapshot.
 pub struct PreparedPackage {
-    _scratch: Option<tempfile::TempDir>,
+    layout: Layout,
     pub package: PackageMetadata,
     pub manifest: PathBuf,
     pub lock: PathBuf,
-    /// Directory to pack for a source snapshot (isolated workspace or the package).
-    pub source_root: PathBuf,
-    /// The package's directory under `source_root` when that is an isolated workspace.
-    pub member_dir: Option<PathBuf>,
     /// Directory cargo runs from, so the user's `.cargo/config.toml` still applies.
     pub cargo_cwd: PathBuf,
+}
+
+impl PreparedPackage {
+    /// The tree to pack for a source snapshot.
+    pub fn source_root(&self) -> &Path {
+        match &self.layout {
+            Layout::Root => self.manifest.parent().expect("a manifest has a parent"),
+            Layout::Isolated { scratch, .. } => scratch.path(),
+        }
+    }
+
+    /// The package's directory under [`source_root`](Self::source_root), when
+    /// that is an isolated workspace.
+    pub fn member_dir(&self) -> Option<&Path> {
+        match &self.layout {
+            Layout::Root => None,
+            Layout::Isolated { member_dir, .. } => Some(member_dir),
+        }
+    }
 }
 
 /// Run cargo (`$CARGO` when invoked as an applet) in `cwd`, returning stdout.
@@ -625,12 +653,10 @@ pub fn prepare_package(dir: &Path) -> Result<PreparedPackage> {
 
     if dir == ws_root {
         return Ok(PreparedPackage {
-            _scratch: None,
+            layout: Layout::Root,
             package,
             manifest,
             lock: ws_root.join("Cargo.lock"),
-            source_root: dir.clone(),
-            member_dir: None,
             cargo_cwd: dir,
         });
     }
@@ -643,14 +669,16 @@ pub fn prepare_package(dir: &Path) -> Result<PreparedPackage> {
     if prune_unused_patches(scratch.path())? {
         cargo_metadata(&manifest, &ws_root)?;
     }
+    let lock = scratch.path().join("Cargo.lock");
     Ok(PreparedPackage {
+        layout: Layout::Isolated {
+            scratch,
+            member_dir,
+        },
         package,
         manifest,
-        lock: scratch.path().join("Cargo.lock"),
-        source_root: scratch.path().to_path_buf(),
-        member_dir: Some(member_dir),
+        lock,
         cargo_cwd: ws_root,
-        _scratch: Some(scratch),
     })
 }
 
@@ -715,11 +743,11 @@ mod tests {
     fn isolation_keeps_nested_paths_and_drops_unneeded_members() {
         let ws = workspace();
         let p = prepare_package(&ws.path().join("crates/a")).unwrap();
-        assert_eq!(p.member_dir.as_deref(), Some(Path::new("crates/a")));
+        assert_eq!(p.member_dir(), Some(Path::new("crates/a")));
         let lock = std::fs::read_to_string(&p.lock).unwrap();
         assert!(lock.contains("name = \"b\""), "{lock}");
         assert!(!lock.contains("name = \"c\""), "{lock}");
-        let root = std::fs::read_to_string(p.source_root.join("Cargo.toml")).unwrap();
+        let root = std::fs::read_to_string(p.source_root().join("Cargo.toml")).unwrap();
         assert!(!root.contains("path"), "unused patch kept: {root}");
     }
 
@@ -743,8 +771,8 @@ mod tests {
         write(&r.join("crates/a/src/lib.rs"), "");
         write(&r.join("crates/a/macro/src/lib.rs"), "");
         let p = prepare_package(&r.join("crates/a")).unwrap();
-        assert_eq!(p.member_dir.as_deref(), Some(Path::new("crates/a")));
-        assert!(p.source_root.join("crates/a/macro/Cargo.toml").is_file());
+        assert_eq!(p.member_dir(), Some(Path::new("crates/a")));
+        assert!(p.source_root().join("crates/a/macro/Cargo.toml").is_file());
     }
 
     #[test]
@@ -767,8 +795,8 @@ mod tests {
         write(&r.join("crates/a/src/lib.rs"), "");
         write(&r.join("crates/b/src/lib.rs"), "");
         let p = prepare_package(&r.join("crates/a")).unwrap();
-        assert_eq!(p.member_dir.as_deref(), Some(Path::new("crates/a")));
-        assert!(p.source_root.join("crates/b/Cargo.toml").is_file());
+        assert_eq!(p.member_dir(), Some(Path::new("crates/a")));
+        assert!(p.source_root().join("crates/b/Cargo.toml").is_file());
     }
 
     #[test]

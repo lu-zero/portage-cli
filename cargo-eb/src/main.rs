@@ -164,7 +164,7 @@ async fn main() -> Result<()> {
         }
     };
 
-    let plan = Plan::from_args(&cli, pkg, &distdir, prepared.member_dir.as_deref())?;
+    let plan = Plan::from_args(&cli, pkg, &distdir, prepared.member_dir())?;
     if fresh {
         for path in plan.distfiles() {
             refuse_existing(path, cli.force)?;
@@ -213,7 +213,7 @@ async fn main() -> Result<()> {
 
     if let Some(snapshot) = &plan.snapshot {
         let staged_snapshot = Staged::new(snapshot.path.clone())?;
-        archive::pack_source_tarball(&prepared.source_root, &p, staged_snapshot.path())
+        archive::pack_source_tarball(prepared.source_root(), &p, staged_snapshot.path())
             .context("packing source snapshot")?;
         staged.push(staged_snapshot);
     }
