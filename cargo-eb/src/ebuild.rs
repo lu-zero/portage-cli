@@ -163,10 +163,10 @@ fn crate_licenses_var(
         return Ok(String::new());
     }
     let combined = gentoo.into_iter().collect::<Vec<_>>().join(" ");
-    let deduped = portage_metadata::LicenseExpr::parse(&combined)?
-        .dedup()
+    let minimal = portage_metadata::LicenseExpr::parse(&combined)?
+        .minimize()
         .to_string();
-    let s = crate::license::format_license_var(&deduped, "LICENSE+=\" ");
+    let s = crate::license::format_license_var(&minimal, "LICENSE+=\" ");
     Ok(if s.starts_with('\n') {
         s
     } else {

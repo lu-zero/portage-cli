@@ -79,6 +79,101 @@ impl LicenseExpr {
             },
         }
     }
+
+    /// Return an equivalent expression without the entries other entries already imply
+    ///
+    /// Every set of accepted licenses satisfies the result exactly when it satisfies `self`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use portage_metadata::LicenseExpr;
+    ///
+    /// let expr = LicenseExpr::parse("MIT || ( Apache-2.0 MIT ) BSD").unwrap();
+    /// assert_eq!(expr.minimize().to_string(), "MIT BSD");
+    /// ```
+    pub fn minimize(&self) -> Self {
+        match self {
+            LicenseExpr::License(_) => self.clone(),
+            LicenseExpr::All(children) => {
+                let flat = children.iter().flat_map(|c| match c.minimize() {
+                    LicenseExpr::All(inner) => inner,
+                    other => vec![other],
+                });
+                // A requirement goes when another one implies it.
+                let mut kept = absorb(flat.collect(), |other, child| other.implies(child));
+                // A choice can also be settled by several plain licenses together.
+                let required = LicenseExpr::All(
+                    kept.iter()
+                        .filter(|e| matches!(e, LicenseExpr::License(_)))
+                        .cloned()
+                        .collect(),
+                );
+                kept.retain(|e| matches!(e, LicenseExpr::License(_)) || !required.implies(e));
+                match kept.len() {
+                    1 => kept.remove(0),
+                    _ => LicenseExpr::All(kept),
+                }
+            }
+            LicenseExpr::AnyOf(children) => {
+                let alternatives = children.iter().map(Self::minimize).collect();
+                // An alternative goes when it implies an easier one.
+                let mut kept = absorb(alternatives, |other, child| child.implies(other));
+                match kept.len() {
+                    1 => kept.remove(0),
+                    _ => LicenseExpr::AnyOf(kept),
+                }
+            }
+            LicenseExpr::UseConditional {
+                flag,
+                negated,
+                entries,
+            } => LicenseExpr::UseConditional {
+                flag: flag.clone(),
+                negated: *negated,
+                entries: match LicenseExpr::All(entries.clone()).minimize() {
+                    LicenseExpr::All(inner) => inner,
+                    other => vec![other],
+                },
+            },
+        }
+    }
+
+    /// Whether satisfying `self` is known to satisfy `other`; conditional groups only imply themselves
+    fn implies(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        match (self, other) {
+            (LicenseExpr::AnyOf(a), _) if !a.is_empty() => a.iter().all(|x| x.implies(other)),
+            (_, LicenseExpr::All(b)) => b.iter().all(|y| self.implies(y)),
+            _ => {
+                matches!(self, LicenseExpr::All(a) if a.iter().any(|x| x.implies(other)))
+                    || matches!(other, LicenseExpr::AnyOf(b) if b.iter().any(|y| self.implies(y)))
+            }
+        }
+    }
+}
+
+/// Drop each entry `covers(other, entry)` makes redundant; of two covering each other the first stays
+fn absorb(
+    entries: Vec<LicenseExpr>,
+    covers: impl Fn(&LicenseExpr, &LicenseExpr) -> bool,
+) -> Vec<LicenseExpr> {
+    let redundant: Vec<bool> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            entries.iter().enumerate().any(|(j, other)| {
+                i != j && covers(other, entry) && (j < i || !covers(entry, other))
+            })
+        })
+        .collect();
+    entries
+        .into_iter()
+        .zip(redundant)
+        .filter_map(|(entry, redundant)| (!redundant).then_some(entry))
+        .collect()
 }
 
 fn dedup_license_children(children: &[LicenseExpr]) -> Vec<LicenseExpr> {
@@ -233,6 +328,31 @@ pub(crate) fn parse_license_string(input: &mut &str) -> ModalResult<Vec<LicenseE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn minimized(input: &str) -> String {
+        LicenseExpr::parse(input).unwrap().minimize().to_string()
+    }
+
+    #[test]
+    fn minimize_drops_choices_a_requirement_satisfies() {
+        assert_eq!(minimized("|| ( Apache-2.0 MIT ) MIT"), "MIT");
+        assert_eq!(minimized("MIT BSD || ( ( MIT BSD ) ISC )"), "MIT BSD");
+    }
+
+    #[test]
+    fn minimize_merges_equivalent_and_wider_choices() {
+        assert_eq!(
+            minimized("|| ( MIT ZLIB ) || ( ZLIB MIT ) || ( MIT ZLIB ISC )"),
+            "|| ( MIT ZLIB )"
+        );
+        assert_eq!(minimized("|| ( ( MIT BSD ) MIT )"), "MIT");
+    }
+
+    #[test]
+    fn minimize_keeps_independent_and_conditional_entries() {
+        let input = "|| ( MIT ISC ) || ( MIT ZLIB ) ssl? ( MIT )";
+        assert_eq!(minimized(input), input);
+    }
 
     #[test]
     fn parse_single_license() {
