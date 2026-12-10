@@ -453,11 +453,14 @@ pub fn update_ebuild(existing: &str, input: &Input<'_>) -> Result<String> {
             WORKSPACE_MEMBER_MARKER,
             &format!("${{WORKDIR}}/${{P}}/{dir}"),
         )?,
-        None if out.contains(WORKSPACE_MEMBER_MARKER) => {
-            let start = out.find(WORKSPACE_MEMBER_MARKER).unwrap();
-            let after = start + WORKSPACE_MEMBER_MARKER.len();
-            let close = after + out[after..].find('"').context("unclosed S=")? + 1;
-            remove_block(&mut out, start..close);
+        // Without a snapshot this run, a member_dir is absent because it was
+        // not wanted, not because the package stopped being a member.
+        None if input.source_tarball.is_some() => {
+            if let Some(start) = out.find(WORKSPACE_MEMBER_MARKER) {
+                let after = start + WORKSPACE_MEMBER_MARKER.len();
+                let close = after + out[after..].find('"').context("unclosed S=")? + 1;
+                remove_block(&mut out, start..close);
+            }
         }
         None => {}
     }
@@ -751,9 +754,12 @@ mod tests {
         );
     }
 
-    fn tarball_ebuild(extra_unpack: bool, member: bool) -> String {
-        let mut s =
-            String::from("EAPI=8\n\n# Crate tarball\nSRC_URI+=\" foo-1.0.0-crates.tar.xz\"\n");
+    fn tarball_ebuild(extra_unpack: bool, member: bool, snapshot: bool) -> String {
+        let mut s = String::from("EAPI=8\n\n");
+        if snapshot {
+            s.push_str("# Source snapshot\nSRC_URI=\" foo-1.0.0.tar.xz\"\n");
+        }
+        s.push_str("\n# Crate tarball\nSRC_URI+=\" foo-1.0.0-crates.tar.xz\"\n");
         if member {
             s.push_str("\n# Workspace member\nS=\"${WORKDIR}/${P}/crates/foo\"\n");
         }
@@ -775,7 +781,7 @@ mod tests {
                 extra_sources: false,
             },
         );
-        let out = update_ebuild(&tarball_ebuild(true, false), &i).unwrap();
+        let out = update_ebuild(&tarball_ebuild(true, false, false), &i).unwrap();
         assert!(!out.contains("src_unpack"), "{out}");
         assert_eq!(update_ebuild(&out, &i).unwrap(), out);
     }
@@ -790,7 +796,7 @@ mod tests {
                 extra_sources: false,
             },
         );
-        let mut existing = tarball_ebuild(false, false);
+        let mut existing = tarball_ebuild(false, false, false);
         existing.push_str(
             "\nsrc_unpack() {\n\tcargo_src_unpack\n\tcat \"${ECARGO_HOME}/sources.toml\"\n}\n",
         );
@@ -811,23 +817,30 @@ mod tests {
         let crates = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n";
         let err = update_ebuild(crates, &tarball).unwrap_err();
         assert!(err.to_string().contains("vendor tarball"), "{err}");
-        let err =
-            update_ebuild(&tarball_ebuild(false, false), &input(&p, no_crates())).unwrap_err();
+        let err = update_ebuild(
+            &tarball_ebuild(false, false, false),
+            &input(&p, no_crates()),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("CRATES="), "{err}");
     }
 
     #[test]
-    fn update_removes_a_stale_workspace_member() {
+    fn update_reconciles_the_workspace_member() {
         let p = pkg(None);
         let deps = || Deps::Tarball {
             name: "foo-1.0.0-crates.tar.xz",
             extra_sources: false,
         };
-        let out = update_ebuild(&tarball_ebuild(false, true), &input(&p, deps())).unwrap();
-        assert!(!out.contains("Workspace member"), "{out}");
+        // No snapshot this run: S= stays beside the snapshot SRC_URI it belongs to.
+        let out = update_ebuild(&tarball_ebuild(false, true, true), &input(&p, deps())).unwrap();
+        assert!(out.contains("Workspace member"), "{out}");
         let mut i = input(&p, deps());
+        i.source_tarball = Some("foo-1.0.0.tar.xz");
+        let out = update_ebuild(&tarball_ebuild(false, true, true), &i).unwrap();
+        assert!(!out.contains("Workspace member"), "{out}");
         i.member_dir = Some("crates/foo");
-        let out = update_ebuild(&tarball_ebuild(false, true), &i).unwrap();
+        let out = update_ebuild(&tarball_ebuild(false, true, true), &i).unwrap();
         assert!(out.contains("S=\"${WORKDIR}/${P}/crates/foo\""), "{out}");
     }
 
