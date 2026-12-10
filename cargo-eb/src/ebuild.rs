@@ -255,27 +255,63 @@ fn replace_quoted(hay: &mut String, marker: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// The byte range of the first whole `RUST_MIN_VER=` line and its value.
-fn rust_min_ver_line(hay: &str) -> Option<(usize, usize, String)> {
+/// A `RUST_MIN_VER=` line: its range, its value and where the value sits in it.
+struct RustMinVerLine {
+    line: std::ops::Range<usize>,
+    value: String,
+    value_range: std::ops::Range<usize>,
+}
+
+/// The first top-level `RUST_MIN_VER=` line. An indented or unreadable one is
+/// an error, not a guess.
+fn rust_min_ver_line(hay: &str) -> Result<Option<RustMinVerLine>> {
+    const PREFIX: &str = "RUST_MIN_VER=";
     let mut offset = 0;
     for line in hay.split_inclusive('\n') {
-        if let Some(value) = line.trim().strip_prefix("RUST_MIN_VER=") {
-            return Some((
-                offset,
-                offset + line.len(),
-                value.trim_matches(['"', '\'']).to_string(),
-            ));
+        let text = line.trim_end_matches('\n');
+        if text.trim_start().starts_with(PREFIX) {
+            if text.starts_with(char::is_whitespace) {
+                bail!("RUST_MIN_VER= is indented; move it to the top level and re-run");
+            }
+            let rest = &text[PREFIX.len()..];
+            let (value, span) = match rest.as_bytes().first() {
+                Some(&quote @ (b'"' | b'\'')) => {
+                    let close = rest[1..]
+                        .find(quote as char)
+                        .context("unclosed quote in RUST_MIN_VER=")?
+                        + 2;
+                    (&rest[1..close - 1], 0..close)
+                }
+                _ => {
+                    let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                    (&rest[..len], 0..len)
+                }
+            };
+            portage_atom::Version::parse(value).with_context(|| {
+                format!("cannot read RUST_MIN_VER={value:?}; update it by hand")
+            })?;
+            let value_start = offset + PREFIX.len();
+            return Ok(Some(RustMinVerLine {
+                line: offset..offset + line.len(),
+                value: value.to_string(),
+                value_range: value_start + span.start..value_start + span.end,
+            }));
         }
         offset += line.len();
     }
-    None
+    Ok(None)
 }
 
-/// The byte offset of the first `inherit` line.
-fn inherit_line(hay: &str) -> Option<usize> {
+/// The byte offset of the top-level `inherit` line that names `cargo`.
+fn cargo_inherit_line(hay: &str) -> Option<usize> {
     let mut offset = 0;
     for line in hay.split_inclusive('\n') {
-        if line.trim_start().starts_with("inherit ") {
+        let text = line.trim_end_matches('\n');
+        let mut words = text.split_whitespace();
+        if !text.starts_with(char::is_whitespace)
+            && words.next() == Some("inherit")
+            && words.any(|word| word == "cargo")
+        {
             return Some(offset);
         }
         offset += line.len();
@@ -283,31 +319,38 @@ fn inherit_line(hay: &str) -> Option<usize> {
     None
 }
 
-/// Put `RUST_MIN_VER=` before `inherit`, since the eclasses read it there.
-/// A maintainer's higher floor is kept.
+/// Put `RUST_MIN_VER=` before `inherit cargo`, since the eclasses read it there.
+/// A maintainer's higher floor, and any trailing comment, is kept.
 fn replace_rust_min_ver(hay: &mut String, version: Option<&str>) -> Result<()> {
     let Some(version) = version else {
         return Ok(());
     };
-    inherit_line(hay).context("no `inherit` line to put RUST_MIN_VER= before")?;
-    let value = match rust_min_ver_line(hay) {
-        Some((start, end, existing)) => {
-            hay.replace_range(start..end, "");
-            let higher = matches!(
-                (portage_atom::Version::parse(&existing), portage_atom::Version::parse(version)),
-                (Ok(e), Ok(v)) if e > v
-            );
-            if higher {
-                tracing::warn!("keeping RUST_MIN_VER={existing}, above the package's {version}");
-                existing
-            } else {
-                version.to_string()
-            }
-        }
-        None => version.to_string(),
+    let Some(found) = rust_min_ver_line(hay)? else {
+        let at = cargo_inherit_line(hay)
+            .context("no `inherit cargo` line to put RUST_MIN_VER= before")?;
+        hay.insert_str(at, &format!("RUST_MIN_VER=\"{version}\"\n"));
+        return Ok(());
     };
-    let at = inherit_line(hay).context("no `inherit` line to put RUST_MIN_VER= before")?;
-    hay.insert_str(at, &format!("RUST_MIN_VER=\"{value}\"\n"));
+    let existing = &found.value;
+    let mut line = hay[found.line.clone()].to_string();
+    if !line.ends_with('\n') {
+        line.push('\n');
+    }
+    let higher = matches!(
+        (portage_atom::Version::parse(existing), portage_atom::Version::parse(version)),
+        (Ok(e), Ok(v)) if e > v
+    );
+    if higher {
+        tracing::warn!("keeping RUST_MIN_VER={existing}, above the package's {version}");
+    } else {
+        let rel =
+            found.value_range.start - found.line.start..found.value_range.end - found.line.start;
+        line.replace_range(rel, &format!("\"{version}\""));
+    }
+    hay.replace_range(found.line, "");
+    let at =
+        cargo_inherit_line(hay).context("no `inherit cargo` line to put RUST_MIN_VER= before")?;
+    hay.insert_str(at, &line);
     Ok(())
 }
 
@@ -610,6 +653,36 @@ mod tests {
         let existing = "EAPI=8\n\nCRATES=\"\n\"\n\nRUST_MIN_VER=\"1.99\"\ninherit cargo\n";
         let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
         assert!(out.contains("RUST_MIN_VER=\"1.99\""), "{out}");
+    }
+
+    #[test]
+    fn update_rust_min_ver_keeps_comments_and_refuses_odd_lines() {
+        let mut p = pkg(None);
+        p.rust_version = Some("1.90".into());
+        // A higher floor with a trailing comment is kept verbatim.
+        let existing =
+            "EAPI=8\n\nCRATES=\"\n\"\n\nRUST_MIN_VER=\"1.99\" # needed by a dep\ninherit cargo\n";
+        let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
+        assert!(
+            out.contains("RUST_MIN_VER=\"1.99\" # needed by a dep"),
+            "{out}"
+        );
+        // An indented assignment cannot be moved without breaking the block.
+        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\nif true; then\n\tRUST_MIN_VER=\"1.80\"\nfi\ninherit cargo\n";
+        let err = update_ebuild(existing, &input(&p, no_crates())).unwrap_err();
+        assert!(err.to_string().contains("indented"), "{err}");
+        // A value that is not a version is not guessed at.
+        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\nRUST_MIN_VER=nightly\ninherit cargo\n";
+        let err = update_ebuild(existing, &input(&p, no_crates())).unwrap_err();
+        assert!(err.to_string().contains("update it by hand"), "{err}");
+        // An indented inherit of another eclass does not capture the insert.
+        let existing =
+            "EAPI=8\n\nCRATES=\"\n\"\n\nif use foo; then\n\tinherit git-r3\nfi\ninherit cargo\n";
+        let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
+        assert!(
+            out.contains("RUST_MIN_VER=\"1.90\"\ninherit cargo"),
+            "{out}"
+        );
     }
 
     #[test]
