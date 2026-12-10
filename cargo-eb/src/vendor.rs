@@ -33,6 +33,10 @@ pub fn vendor_to_tarball(prepared: &PreparedPackage, tarball: &Path) -> Result<V
         vendor_dir.as_os_str(),
     ];
     let offline = [&[OsStr::new("--offline")], &args[..]].concat();
+    // cargo vendor does not create the output directory when there is nothing
+    // to vendor, and the tree walk below needs it to exist.
+    std::fs::create_dir_all(&vendor_dir)
+        .with_context(|| format!("creating {}", vendor_dir.display()))?;
     let config = run_cargo(&prepared.cargo_cwd, &offline)
         .or_else(|_| run_cargo(&prepared.cargo_cwd, &args))
         .context("cargo vendor")?;
