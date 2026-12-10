@@ -8,4 +8,5 @@ pub mod cli;
 pub mod ebuild;
 pub mod fetch;
 pub mod license;
+pub mod plan;
 pub mod vendor;

@@ -6,6 +6,7 @@ use winnow_args::Args as _;
 
 use cargo_eb::cli::Args;
 use cargo_eb::ebuild::{self, Deps, Input};
+use cargo_eb::plan::{DepsPlan, Plan};
 use cargo_eb::{archive, cargo as cargomod, fetch, vendor};
 
 /// The arguments after the program name, without the `eb` Cargo passes when run as `cargo eb`
@@ -17,9 +18,9 @@ fn args() -> impl Iterator<Item = std::ffi::OsString> {
     args
 }
 
-fn resolve_distdir(cli_distdir: Option<Utf8PathBuf>) -> PathBuf {
+fn resolve_distdir(cli_distdir: Option<&Utf8PathBuf>) -> PathBuf {
     cli_distdir
-        .map(Utf8PathBuf::into_std_path_buf)
+        .map(|path| path.as_std_path().to_path_buf())
         .or_else(|| std::env::var_os("DISTDIR").map(PathBuf::from))
         .or_else(|| {
             portage_repo::MakeConf::load_default()
@@ -29,9 +30,9 @@ fn resolve_distdir(cli_distdir: Option<Utf8PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/var/cache/distfiles"))
 }
 
-fn resolve_license_mapping_path(cli_path: Option<Utf8PathBuf>) -> PathBuf {
+fn resolve_license_mapping_path(cli_path: Option<&Utf8PathBuf>) -> PathBuf {
     cli_path
-        .map(Utf8PathBuf::into_std_path_buf)
+        .map(|path| path.as_std_path().to_path_buf())
         .or_else(|| {
             portage_repo::ReposConf::load().ok().and_then(|rc| {
                 rc.main_repo()
@@ -146,14 +147,14 @@ async fn main() -> Result<()> {
         cargomod::prepare_package(dir).with_context(|| format!("preparing {}", dir.display()))?;
     let pkg = &prepared.package;
     let p = pkg.gentoo_p()?;
-    let distdir = resolve_distdir(cli.distdir);
-    let mapping_path = resolve_license_mapping_path(cli.license_mapping);
+    let distdir = resolve_distdir(cli.distdir.as_ref());
+    let mapping_path = resolve_license_mapping_path(cli.license_mapping.as_ref());
 
     let fresh = cli.update.is_none();
-    let outfile = match (cli.output, &cli.update) {
+    let outfile = match (&cli.output, &cli.update) {
         (Some(out), _) => {
             refuse_existing(out.as_std_path(), cli.force)?;
-            out.into_std_path_buf()
+            out.clone().into_std_path_buf()
         }
         (None, Some(update)) => update.clone().into_std_path_buf(),
         (None, None) => {
@@ -163,23 +164,17 @@ async fn main() -> Result<()> {
         }
     };
 
-    let want_snapshot = cli.snapshot || (!cli.no_snapshot && !pkg.is_release());
-    let snapshot_path = want_snapshot.then(|| distdir.join(format!("{p}.tar.xz")));
-    let tarball_path = (!cli.no_tarball).then(|| {
-        cli.tarball
-            .map(Utf8PathBuf::into_std_path_buf)
-            .unwrap_or_else(|| distdir.join(format!("{p}-crates.tar.xz")))
-    });
+    let plan = Plan::from_args(&cli, pkg, &distdir, prepared.member_dir.as_deref())?;
     if fresh {
-        for path in [&snapshot_path, &tarball_path].into_iter().flatten() {
+        for path in plan.distfiles() {
             refuse_existing(path, cli.force)?;
         }
     }
 
     let mut staged: Vec<Staged> = Vec::new();
     let crates;
-    let (deps, crate_licenses) = match &tarball_path {
-        Some(path) => {
+    let (deps, crate_licenses) = match &plan.deps {
+        DepsPlan::Vendor(path) => {
             let tarball = Staged::new(path.clone())?;
             let vendored =
                 vendor::vendor_to_tarball(&prepared, tarball.path()).context("vendoring crates")?;
@@ -190,7 +185,7 @@ async fn main() -> Result<()> {
             };
             (deps, spdx_licenses(vendored.licenses))
         }
-        None => {
+        DepsPlan::Crates => {
             std::fs::create_dir_all(&distdir)
                 .with_context(|| format!("creating DISTDIR {}", distdir.display()))?;
             let distdir_utf8 = camino::Utf8Path::from_path(&distdir)
@@ -216,13 +211,13 @@ async fn main() -> Result<()> {
         }
     };
 
-    if let Some(path) = &snapshot_path {
-        let snapshot = Staged::new(path.clone())?;
-        archive::pack_source_tarball(&prepared.source_root, &p, snapshot.path())
+    if let Some(snapshot) = &plan.snapshot {
+        let staged_snapshot = Staged::new(snapshot.path.clone())?;
+        archive::pack_source_tarball(&prepared.source_root, &p, staged_snapshot.path())
             .context("packing source snapshot")?;
-        staged.push(snapshot);
+        staged.push(staged_snapshot);
     }
-    let member_dir = match prepared.member_dir.as_deref().filter(|_| want_snapshot) {
+    let member_dir = match plan.snapshot.as_ref().and_then(|s| s.member_dir.as_deref()) {
         Some(d) => Some(
             d.to_str()
                 .with_context(|| format!("{} is not valid UTF-8", d.display()))?,
@@ -233,7 +228,11 @@ async fn main() -> Result<()> {
     let input = Input {
         pkg,
         deps,
-        source_tarball: snapshot_path.as_deref().map(file_name).transpose()?,
+        source_tarball: plan
+            .snapshot
+            .as_ref()
+            .map(|s| file_name(&s.path))
+            .transpose()?,
         member_dir,
         mapping_path: &mapping_path,
         crate_licenses: &crate_licenses,
