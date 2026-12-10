@@ -10,6 +10,9 @@ EAPI=8
 CRATES="{{ crates }}"{{ git_crates }}
 
 {% endif %}
+{% if rust_min_ver %}
+RUST_MIN_VER="{{ rust_min_ver }}"
+{% endif %}
 inherit cargo
 
 DESCRIPTION="{{ description }}"
@@ -40,9 +43,6 @@ LICENSE+="{{ crate_licenses }}"
 
 SLOT="0"
 KEYWORDS="~amd64"
-{% if rust_min_ver %}
-RUST_MIN_VER="{{ rust_min_ver }}"
-{% endif %}
 {% if iuse_plus %}
 # Cargo features
 IUSE+="{{ iuse_plus }}"

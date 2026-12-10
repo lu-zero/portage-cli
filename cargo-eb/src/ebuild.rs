@@ -255,21 +255,59 @@ fn replace_quoted(hay: &mut String, marker: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite `RUST_MIN_VER=`, or add it after `KEYWORDS=` when the ebuild has none.
+/// The byte range of the first whole `RUST_MIN_VER=` line and its value.
+fn rust_min_ver_line(hay: &str) -> Option<(usize, usize, String)> {
+    let mut offset = 0;
+    for line in hay.split_inclusive('\n') {
+        if let Some(value) = line.trim().strip_prefix("RUST_MIN_VER=") {
+            return Some((
+                offset,
+                offset + line.len(),
+                value.trim_matches(['"', '\'']).to_string(),
+            ));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// The byte offset of the first `inherit` line.
+fn inherit_line(hay: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in hay.split_inclusive('\n') {
+        if line.trim_start().starts_with("inherit ") {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Put `RUST_MIN_VER=` before `inherit`, since the eclasses read it there.
+/// A maintainer's higher floor is kept.
 fn replace_rust_min_ver(hay: &mut String, version: Option<&str>) -> Result<()> {
     let Some(version) = version else {
         return Ok(());
     };
-    const MARKER: &str = "\nRUST_MIN_VER=\"";
-    if hay.contains(MARKER) {
-        return replace_quoted(hay, MARKER, version);
-    }
-    let start = hay
-        .find("\nKEYWORDS=\"")
-        .context("no KEYWORDS= to add RUST_MIN_VER= after")?
-        + "\nKEYWORDS=\"".len();
-    let end = start + hay[start..].find('"').context("unclosed KEYWORDS=")? + 1;
-    hay.insert_str(end, &format!("\nRUST_MIN_VER=\"{version}\""));
+    inherit_line(hay).context("no `inherit` line to put RUST_MIN_VER= before")?;
+    let value = match rust_min_ver_line(hay) {
+        Some((start, end, existing)) => {
+            hay.replace_range(start..end, "");
+            let higher = matches!(
+                (portage_atom::Version::parse(&existing), portage_atom::Version::parse(version)),
+                (Ok(e), Ok(v)) if e > v
+            );
+            if higher {
+                tracing::warn!("keeping RUST_MIN_VER={existing}, above the package's {version}");
+                existing
+            } else {
+                version.to_string()
+            }
+        }
+        None => version.to_string(),
+    };
+    let at = inherit_line(hay).context("no `inherit` line to put RUST_MIN_VER= before")?;
+    hay.insert_str(at, &format!("RUST_MIN_VER=\"{value}\"\n"));
     Ok(())
 }
 
@@ -497,7 +535,8 @@ mod tests {
         let mut p = pkg(None);
         p.rust_version = Some("1.95".into());
         let out = render_ebuild(&input(&p, no_crates())).unwrap();
-        assert!(out.contains("RUST_MIN_VER=\"1.95\"\n"), "{out}");
+        let ver = out.find("RUST_MIN_VER=\"1.95\"").expect(&out);
+        assert!(ver < out.find("inherit cargo").unwrap(), "{out}");
         let out = render_ebuild(&input(&pkg(None), no_crates())).unwrap();
         assert!(!out.contains("RUST_MIN_VER"), "{out}");
     }
@@ -548,18 +587,29 @@ mod tests {
     }
 
     #[test]
-    fn update_rewrites_and_inserts_rust_min_ver() {
+    fn update_moves_and_rewrites_rust_min_ver() {
         let mut p = pkg(None);
         p.rust_version = Some("1.90".into());
-        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n\nKEYWORDS=\"~amd64\"\nRUST_MIN_VER=\"1.80\"\n";
+        // Unquoted, after inherit: moved before it and normalized.
+        let existing =
+            "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n\nKEYWORDS=\"~amd64\"\nRUST_MIN_VER=1.80\n";
         let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
-        assert!(out.contains("RUST_MIN_VER=\"1.90\""), "{out}");
+        assert!(
+            out.contains("RUST_MIN_VER=\"1.90\"\ninherit cargo"),
+            "{out}"
+        );
+        assert_eq!(out.matches("RUST_MIN_VER=").count(), 1, "{out}");
+        // Missing: inserted before inherit, not after KEYWORDS.
         let existing = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n\nKEYWORDS=\"~amd64\"\n";
         let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
         assert!(
-            out.contains("KEYWORDS=\"~amd64\"\nRUST_MIN_VER=\"1.90\""),
+            out.contains("RUST_MIN_VER=\"1.90\"\ninherit cargo"),
             "{out}"
         );
+        // A higher maintainer floor is kept.
+        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\nRUST_MIN_VER=\"1.99\"\ninherit cargo\n";
+        let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
+        assert!(out.contains("RUST_MIN_VER=\"1.99\""), "{out}");
     }
 
     #[test]
