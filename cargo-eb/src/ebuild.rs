@@ -228,6 +228,7 @@ pub fn render_ebuild(input: &Input<'_>) -> Result<String> {
         git_crates => g.git_crates,
         description => bash_escape(&collapse_ws(&pkg_description(input.pkg))),
         homepage => input.pkg.homepage.as_deref().filter(|s| !s.is_empty()).map(url_escape),
+        rust_min_ver => input.pkg.rust_version.as_deref().unwrap_or(""),
         crate_tarball => crate_tarball,
         extra_sources => extra_sources,
         source_tarball => input.source_tarball.unwrap_or(""),
@@ -405,6 +406,7 @@ mod tests {
             license: None,
             description: description.map(str::to_string),
             homepage: None,
+            rust_version: None,
             features: Features::default(),
             publish: true,
         }
@@ -469,6 +471,16 @@ mod tests {
             out.contains("SRC_URI=\"foo-1.0.0.tar.xz\"\nSRC_URI+=\" ${CARGO_CRATE_URIS}\""),
             "{out}"
         );
+    }
+
+    #[test]
+    fn renders_rust_min_ver_from_rust_version() {
+        let mut p = pkg(None);
+        p.rust_version = Some("1.95".into());
+        let out = render_ebuild(&input(&p, no_crates())).unwrap();
+        assert!(out.contains("RUST_MIN_VER=\"1.95\"\n"), "{out}");
+        let out = render_ebuild(&input(&pkg(None), no_crates())).unwrap();
+        assert!(!out.contains("RUST_MIN_VER"), "{out}");
     }
 
     #[test]

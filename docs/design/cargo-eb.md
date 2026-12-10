@@ -15,7 +15,8 @@ Two artifacts `cargo.eclass` already knows how to consume:
    from the crate.
 
 `--update PATH.ebuild` rewrites those generated bits in an existing ebuild
-and leaves the rest of the file alone.
+and leaves the rest of the file alone. `RUST_MIN_VER` is set from the
+package's `rust-version` when it declares one.
 
 `--no-tarball` emits `CRATES=` + `GIT_CRATES=` (before `inherit cargo`, which
 reads them) and one URI per crate instead. The tarball is the default: one

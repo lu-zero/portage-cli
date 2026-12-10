@@ -20,6 +20,8 @@ pub struct PackageMetadata {
     pub license: Option<String>,
     pub description: Option<String>,
     pub homepage: Option<String>,
+    /// The package's `rust-version`, for the ebuild's `RUST_MIN_VER`.
+    pub rust_version: Option<String>,
     pub features: Features,
     /// `false` when `publish = false` (or an empty registry list).
     pub publish: bool,
@@ -94,6 +96,7 @@ impl PackageMetadata {
             license: str_field("license").map(|l| l.replace('/', " OR ")),
             description: str_field("description"),
             homepage: str_field("homepage"),
+            rust_version: str_field("rust_version"),
             features: pkg["features"]
                 .as_object()
                 .map(Features::from_metadata)
@@ -805,6 +808,7 @@ mod tests {
             license: None,
             description: None,
             homepage: None,
+            rust_version: None,
             features: Features::default(),
             publish: false,
         };
