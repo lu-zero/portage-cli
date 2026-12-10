@@ -1,6 +1,6 @@
 //! A failed run must not leave a distfile that blocks the retry.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cargo_eb(dir: &Path, args: &[&str]) -> Output {
@@ -11,21 +11,36 @@ fn cargo_eb(dir: &Path, args: &[&str]) -> Output {
         .expect("run cargo-eb")
 }
 
-#[test]
-fn a_failed_run_leaves_no_distfile_and_the_retry_succeeds() {
+/// A no-dependency crate licensed `license`, plus a mapping that only knows MIT.
+fn toy(license: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-         license = \"LicenseRef-SEL\"\n",
+        format!(
+            "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             license = \"{license}\"\n"
+        ),
     )
     .unwrap();
     std::fs::write(root.join("src/lib.rs"), "").unwrap();
     std::fs::write(root.join("mapping.conf"), "MIT = MIT\n").unwrap();
     let distdir = root.join("distdir");
     let ebuild = root.join("toy.ebuild");
+    (tmp, distdir, ebuild)
+}
+
+fn distfiles(distdir: &Path) -> usize {
+    std::fs::read_dir(distdir)
+        .map(|dir| dir.count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_failed_run_leaves_no_distfile_and_the_retry_succeeds() {
+    let (_tmp, distdir, ebuild) = toy("LicenseRef-SEL");
+    let root = distdir.parent().unwrap();
     let args = [
         "-d",
         distdir.to_str().unwrap(),
@@ -38,9 +53,7 @@ fn a_failed_run_leaves_no_distfile_and_the_retry_succeeds() {
     let out = cargo_eb(root, &args);
     assert!(!out.status.success(), "the unmapped license must fail");
     assert_eq!(
-        std::fs::read_dir(&distdir)
-            .map(|dir| dir.count())
-            .unwrap_or(0),
+        distfiles(&distdir),
         0,
         "a failed run must not leave a distfile in DISTDIR"
     );
@@ -55,5 +68,29 @@ fn a_failed_run_leaves_no_distfile_and_the_retry_succeeds() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(ebuild.is_file());
-    assert!(std::fs::read_dir(&distdir).unwrap().next().is_some());
+    assert!(distfiles(&distdir) > 0);
+}
+
+#[test]
+fn an_unwritable_ebuild_path_leaves_no_distfile() {
+    let (_tmp, distdir, ebuild) = toy("MIT");
+    let root = distdir.parent().unwrap();
+    let missing = ebuild.parent().unwrap().join("missing").join("toy.ebuild");
+    let out = cargo_eb(
+        root,
+        &[
+            "-d",
+            distdir.to_str().unwrap(),
+            "-o",
+            missing.to_str().unwrap(),
+            "-l",
+            "mapping.conf",
+        ],
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        distfiles(&distdir),
+        0,
+        "a failed ebuild write must not leave a distfile in DISTDIR"
+    );
 }

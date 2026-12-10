@@ -49,6 +49,24 @@ fn refuse_existing(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The path to write through: an existing file resolves its symlinks, a new one
+/// resolves its parent.
+fn resolve_output(out: &Path) -> Result<PathBuf> {
+    if let Ok(resolved) = std::fs::canonicalize(out) {
+        return Ok(resolved);
+    }
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = out
+        .file_name()
+        .with_context(|| format!("{} has no file name", out.display()))?;
+    Ok(std::fs::canonicalize(parent)
+        .with_context(|| format!("resolving {}", parent.display()))?
+        .join(name))
+}
+
 fn file_name(path: &Path) -> Result<&str> {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -70,7 +88,8 @@ fn spdx_licenses(licenses: Vec<(String, Option<String>)>) -> Vec<(String, String
         .collect()
 }
 
-/// A distfile written aside, persisted only once the ebuild that names it renders.
+/// An output file written aside, persisted only once everything it depends on
+/// has been produced.
 struct Staged {
     tmp: tempfile::NamedTempFile,
     dest: PathBuf,
@@ -140,6 +159,8 @@ async fn main() -> Result<()> {
             out
         }
     };
+
+    let ebuild_out = Staged::new(resolve_output(&outfile)?)?;
 
     let want_snapshot = cli.snapshot || (!cli.no_snapshot && !pkg.is_release());
     let snapshot_path = want_snapshot.then(|| distdir.join(format!("{p}.tar.xz")));
@@ -230,11 +251,12 @@ async fn main() -> Result<()> {
         None => ebuild::render_ebuild(&input)?,
     };
 
+    std::fs::write(ebuild_out.path(), &ebuild_str)
+        .with_context(|| format!("writing {}", outfile.display()))?;
     for distfile in staged {
         distfile.commit()?;
     }
-    std::fs::write(&outfile, &ebuild_str)
-        .with_context(|| format!("writing {}", outfile.display()))?;
+    ebuild_out.commit()?;
     println!("{}", outfile.display());
     Ok(())
 }
