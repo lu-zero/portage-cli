@@ -1,4 +1,11 @@
 {
   "title": "em",
-  "language": "en"
+  "language": "en",
+  "inline_svg": true,
+  "collapsible-chapters": {
+    "expanded": false
+  },
+  "styles": {
+    "website": "styles/website.css"
+  }
 }
