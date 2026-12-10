@@ -58,6 +58,7 @@ cargo eb [PATH]
     --no-snapshot            never pack a source tarball
     -d, --distdir DIR
     -l, --license-mapping FILE
+    -w, --warn-unmapped-licenses  keep an unmapped SPDX id as a token
     -f, --force
 ```
 
@@ -111,7 +112,9 @@ is an error on update (do not guess which `IUSE=` is ours).
 SPDX (parsed leniently, as crates.io accepts `GPL-3.0+`) → Gentoo via the
 main repository's `metadata/license-mapping.conf`, keeping AND/OR grouping,
 validated with `portage_metadata::LicenseExpr`. An unmapped license is an
-error, not a pass-through. A dependency with only `license-file` is reported
+error by default; `-w`/`--warn-unmapped-licenses` warns instead and keeps the
+SPDX id as a sanitized token (`MIT WITH LLVM-exception` →
+`MIT-WITH-LLVM-exception`). A dependency with only `license-file` is reported
 for manual review.
 
 ## Not this round

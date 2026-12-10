@@ -5,6 +5,15 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+/// How to treat an SPDX id that has no Gentoo mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmapped {
+    /// Fail the generation.
+    Error,
+    /// Keep the SPDX id as a license token and warn.
+    Warn,
+}
+
 /// Load `license-mapping.conf` (`SPDX = Gentoo` lines), keyed by lower-cased SPDX.
 pub fn load_mapping(path: &Path) -> Result<HashMap<String, String>> {
     let s = std::fs::read_to_string(path)
@@ -84,6 +93,7 @@ fn flatten_or(node: LicenseNode<'_>) -> Vec<LicenseNode<'_>> {
 fn mapped_leaf_tokens(
     req: &spdx::expression::ExpressionReq,
     mapping: &HashMap<String, String>,
+    unmapped: Unmapped,
 ) -> Result<Vec<String>> {
     let lic = &req.req.license;
     let exception = &req.req.exception;
@@ -101,9 +111,27 @@ fn mapped_leaf_tokens(
     let lower = key.to_lowercase();
     let mapped = mapping
         .get(&lower)
-        .or_else(|| mapping.get(lower.strip_suffix('+')?))
-        .with_context(|| format!("no Gentoo license mapped for SPDX {key:?}"))?;
+        .or_else(|| mapping.get(lower.strip_suffix('+')?));
+    let Some(mapped) = mapped else {
+        if unmapped == Unmapped::Warn {
+            let token = unmapped_token(&key);
+            tracing::warn!("no Gentoo license mapped for SPDX {key:?}, using {token:?}");
+            return Ok(vec![token]);
+        }
+        anyhow::bail!("no Gentoo license mapped for SPDX {key:?}");
+    };
     Ok(mapped.split_whitespace().map(str::to_string).collect())
+}
+
+/// A single Gentoo license token for an unmapped SPDX id: `MIT WITH LLVM-exception`
+/// becomes `MIT-WITH-LLVM-exception`.
+fn unmapped_token(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+') => c,
+            _ => '-',
+        })
+        .collect()
 }
 
 /// Is `tokens` a single, unnested `|| ( ... )` any-of group — i.e. can it be
@@ -140,6 +168,7 @@ fn render(
     node: &LicenseNode<'_>,
     in_or: bool,
     mapping: &HashMap<String, String>,
+    unmapped: Unmapped,
     out: &mut Vec<String>,
 ) -> Result<()> {
     match node {
@@ -148,7 +177,7 @@ fn render(
                 out.push("(".to_string());
             }
             for child in children {
-                render(child, false, mapping, out)?;
+                render(child, false, mapping, unmapped, out)?;
             }
             if in_or {
                 out.push(")".to_string());
@@ -160,14 +189,14 @@ fn render(
                 out.push("(".to_string());
             }
             for child in children {
-                render(child, true, mapping, out)?;
+                render(child, true, mapping, unmapped, out)?;
             }
             if !in_or {
                 out.push(")".to_string());
             }
         }
         LicenseNode::Leaf(req) => {
-            let mapped = mapped_leaf_tokens(req, mapping)?;
+            let mapped = mapped_leaf_tokens(req, mapping, unmapped)?;
             if mapped.len() > 1 && in_or {
                 if is_pure_or(&mapped) {
                     // Already `|| ( ... )` — unwrap so we don't nest
@@ -189,11 +218,15 @@ fn render(
 /// Map an SPDX expression (e.g. `(MIT OR Apache-2.0) AND Unicode-3.0`) to Gentoo
 /// `LICENSE` syntax, preserving the AND/OR structure. Parsed leniently, as crates.io
 /// accepts `GPL-3.0+` and similar legacy forms.
-pub fn spdx_to_ebuild(spdx: &str, mapping: &HashMap<String, String>) -> Result<String> {
+pub fn spdx_to_ebuild(
+    spdx: &str,
+    mapping: &HashMap<String, String>,
+    unmapped: Unmapped,
+) -> Result<String> {
     let expr = spdx::Expression::parse_mode(spdx, spdx::ParseMode::LAX)
         .with_context(|| format!("parsing SPDX {spdx:?}"))?;
     let mut tokens = Vec::new();
-    render(&build_tree(&expr), false, mapping, &mut tokens)?;
+    render(&build_tree(&expr), false, mapping, unmapped, &mut tokens)?;
     let joined = tokens.join(" ");
     portage_metadata::LicenseExpr::parse(&joined)
         .with_context(|| format!("{spdx:?} maps to invalid LICENSE {joined:?}"))?;
@@ -268,15 +301,19 @@ mod tests {
         .collect()
     }
 
+    fn to_ebuild(spdx: &str, mapping: &HashMap<String, String>) -> Result<String> {
+        spdx_to_ebuild(spdx, mapping, Unmapped::Error)
+    }
+
     #[test]
     fn single_license() {
-        assert_eq!(spdx_to_ebuild("MIT", &mapping()).unwrap(), "MIT");
+        assert_eq!(to_ebuild("MIT", &mapping()).unwrap(), "MIT");
     }
 
     #[test]
     fn plain_or() {
         assert_eq!(
-            spdx_to_ebuild("MIT OR Apache-2.0", &mapping()).unwrap(),
+            to_ebuild("MIT OR Apache-2.0", &mapping()).unwrap(),
             "|| ( MIT Apache-2.0 )"
         );
     }
@@ -284,7 +321,7 @@ mod tests {
     #[test]
     fn plain_and() {
         assert_eq!(
-            spdx_to_ebuild("MIT AND Apache-2.0", &mapping()).unwrap(),
+            to_ebuild("MIT AND Apache-2.0", &mapping()).unwrap(),
             "MIT Apache-2.0"
         );
     }
@@ -294,13 +331,13 @@ mod tests {
     /// turning "pick one, plus this mandatory license" into "pick any one".
     #[test]
     fn or_and_mandatory_and_preserves_grouping() {
-        let out = spdx_to_ebuild("(MIT OR Apache-2.0) AND Unicode-3.0", &mapping()).unwrap();
+        let out = to_ebuild("(MIT OR Apache-2.0) AND Unicode-3.0", &mapping()).unwrap();
         assert_eq!(out, "|| ( MIT Apache-2.0 ) Unicode-3.0");
     }
 
     #[test]
     fn and_nested_inside_or_gets_explicit_group() {
-        let out = spdx_to_ebuild("(MIT AND BSD-2-Clause) OR Apache-2.0", &mapping()).unwrap();
+        let out = to_ebuild("(MIT AND BSD-2-Clause) OR Apache-2.0", &mapping()).unwrap();
         assert_eq!(out, "|| ( ( MIT BSD-2 ) Apache-2.0 )");
     }
 
@@ -309,9 +346,22 @@ mod tests {
         let mut m = mapping();
         m.insert("gpl-3.0+".into(), "GPL-3+".into());
         m.insert("gpl-3.0-or-later".into(), "GPL-3+".into());
-        assert_eq!(spdx_to_ebuild("GPL-3.0+", &m).unwrap(), "GPL-3+");
-        let err = spdx_to_ebuild("MIT OR ISC", &m).unwrap_err();
+        assert_eq!(to_ebuild("GPL-3.0+", &m).unwrap(), "GPL-3+");
+        let err = to_ebuild("MIT OR ISC", &m).unwrap_err();
         assert!(format!("{err:#}").contains("\"ISC\""), "{err:#}");
+    }
+
+    #[test]
+    fn warn_keeps_unmapped_id_as_token() {
+        let out = spdx_to_ebuild(
+            "(MIT OR ISC) AND LicenseRef-SEL",
+            &mapping(),
+            Unmapped::Warn,
+        )
+        .unwrap();
+        assert_eq!(out, "|| ( MIT ISC ) LicenseRef-SEL");
+        let out = spdx_to_ebuild("MIT WITH LLVM-exception", &mapping(), Unmapped::Warn).unwrap();
+        assert_eq!(out, "MIT-WITH-LLVM-exception");
     }
 
     #[test]

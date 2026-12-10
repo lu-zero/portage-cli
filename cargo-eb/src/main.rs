@@ -53,6 +53,10 @@ struct Args {
     /// Do not pack a source snapshot, even for unpublished/pre-release crates
     #[arg(long, conflicts("snapshot"))]
     no_snapshot: bool,
+
+    /// Warn instead of failing when a license has no Gentoo mapping
+    #[arg(short, long)]
+    warn_unmapped_licenses: bool,
 }
 
 /// The arguments after the program name, without the `eb` Cargo passes when run as `cargo eb`
@@ -219,6 +223,11 @@ async fn main() -> Result<()> {
         member_dir,
         mapping_path: &mapping_path,
         crate_licenses: &crate_licenses,
+        unmapped: if cli.warn_unmapped_licenses {
+            cargo_eb::license::Unmapped::Warn
+        } else {
+            cargo_eb::license::Unmapped::Error
+        },
     };
     let ebuild_str = match &cli.update {
         Some(existing) => {

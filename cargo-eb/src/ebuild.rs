@@ -40,6 +40,8 @@ pub struct Input<'a> {
     pub mapping_path: &'a Path,
     /// `(crate, SPDX license)` of every dependency.
     pub crate_licenses: &'a [(String, String)],
+    /// What to do with a license the mapping does not know.
+    pub unmapped: crate::license::Unmapped,
 }
 
 /// The generated values, shared by [`render_ebuild`] and [`update_ebuild`].
@@ -69,7 +71,7 @@ impl Generated {
         };
         let pkg_license = match &input.pkg.license {
             Some(lic) => {
-                let value = crate::license::spdx_to_ebuild(lic, &mapping)
+                let value = crate::license::spdx_to_ebuild(lic, &mapping, input.unmapped)
                     .with_context(|| format!("license of {}", input.pkg.name))?;
                 crate::license::format_license_var(&value, "LICENSE=\"")
             }
@@ -88,7 +90,7 @@ impl Generated {
             crates,
             git_crates,
             pkg_license,
-            crate_licenses: crate_licenses_var(input.crate_licenses, &mapping)?,
+            crate_licenses: crate_licenses_var(input.crate_licenses, &mapping, input.unmapped)?,
             iuse_plus: features
                 .iuse
                 .iter()
@@ -149,10 +151,11 @@ fn git_crates_var(crates: &[Crate], distdir: &Path) -> String {
 fn crate_licenses_var(
     licenses: &[(String, String)],
     mapping: &HashMap<String, String>,
+    unmapped: crate::license::Unmapped,
 ) -> Result<String> {
     let mut gentoo = BTreeSet::new();
     for (krate, spdx) in licenses {
-        let value = crate::license::spdx_to_ebuild(spdx, mapping)
+        let value = crate::license::spdx_to_ebuild(spdx, mapping, unmapped)
             .with_context(|| format!("license of dependency {krate}"))?;
         gentoo.insert(value);
     }
@@ -425,6 +428,7 @@ mod tests {
             member_dir: None,
             mapping_path: Path::new("/nonexistent"),
             crate_licenses: &[],
+            unmapped: crate::license::Unmapped::Error,
         }
     }
 
