@@ -58,7 +58,7 @@ cargo eb [PATH]
     --no-snapshot            never pack a source tarball
     -d, --distdir DIR
     -l, --license-mapping FILE
-    -w, --warn-unmapped-licenses  keep an unmapped SPDX id as a token
+    -w, --warn-unmapped-licenses  keep an unmapped SPDX id as a token (implied by -f)
     -f, --force
 ```
 

@@ -172,7 +172,7 @@ async fn main() -> Result<()> {
         member_dir,
         mapping_path: &mapping_path,
         crate_licenses: &crate_licenses,
-        unmapped: if cli.warn_unmapped_licenses {
+        unmapped: if cli.warn_unmapped_licenses || cli.force {
             cargo_eb::license::Unmapped::Warn
         } else {
             cargo_eb::license::Unmapped::Error
