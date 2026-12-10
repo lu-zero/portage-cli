@@ -1,13 +1,13 @@
 name: Pages
 
 on:
-  push:
-    branches: [master]
-    paths: ["docs/**", "site/**", ".github/workflows/pages.yml"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # The archive job pushes each released build to the site-versions branch.
+  contents: write
   pages: write
   id-token: write
 
@@ -15,6 +15,10 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Per-tag documentation: one Pages site holds every release under /vX.Y.Z/
+# with the root showing the newest. GitHub serves only the latest deployment,
+# so a release build assembles its artifact from the site-versions storage
+# branch, which holds each released build under its tag.
 jobs:
   build:
     name: Build site
@@ -34,13 +38,69 @@ jobs:
           echo "$RUNNER_TEMP/guidebook/bin" >> "$GITHUB_PATH"
       - run: ./check-doc-links.py
       # Pages link relative to each other, so the site works at lu-zero.github.io/portage-cli/ and at a domain's root.
+      # Links to files left out of the site point at the ref being built: the
+      # release tag on a release, master on a manual run.
       - run: |
-          python3 site/stage.py "$GITHUB_SHA"
+          python3 site/stage.py "$GITHUB_REF_NAME"
           guidebook build target/site-src -o target/site
           touch target/site/.nojekyll
+      # Every deploy holds the built ref at the root plus every release from
+      # the storage branch, so a manual run does not drop them; a release
+      # also adds itself under its tag.
+      - name: Assemble versioned site
+        run: |
+          mkdir -p target/deploy
+          cp -r target/site/. target/deploy/
+          git fetch --depth=1 origin +site-versions:refs/remotes/origin/site-versions 2>/dev/null || true
+          if git show-ref --verify --quiet refs/remotes/origin/site-versions; then
+            git archive origin/site-versions | tar -x -C target/deploy
+          fi
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            mkdir -p "target/deploy/$GITHUB_REF_NAME"
+            cp -r target/site/. "target/deploy/$GITHUB_REF_NAME/"
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: target/site
+          path: target/deploy
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'release'
+        with:
+          name: versioned-site
+          path: target/deploy
+
+  archive:
+    name: Archive release version
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: versioned-site
+          path: target/deploy
+      - name: Push the tag's build to site-versions
+        run: |
+          tag=${GITHUB_REF_NAME}
+          # Out of the worktree: the orphan switch wipes it, and only the tag
+          # dir gets staged, so nothing stray lands in the storage branch.
+          mv target/deploy "$RUNNER_TEMP/versioned-site"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin site-versions 2>/dev/null \
+             && git show-ref --verify --quiet refs/remotes/origin/site-versions; then
+            git checkout -B site-versions refs/remotes/origin/site-versions
+          else
+            git checkout --orphan site-versions
+            git rm -rf --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          rm -rf "$tag"
+          mkdir -p "$tag"
+          cp -r "$RUNNER_TEMP/versioned-site/$tag/." "$tag/"
+          git add "$tag"
+          git commit -m "site: $tag"
+          git push origin site-versions
 
   deploy:
     name: Deploy
