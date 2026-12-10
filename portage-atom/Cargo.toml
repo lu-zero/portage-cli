@@ -25,7 +25,6 @@ winnow = { workspace = true }
 thiserror = { workspace = true }
 bon = { workspace = true, optional = true }
 smallvec = { workspace = true }
-smol_str = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [[example]]
