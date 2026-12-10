@@ -115,9 +115,12 @@ impl Staged {
 
     fn commit(self) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&self.dest)
+            .map(|meta| meta.permissions().mode() & 0o7777)
+            .unwrap_or(0o644);
         self.tmp
             .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o644))
+            .set_permissions(std::fs::Permissions::from_mode(mode))
             .with_context(|| format!("setting permissions on {}", self.dest.display()))?;
         self.tmp
             .persist(&self.dest)
@@ -159,8 +162,6 @@ async fn main() -> Result<()> {
             out
         }
     };
-
-    let ebuild_out = Staged::new(resolve_output(&outfile)?)?;
 
     let want_snapshot = cli.snapshot || (!cli.no_snapshot && !pkg.is_release());
     let snapshot_path = want_snapshot.then(|| distdir.join(format!("{p}.tar.xz")));
@@ -251,6 +252,7 @@ async fn main() -> Result<()> {
         None => ebuild::render_ebuild(&input)?,
     };
 
+    let ebuild_out = Staged::new(resolve_output(&outfile)?)?;
     std::fs::write(ebuild_out.path(), &ebuild_str)
         .with_context(|| format!("writing {}", outfile.display()))?;
     for distfile in staged {

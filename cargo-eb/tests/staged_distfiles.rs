@@ -94,3 +94,48 @@ fn an_unwritable_ebuild_path_leaves_no_distfile() {
         "a failed ebuild write must not leave a distfile in DISTDIR"
     );
 }
+
+/// The entries of an xz-compressed tarball.
+fn tar_entries(path: &Path) -> Vec<String> {
+    let file = std::fs::File::open(path).unwrap();
+    let decoder = xz2::read::XzDecoder::new(file);
+    tar::Archive::new(decoder)
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_snapshot_does_not_carry_staged_temp_files() {
+    let (_tmp, distdir, _ebuild) = toy("MIT");
+    let root = distdir.parent().unwrap();
+    let out = cargo_eb(
+        root,
+        &[
+            "-d",
+            distdir.to_str().unwrap(),
+            "-l",
+            "mapping.conf",
+            "--snapshot",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let entries = tar_entries(&distdir.join("toy-0.1.0.tar.xz"));
+    assert!(!entries.is_empty(), "{entries:?}");
+    assert!(
+        !entries.iter().any(|entry| entry.contains(".cargo-eb-")),
+        "{entries:?}"
+    );
+}

@@ -93,6 +93,7 @@ impl TarXz {
 fn skip_in_snapshot(root: &Path, dir: &Path, name: &OsStr) -> bool {
     match name.to_str() {
         Some(".git") => true,
+        Some(name) if name.starts_with(".cargo-eb-") => true,
         Some("target") => dir.join("Cargo.toml").is_file(),
         Some(".cargo" | "cargo_home") => dir == root,
         _ => false,
@@ -131,6 +132,7 @@ mod tests {
         fs::create_dir_all(real.join("src/target")).unwrap();
         fs::write(real.join("Cargo.toml"), "[package]\nname = \"t\"\n").unwrap();
         fs::write(real.join("target/junk"), "no").unwrap();
+        fs::write(real.join(".cargo-eb-junk"), "no").unwrap();
         fs::write(real.join("src/target/mod.rs"), "").unwrap();
         let root = tmp.path().join("root");
         fs::create_dir(&root).unwrap();
