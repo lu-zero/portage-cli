@@ -255,6 +255,24 @@ fn replace_quoted(hay: &mut String, marker: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rewrite `RUST_MIN_VER=`, or add it after `KEYWORDS=` when the ebuild has none.
+fn replace_rust_min_ver(hay: &mut String, version: Option<&str>) -> Result<()> {
+    let Some(version) = version else {
+        return Ok(());
+    };
+    const MARKER: &str = "\nRUST_MIN_VER=\"";
+    if hay.contains(MARKER) {
+        return replace_quoted(hay, MARKER, version);
+    }
+    let start = hay
+        .find("\nKEYWORDS=\"")
+        .context("no KEYWORDS= to add RUST_MIN_VER= after")?
+        + "\nKEYWORDS=\"".len();
+    let end = start + hay[start..].find('"').context("unclosed KEYWORDS=")? + 1;
+    hay.insert_str(end, &format!("\nRUST_MIN_VER=\"{version}\""));
+    Ok(())
+}
+
 /// Byte offset of the start of the first line after `from` that is `line` once trimmed.
 fn find_line(hay: &str, from: usize, line: &str) -> Option<usize> {
     let mut pos = from;
@@ -321,6 +339,7 @@ pub fn update_ebuild(existing: &str, input: &Input<'_>) -> Result<String> {
             &format!("${{WORKDIR}}/${{P}}/{dir}"),
         )?;
     }
+    replace_rust_min_ver(&mut out, input.pkg.rust_version.as_deref())?;
 
     match input.deps {
         Deps::Tarball {
@@ -526,6 +545,21 @@ mod tests {
         assert!(out.ends_with(expected), "{out}");
         let again = update_ebuild(&out, &input(&p, no_crates())).unwrap();
         assert_eq!(again, out);
+    }
+
+    #[test]
+    fn update_rewrites_and_inserts_rust_min_ver() {
+        let mut p = pkg(None);
+        p.rust_version = Some("1.90".into());
+        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n\nKEYWORDS=\"~amd64\"\nRUST_MIN_VER=\"1.80\"\n";
+        let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
+        assert!(out.contains("RUST_MIN_VER=\"1.90\""), "{out}");
+        let existing = "EAPI=8\n\nCRATES=\"\n\"\n\ninherit cargo\n\nKEYWORDS=\"~amd64\"\n";
+        let out = update_ebuild(existing, &input(&p, no_crates())).unwrap();
+        assert!(
+            out.contains("KEYWORDS=\"~amd64\"\nRUST_MIN_VER=\"1.90\""),
+            "{out}"
+        );
     }
 
     #[test]
