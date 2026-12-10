@@ -24,20 +24,23 @@ doc:
 test:
     cargo test --workspace --exclude portage-bench
 
-# Regenerate the CLI reference in docs/user/cli from what em's derives write
+# Regenerate the CLI reference in docs/user/cli and docs/user/cargo-eb from what the derives write
 docs:
-    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -p portage-cli --test cli_docs
+    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/em-$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -p portage-cli --test cli_docs
+    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/cargo-eb-$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -p cargo-eb --test cli_docs
 
-# Fail if docs/user/cli is stale by content (CI only checks the page set); regenerates in place
+# Fail if the generated CLI reference is stale; regenerates in place
 docs-check:
     #!/usr/bin/env bash
     set -euo pipefail
     before=$(mktemp -d)
     trap 'rm -rf "$before"' EXIT
-    cp -r docs/user/cli/. "$before"
-    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -q -p portage-cli --test cli_docs
-    if ! diff -r "$before" docs/user/cli >/dev/null; then
-        echo "docs/user/cli was out of date and has been regenerated; review and commit it" >&2
+    cp -r docs/user/cli/. "$before/cli"
+    cp -r docs/user/cargo-eb/. "$before/cargo-eb"
+    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/em-$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -q -p portage-cli --test cli_docs
+    WINNOW_ARGS_SPEC="$PWD/target/cli-spec/cargo-eb-$(date +%s%N)" UPDATE_CLI_DOCS=1 cargo test -q -p cargo-eb --test cli_docs
+    if ! diff -r "$before/cli" docs/user/cli >/dev/null || ! diff -r "$before/cargo-eb" docs/user/cargo-eb >/dev/null; then
+        echo "the generated CLI reference was out of date and has been regenerated; review and commit it" >&2
         exit 1
     fi
 

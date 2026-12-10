@@ -4,60 +4,9 @@ use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 use winnow_args::Args as _;
 
+use cargo_eb::cli::Args;
 use cargo_eb::ebuild::{self, Deps, Input};
 use cargo_eb::{archive, cargo as cargomod, fetch, vendor};
-
-#[derive(Debug, winnow_args::Args)]
-#[arg(
-    name = "cargo-eb",
-    version,
-    about = "Gentoo ebuild + cargo.eclass vendor tarball from a Cargo package"
-)]
-struct Args {
-    /// Package directory (Cargo.lock or Cargo.toml)
-    #[arg(positional, from_str, default = ".", value_name = "PATH", hint = "dir")]
-    path: Utf8PathBuf,
-
-    /// Rewrite generated bits of an existing ebuild
-    #[arg(long, from_str, value_name = "FILE", hint = "file")]
-    update: Option<Utf8PathBuf>,
-
-    /// Write a new ebuild here (default ${P}.ebuild)
-    #[arg(short, long, from_str, value_name = "FILE", hint = "file")]
-    output: Option<Utf8PathBuf>,
-
-    /// Vendor tarball path (default DISTDIR/${P}-crates.tar.xz)
-    #[arg(long, from_str, value_name = "FILE", hint = "file")]
-    tarball: Option<Utf8PathBuf>,
-
-    /// Emit CRATES=/GIT_CRATES= instead of a vendor tarball
-    #[arg(long, conflicts("tarball"))]
-    no_tarball: bool,
-
-    /// DISTDIR (make.conf, then /var/cache/distfiles)
-    #[arg(short = 'd', long, from_str, value_name = "DIR", hint = "dir")]
-    distdir: Option<Utf8PathBuf>,
-
-    /// SPDX → Gentoo mapping (default: main repo license-mapping.conf)
-    #[arg(short = 'l', long, from_str, value_name = "FILE", hint = "file")]
-    license_mapping: Option<Utf8PathBuf>,
-
-    /// Overwrite existing ebuild/tarballs
-    #[arg(short, long)]
-    force: bool,
-
-    /// Pack a source snapshot DISTDIR/${P}.tar.xz (default when the crate is not a release)
-    #[arg(long)]
-    snapshot: bool,
-
-    /// Do not pack a source snapshot, even for unpublished/pre-release crates
-    #[arg(long, conflicts("snapshot"))]
-    no_snapshot: bool,
-
-    /// Warn instead of failing when a license has no Gentoo mapping
-    #[arg(short, long)]
-    warn_unmapped_licenses: bool,
-}
 
 /// The arguments after the program name, without the `eb` Cargo passes when run as `cargo eb`
 fn args() -> impl Iterator<Item = std::ffi::OsString> {

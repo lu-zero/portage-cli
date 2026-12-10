@@ -16,6 +16,7 @@
 ## Command reference
 
 <!-- cli -->
+- user/cargo-eb/index.md
 
 ## Internals
 

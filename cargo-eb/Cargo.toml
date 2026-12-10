@@ -43,3 +43,7 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+winnow-args-spec = "0.6.4"
+winnow-args-markdown = "0.6.4"

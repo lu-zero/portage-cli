@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod cargo;
+pub mod cli;
 pub mod ebuild;
 pub mod fetch;
 pub mod license;
