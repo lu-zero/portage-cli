@@ -12,30 +12,33 @@ use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{
     Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDepKind, Version,
 };
+use portage_solver::{
+    DepClass, InstalledPolicy, PackageDeps, PackageRepository, UseConfig, UseFlagState,
+    VersionFacts,
+};
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
     HintDependenciesAvailable, KnownDependencies, NameId, Requirement, SolvableId, SolverCache,
     StringId, VersionSetId, VersionSetUnionId,
 };
 
-use crate::pool::{
-    DepClass, DepEdge, InstalledPolicy, InstalledSet, PackageDeps, PackageMetadata, PackageName,
-    PortagePool, UseConfig, VersionConstraint,
-};
-use crate::repository::PackageRepository;
+use crate::pool::{Candidate, DepEdge, InstalledSet, PackageName, PortagePool, VersionConstraint};
 use crate::version_match::version_matches;
+
+/// Category of the bridge's synthetic solvables, kept out of real plans.
+pub(crate) const INTERNAL_CATEGORY: &str = "__internal__";
 
 /// Internal data for a solver-decided USE flag
 ///
 /// Each solver-decided flag is modelled as a complementary pair of virtual
-/// solvables (`virtual/USE_<flag>` and `virtual/NotUSE_<flag>`) with mutual
+/// solvables (`__internal__/USE_<flag>` and `__internal__/NotUSE_<flag>`) with mutual
 /// exclusion.  Packages that reference the flag get a
 /// `|| ( NotUSE_<flag> USE_<flag> )` requirement so the solver is forced to
 /// pick exactly one.
 struct FlagVirtuals {
-    /// Condition true when the flag is ON (`virtual/USE_<flag>` selected)
+    /// Condition true when the flag is ON (`__internal__/USE_<flag>` selected)
     on_condition: ConditionId,
-    /// Condition true when the flag is OFF (`virtual/NotUSE_<flag>` selected)
+    /// Condition true when the flag is OFF (`__internal__/NotUSE_<flag>` selected)
     off_condition: ConditionId,
     /// Pre-computed union `|| ( NotUSE_<flag> USE_<flag> )` — injected into
     /// every solvable that references the flag.  `NotUSE` is listed first
@@ -79,7 +82,6 @@ pub struct PortageDependencyProvider {
     /// package must be rebuilt.
     rebuild_triggers: HashSet<VersionSetId>,
     flag_virtuals: HashMap<Interned<DefaultInterner>, FlagVirtuals>,
-    use_config: UseConfig,
     /// SolvableId to favor per NameId (installed, soft preference)
     favored: HashMap<NameId, SolvableId>,
     /// SolvableId to lock per NameId (installed, hard constraint)
@@ -87,29 +89,24 @@ pub struct PortageDependencyProvider {
 }
 
 impl PortageDependencyProvider {
-    /// Build a provider from a repository and a [`UseConfig`]
+    /// Build a provider from a repository
     ///
-    /// Flags listed in [`UseConfig::enabled`] / [`UseConfig::disabled`] are
-    /// eagerly evaluated at construction time (same as the old behaviour).
-    /// Flags listed in [`UseConfig::solver_decided`] create virtual
-    /// `virtual/USE_<flag>` solvables and resolvo conditions so the SAT
-    /// solver can decide whether to activate them.
-    pub fn new(repo: &dyn PackageRepository, use_config: &UseConfig) -> Self {
-        Self::with_installed(repo, use_config, &InstalledSet::default())
+    /// Each candidate's USE conditionals are evaluated from its own
+    /// [`PackageRepository::desired_use`]. Flags the caller ceded to the
+    /// solver get `__internal__/USE_<flag>` solvables and resolvo conditions
+    /// so the SAT solver can decide them.
+    pub fn new(repo: &dyn PackageRepository) -> Self {
+        Self::with_installed(repo, &InstalledSet::default())
     }
 
     /// Build a provider from a repository, a [`UseConfig`], and an
     /// [`InstalledSet`] describing packages already installed on the system.
     ///
     /// Installed packages found in the repository are matched by CPV and
-    /// marked as [`InstalledPolicy::Favored`] or [`InstalledPolicy::Locked`].
+    /// marked as [`InstalledPolicy::Favor`] or [`InstalledPolicy::Lock`].
     /// Installed packages *not* in the repository are injected as extra
     /// solvables so the solver can reference them.
-    pub fn with_installed(
-        repo: &dyn PackageRepository,
-        use_config: &UseConfig,
-        installed: &InstalledSet,
-    ) -> Self {
+    pub fn with_installed(repo: &dyn PackageRepository, installed: &InstalledSet) -> Self {
         let mut pool = PortagePool::new();
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
         let mut dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
@@ -120,91 +117,156 @@ impl PortageDependencyProvider {
         let mut locked: HashMap<NameId, SolvableId> = HashMap::new();
 
         // Build an index of installed packages by CPV.
-        let mut installed_index: HashMap<Cpv, InstalledPolicy> = HashMap::new();
-        for (meta, policy) in &installed.packages {
-            installed_index.insert(meta.cpv.clone(), *policy);
+        let mut installed_index: HashMap<(Cpn, Version), InstalledPolicy> = HashMap::new();
+        for entry in &installed.entries {
+            let package = &entry.package;
+            installed_index.insert((package.cpn, package.version.clone()), package.policy);
         }
 
         // Phase 1: intern all real solvables.
         let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
-        let mut found_installed: HashSet<Cpv> = HashSet::new();
+        let mut found_installed: HashSet<(Cpn, Version)> = HashSet::new();
 
+        let mut solver_flags: HashSet<Interned<DefaultInterner>> = HashSet::new();
         for cpn in repo.all_packages() {
-            for meta in repo.versions_for(&cpn) {
+            for (cpv, facts) in repo.versions_for(&cpn) {
+                let desired_use = repo.desired_use(&cpv);
+                solver_flags.extend(desired_use.solver_decided_flags());
                 let pkg_name = PackageName {
-                    cpn: meta.cpv.cpn,
-                    slot: meta.slot,
+                    cpn: cpv.cpn,
+                    slot: facts.slot,
                 };
                 let name_id = pool.intern_name(pkg_name);
 
                 // Track all slotted NameIds per CPN.
-                let slot_list = cpn_slots.entry(meta.cpv.cpn).or_default();
+                let slot_list = cpn_slots.entry(cpv.cpn).or_default();
                 if !slot_list.contains(&name_id) {
                     slot_list.push(name_id);
                 }
 
-                let pkg_deps = meta.dependencies.clone();
-                let sid = pool.intern_solvable(name_id, meta.clone());
+                let pkg_deps = facts.deps.clone();
+                let sid = pool.intern_solvable(
+                    name_id,
+                    Candidate {
+                        cpv: cpv.clone(),
+                        slot: facts.slot,
+                        subslot: facts.subslot,
+                        repo: facts.repo,
+                        dependencies: facts.deps,
+                        desired_use: desired_use.clone(),
+                    },
+                );
                 candidates.entry(name_id).or_default().push(sid);
                 solvable_meta.push((sid, pkg_deps));
 
                 // Check if this solvable matches an installed package.
-                if let Some(&policy) = installed_index.get(&meta.cpv) {
-                    found_installed.insert(meta.cpv.clone());
+                if let Some(&policy) = installed_index.get(&(cpv.cpn, cpv.version.clone())) {
+                    found_installed.insert((cpv.cpn, cpv.version));
                     match policy {
-                        InstalledPolicy::Favored => {
+                        InstalledPolicy::Favor => {
                             favored.insert(name_id, sid);
                         }
-                        InstalledPolicy::Locked => {
+                        InstalledPolicy::Lock => {
                             locked.insert(name_id, sid);
                         }
+                        InstalledPolicy::Rebuild => {}
                     }
                 }
             }
         }
 
+        // The slot list is the repository's version-ranked order, not the
+        // order packages happened to be interned in.
+        for (cpn, names) in &mut cpn_slots {
+            let mut ordered: Vec<NameId> = repo
+                .slots_for(cpn)
+                .iter()
+                .map(|slot| {
+                    pool.intern_name(PackageName {
+                        cpn: *cpn,
+                        slot: Some(*slot),
+                    })
+                })
+                .collect();
+            for name in names.iter() {
+                if !ordered.contains(name) {
+                    ordered.push(*name);
+                }
+            }
+            *names = ordered;
+        }
+
         // Inject installed packages not found in the repository.
-        for (meta, policy) in &installed.packages {
-            if found_installed.contains(&meta.cpv) {
+        for entry in &installed.entries {
+            let package = &entry.package;
+            if found_installed.contains(&(package.cpn, package.version.clone())) {
                 continue;
             }
+            let facts = entry.facts.clone().unwrap_or_else(|| VersionFacts {
+                slot: package.slot,
+                subslot: None,
+                repo: None,
+                iuse: package.iuse.clone(),
+                iuse_defaults: Default::default(),
+                deps: PackageDeps::default(),
+                required_use: None,
+            });
+            let mut desired_use = UseConfig::new();
+            for flag in &package.active_use {
+                desired_use.enable(*flag);
+            }
+            solver_flags.extend(desired_use.solver_decided_flags());
             let pkg_name = PackageName {
-                cpn: meta.cpv.cpn,
-                slot: meta.slot,
+                cpn: package.cpn,
+                slot: package.slot,
             };
             let name_id = pool.intern_name(pkg_name);
 
-            let slot_list = cpn_slots.entry(meta.cpv.cpn).or_default();
+            let slot_list = cpn_slots.entry(package.cpn).or_default();
             if !slot_list.contains(&name_id) {
                 slot_list.push(name_id);
             }
 
-            let pkg_deps = meta.dependencies.clone();
-            let sid = pool.intern_solvable(name_id, meta.clone());
+            let pkg_deps = facts.deps.clone();
+            let sid = pool.intern_solvable(
+                name_id,
+                Candidate {
+                    cpv: Cpv {
+                        cpn: package.cpn,
+                        version: package.version.clone(),
+                    },
+                    slot: package.slot,
+                    subslot: facts.subslot,
+                    repo: facts.repo,
+                    dependencies: facts.deps.clone(),
+                    desired_use: desired_use.clone(),
+                },
+            );
             candidates.entry(name_id).or_default().push(sid);
             solvable_meta.push((sid, pkg_deps));
 
-            match policy {
-                InstalledPolicy::Favored => {
+            match package.policy {
+                InstalledPolicy::Favor => {
                     favored.insert(name_id, sid);
                 }
-                InstalledPolicy::Locked => {
+                InstalledPolicy::Lock => {
                     locked.insert(name_id, sid);
                 }
+                InstalledPolicy::Rebuild => {}
             }
         }
 
         // Phase 1.5: create virtual solvables for solver-decided USE flags.
         //
         // For each flag we create two virtual packages that mutually exclude
-        // each other.  Selecting `virtual/USE_<flag>` means the flag is ON;
-        // selecting `virtual/NotUSE_<flag>` means the flag is OFF.
+        // each other.  Selecting `__internal__/USE_<flag>` means the flag is ON;
+        // selecting `__internal__/NotUSE_<flag>` means the flag is OFF.
         let mut flag_virtuals: HashMap<Interned<DefaultInterner>, FlagVirtuals> = HashMap::new();
         let version_zero = Version::parse("0").unwrap();
 
-        for flag in &use_config.solver_decided {
-            // --- ON virtual: virtual/USE_<flag>-1.0 ---
-            let on_cpn = Cpn::new("virtual", format!("USE_{flag}"));
+        for flag in &solver_flags {
+            // --- ON virtual: __internal__/USE_<flag>-1.0 ---
+            let on_cpn = Cpn::new(INTERNAL_CATEGORY, format!("USE_{flag}"));
             let on_name = PackageName {
                 cpn: on_cpn,
                 slot: None,
@@ -212,14 +274,13 @@ impl PortageDependencyProvider {
             let on_name_id = pool.intern_name(on_name);
             cpn_slots.entry(on_cpn).or_default().push(on_name_id);
 
-            let on_meta = PackageMetadata {
-                cpv: Cpv::parse(&format!("virtual/USE_{flag}-1.0")).unwrap(),
+            let on_meta = Candidate {
+                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/USE_{flag}-1.0")).unwrap(),
                 slot: None,
                 subslot: None,
-                iuse: vec![],
-                use_flags: HashSet::new(),
                 repo: None,
                 dependencies: PackageDeps::default(),
+                desired_use: UseConfig::default(),
             };
             let on_sid = pool.intern_solvable(on_name_id, on_meta);
             candidates.entry(on_name_id).or_default().push(on_sid);
@@ -238,8 +299,8 @@ impl PortageDependencyProvider {
             let on_vs = pool.intern_version_set(on_name_id, on_constraint);
             let on_cond = pool.intern_condition(Condition::Requirement(on_vs));
 
-            // --- OFF virtual: virtual/NotUSE_<flag>-1.0 ---
-            let off_cpn = Cpn::new("virtual", format!("NotUSE_{flag}"));
+            // --- OFF virtual: __internal__/NotUSE_<flag>-1.0 ---
+            let off_cpn = Cpn::new(INTERNAL_CATEGORY, format!("NotUSE_{flag}"));
             let off_name = PackageName {
                 cpn: off_cpn,
                 slot: None,
@@ -247,14 +308,13 @@ impl PortageDependencyProvider {
             let off_name_id = pool.intern_name(off_name);
             cpn_slots.entry(off_cpn).or_default().push(off_name_id);
 
-            let off_meta = PackageMetadata {
-                cpv: Cpv::parse(&format!("virtual/NotUSE_{flag}-1.0")).unwrap(),
+            let off_meta = Candidate {
+                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/NotUSE_{flag}-1.0")).unwrap(),
                 slot: None,
                 subslot: None,
-                iuse: vec![],
-                use_flags: HashSet::new(),
                 repo: None,
                 dependencies: PackageDeps::default(),
+                desired_use: UseConfig::default(),
             };
             let off_sid = pool.intern_solvable(off_name_id, off_meta);
             candidates.entry(off_name_id).or_default().push(off_sid);
@@ -308,6 +368,7 @@ impl PortageDependencyProvider {
         for (sid, pkg_deps) in solvable_meta {
             let mut requirements = Vec::new();
             let mut constrains = Vec::new();
+            let desired_use = pool.resolve_solvable(sid).desired_use.clone();
 
             let mut ctx = ConvertContext {
                 pool: &mut pool,
@@ -315,7 +376,7 @@ impl PortageDependencyProvider {
                 blocker_types: &mut blocker_types,
                 rebuild_triggers: &mut rebuild_triggers,
                 flag_virtuals: &flag_virtuals,
-                use_config,
+                use_config: &desired_use,
                 encountered_flags: HashSet::new(),
                 candidates: &mut candidates,
                 dep_map: &mut dep_map,
@@ -353,7 +414,6 @@ impl PortageDependencyProvider {
             blocker_types,
             rebuild_triggers,
             flag_virtuals,
-            use_config: use_config.clone(),
             favored,
             locked,
         }
@@ -377,7 +437,10 @@ impl PortageDependencyProvider {
                     negate,
                     children,
                 } => {
-                    if let Some(fv) = ctx.flag_virtuals.get(flag) {
+                    let state = ctx.use_config.get(*flag);
+                    if matches!(state, UseFlagState::SolverDecided { .. })
+                        && let Some(fv) = ctx.flag_virtuals.get(flag)
+                    {
                         // Solver-decided flag — attach the appropriate condition.
                         ctx.encountered_flags.insert(*flag);
                         let cond_id = if *negate {
@@ -393,7 +456,7 @@ impl PortageDependencyProvider {
                         }
                     } else {
                         // Eager evaluation (enabled/disabled).
-                        let flag_active = ctx.use_config.enabled.contains(flag);
+                        let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
                             Self::convert_deps(children, ctx, requirements, constrains);
@@ -461,19 +524,18 @@ impl PortageDependencyProvider {
         // not selecting any alternative (same pattern as NotUSE_ listed
         // first for solver-decided flags).
         if allow_none {
-            let cpn = Cpn::new("virtual", format!("xof_{group_id}_none"));
+            let cpn = Cpn::new(INTERNAL_CATEGORY, format!("xof_{group_id}_none"));
             let pkg_name = PackageName { cpn, slot: None };
             let name_id = ctx.pool.intern_name(pkg_name);
             ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
-            let meta = PackageMetadata {
-                cpv: Cpv::parse(&format!("virtual/xof_{group_id}_none-1.0")).unwrap(),
+            let meta = Candidate {
+                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/xof_{group_id}_none-1.0")).unwrap(),
                 slot: None,
                 subslot: None,
-                iuse: vec![],
-                use_flags: HashSet::new(),
                 repo: None,
                 dependencies: PackageDeps::default(),
+                desired_use: UseConfig::default(),
             };
             let sid = ctx.pool.intern_solvable(name_id, meta);
             ctx.candidates.entry(name_id).or_default().push(sid);
@@ -496,19 +558,18 @@ impl PortageDependencyProvider {
 
         // Create one virtual choice solvable per real alternative.
         for (i, alt) in alternatives.iter().enumerate() {
-            let cpn = Cpn::new("virtual", format!("xof_{group_id}_{i}"));
+            let cpn = Cpn::new(INTERNAL_CATEGORY, format!("xof_{group_id}_{i}"));
             let pkg_name = PackageName { cpn, slot: None };
             let name_id = ctx.pool.intern_name(pkg_name);
             ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
-            let meta = PackageMetadata {
-                cpv: Cpv::parse(&format!("virtual/xof_{group_id}_{i}-1.0")).unwrap(),
+            let meta = Candidate {
+                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/xof_{group_id}_{i}-1.0")).unwrap(),
                 slot: None,
                 subslot: None,
-                iuse: vec![],
-                use_flags: HashSet::new(),
                 repo: None,
                 dependencies: PackageDeps::default(),
+                desired_use: UseConfig::default(),
             };
             let sid = ctx.pool.intern_solvable(name_id, meta);
             ctx.candidates.entry(name_id).or_default().push(sid);
@@ -782,7 +843,10 @@ impl PortageDependencyProvider {
                     negate,
                     children,
                 } => {
-                    if let Some(fv) = ctx.flag_virtuals.get(flag) {
+                    let state = ctx.use_config.get(*flag);
+                    if matches!(state, UseFlagState::SolverDecided { .. })
+                        && let Some(fv) = ctx.flag_virtuals.get(flag)
+                    {
                         // Solver-decided flag inside || ( ).
                         ctx.encountered_flags.insert(*flag);
                         let cond_id = if *negate {
@@ -798,7 +862,7 @@ impl PortageDependencyProvider {
                         }
                     } else {
                         // Eager evaluation.
-                        let flag_active = ctx.use_config.enabled.contains(flag);
+                        let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
                             Self::convert_any_of(children, ctx, requirements, constrains);
@@ -818,19 +882,19 @@ impl PortageDependencyProvider {
                     let allof_id = *ctx.xof_counter;
                     *ctx.xof_counter += 1;
 
-                    let cpn = Cpn::new("virtual", format!("allof_{allof_id}"));
+                    let cpn = Cpn::new(INTERNAL_CATEGORY, format!("allof_{allof_id}"));
                     let pkg_name = PackageName { cpn, slot: None };
                     let name_id = ctx.pool.intern_name(pkg_name);
                     ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
-                    let meta = PackageMetadata {
-                        cpv: Cpv::parse(&format!("virtual/allof_{allof_id}-1.0")).unwrap(),
+                    let meta = Candidate {
+                        cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/allof_{allof_id}-1.0"))
+                            .unwrap(),
                         slot: None,
                         subslot: None,
-                        iuse: vec![],
-                        use_flags: HashSet::new(),
                         repo: None,
                         dependencies: PackageDeps::default(),
+                        desired_use: UseConfig::default(),
                     };
                     let sid = ctx.pool.intern_solvable(name_id, meta);
                     ctx.candidates.entry(name_id).or_default().push(sid);
@@ -887,7 +951,7 @@ impl PortageDependencyProvider {
     pub fn intern_requirement(&mut self, dep: &Dep) -> ConditionalRequirement {
         let (slot, subslot) = extract_slot(dep);
         let (op, version) = dep_op_version(dep);
-        let use_constraints = resolve_use_deps(dep, &self.use_config);
+        let use_constraints = resolve_use_deps(dep, &UseConfig::default());
 
         if let Some(ref slot_val) = slot {
             // Slotted — single NameId.
@@ -1005,9 +1069,9 @@ impl PortageDependencyProvider {
         empty
     }
 
-    /// Look up the [`PackageMetadata`] for a solved [`SolvableId`]
-    pub fn package_metadata(&self, solvable: SolvableId) -> &PackageMetadata {
-        self.pool.resolve_solvable(solvable)
+    /// The CPV of a solved [`SolvableId`]
+    pub fn package_cpv(&self, solvable: SolvableId) -> &Cpv {
+        &self.pool.resolve_solvable(solvable).cpv
     }
 
     /// Look up the blocker type (weak or strong) for a version-set that
@@ -1077,7 +1141,11 @@ impl PortageDependencyProvider {
                             continue;
                         }
                         let to_meta = self.pool.resolve_solvable(to);
-                        if dep_matches_solvable(dep, to_meta, &self.use_config) {
+                        if dep_matches_solvable(
+                            dep,
+                            to_meta,
+                            &self.pool.resolve_solvable(from).desired_use,
+                        ) {
                             edges.push(DepEdge { from, to, class });
                         }
                     }
@@ -1087,8 +1155,11 @@ impl PortageDependencyProvider {
                     negate,
                     children,
                 } => {
-                    let flag_active = self.use_config.enabled.contains(flag)
-                        || self.use_config.solver_decided.contains(flag);
+                    let from_use = &self.pool.resolve_solvable(from).desired_use;
+                    let flag_active = matches!(
+                        from_use.get(*flag),
+                        UseFlagState::Enabled | UseFlagState::SolverDecided { .. }
+                    );
                     let include = if *negate { !flag_active } else { flag_active };
                     if include {
                         self.collect_dep_edges(from, class, children, solution, edges);
@@ -1439,7 +1510,7 @@ fn dep_op_version(dep: &Dep) -> (Operator, Version) {
 /// USE-dep constraints are **not** enforced here — they require profile
 /// context (enabled/disabled flags) that isn't available at solve time.
 /// USE deps should be validated post-solve, matching the pubgrub provider.
-fn slot_matches(meta: &PackageMetadata, constraint: &VersionConstraint) -> bool {
+fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
     if let Some(required_slot) = constraint.slot
         && meta.slot != Some(required_slot)
     {
@@ -1463,7 +1534,7 @@ fn slot_matches(meta: &PackageMetadata, constraint: &VersionConstraint) -> bool 
 /// This is the post-solve counterpart of `filter_candidates`: it tests
 /// CPN, version operator, slot, sub-slot, repository, and USE dep
 /// constraints against a [`PackageMetadata`].
-fn dep_matches_solvable(dep: &Dep, meta: &PackageMetadata, use_config: &UseConfig) -> bool {
+fn dep_matches_solvable(dep: &Dep, meta: &Candidate, parent_use: &UseConfig) -> bool {
     // CPN must match.
     if dep.cpn != meta.cpv.cpn {
         return false;
@@ -1496,9 +1567,9 @@ fn dep_matches_solvable(dep: &Dep, meta: &PackageMetadata, use_config: &UseConfi
     }
 
     // USE dep constraints.
-    let use_constraints = resolve_use_deps(dep, use_config);
+    let use_constraints = resolve_use_deps(dep, parent_use);
     for (flag, must_be_enabled) in &use_constraints {
-        let is_enabled = meta.use_flags.contains(flag);
+        let is_enabled = matches!(meta.desired_use.get(*flag), UseFlagState::Enabled);
         if is_enabled != *must_be_enabled {
             return false;
         }
@@ -1513,7 +1584,7 @@ fn resolve_use_deps(dep: &Dep, use_config: &UseConfig) -> Vec<(Interned<DefaultI
     };
     let mut constraints = Vec::new();
     for ud in use_deps {
-        let parent_flag_on = use_config.enabled.contains(&ud.flag);
+        let parent_flag_on = matches!(use_config.get(ud.flag), UseFlagState::Enabled);
         match ud.kind {
             UseDepKind::Enabled => constraints.push((ud.flag, true)),
             UseDepKind::Disabled => constraints.push((ud.flag, false)),

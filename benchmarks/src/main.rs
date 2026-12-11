@@ -389,8 +389,8 @@ mod pubgrub_solver {
 mod resolvo_solver {
     use super::*;
     use portage_atom_resolvo::{
-        PackageDeps, PackageMetadata, PackageRepository as ResolvoRepo, PortageDependencyProvider,
-        UseConfig,
+        PackageDeps, PackageRepository as ResolvoRepo, PortageDependencyProvider, UseConfig,
+        VersionFacts,
     };
 
     pub struct Adapter<'a> {
@@ -408,7 +408,7 @@ mod resolvo_solver {
             self.data.cpns.clone()
         }
 
-        fn versions_for(&self, cpn: &Cpn) -> Vec<PackageMetadata> {
+        fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
             self.data
                 .versions
                 .get(cpn)
@@ -428,34 +428,38 @@ mod resolvo_solver {
                             let subslot = meta.slot.subslot;
                             let repo =
                                 Some(Interned::<DefaultInterner>::intern(&self.data.repo_name));
-                            let use_flags: HashSet<Interned<DefaultInterner>> =
+                            let iuse: Vec<Interned<DefaultInterner>> =
                                 meta.iuse.iter().map(Interned::from).collect();
-                            PackageMetadata {
-                                cpv: cpv.clone(),
+                            let facts = VersionFacts {
                                 slot,
                                 subslot,
-                                iuse: use_flags.iter().copied().collect(),
-                                use_flags,
                                 repo,
-                                dependencies: PackageDeps {
+                                iuse,
+                                iuse_defaults: Default::default(),
+                                deps: PackageDeps {
                                     depend: meta.depend.list().to_vec(),
                                     rdepend: meta.rdepend.list().to_vec(),
                                     bdepend: meta.bdepend.list().to_vec(),
                                     pdepend: meta.pdepend.list().to_vec(),
                                     idepend: meta.idepend.list().to_vec(),
                                 },
-                            }
+                                required_use: None,
+                            };
+                            (cpv.clone(), facts)
                         })
                         .collect()
                 })
                 .unwrap_or_default()
         }
+
+        fn desired_use(&self, _cpv: &Cpv) -> UseConfig {
+            UseConfig::default()
+        }
     }
 
     pub fn resolve(data: &RepoData, targets: &[String]) -> Result<Vec<String>, String> {
         let adapter = Adapter::new(data);
-        let use_config = UseConfig::default();
-        let mut provider = PortageDependencyProvider::new(&adapter, &use_config);
+        let mut provider = PortageDependencyProvider::new(&adapter);
 
         // Debug: find names with no candidates
         {
@@ -497,13 +501,13 @@ mod resolvo_solver {
                 let mut items: Vec<_> = solution
                     .iter()
                     .map(|&sid| {
-                        let meta = solver.provider().package_metadata(sid);
-                        (meta.cpv.cpn, meta.cpv.version.clone(), meta.slot)
+                        let cpv = solver.provider().package_cpv(sid);
+                        (cpv.cpn, cpv.version.clone())
                     })
                     .collect();
-                items.sort_by_key(|(cpn, _, _)| format!("{}/{}", cpn.category, cpn.package));
+                items.sort_by_key(|(cpn, _)| format!("{}/{}", cpn.category, cpn.package));
                 let mut names: Vec<String> = Vec::new();
-                for (cpn, ver, _slot) in &items {
+                for (cpn, ver) in &items {
                     let line = format!("{}-{}", cpn, ver);
                     eprintln!("  {}", line);
                     names.push(line);

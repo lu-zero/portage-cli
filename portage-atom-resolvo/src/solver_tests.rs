@@ -1,54 +1,136 @@
 use std::collections::HashSet;
 
 use crate::interner::Interned;
-use portage_atom::{Blocker, Cpv, Dep};
+use portage_atom::{Blocker, Cpn, Cpv, Dep, DepEntry, Version};
 use resolvo::{DenseIndex, Problem, Solver, VersionSetId};
 
-use crate::pool::{DepClass, InstalledSet, PackageDeps, PackageMetadata, UseConfig};
-use crate::provider::PortageDependencyProvider;
-use crate::repository::InMemoryRepository;
-use portage_atom::DepEntry;
+use crate::{
+    DepClass, InMemoryRepository, InstalledPackage, InstalledPolicy, InstalledSet, PackageDeps,
+    PortageDependencyProvider, UseConfig, VersionFacts,
+};
 
-// Helper: build a [`PackageMetadata`] from a CPV string.
-// Deps are placed in `depend` (build-time) for simplicity.
-fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> PackageMetadata {
-    PackageMetadata {
+/// A repository entry under construction.
+struct TestPkg {
+    cpv: Cpv,
+    facts: VersionFacts,
+    use_config: UseConfig,
+}
+
+fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> TestPkg {
+    TestPkg {
         cpv: Cpv::parse(cpv).unwrap(),
-        slot: Some(Interned::intern(slot)),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: deps,
-            ..PackageDeps::default()
+        facts: VersionFacts {
+            slot: Some(Interned::intern(slot)),
+            subslot: None,
+            repo: None,
+            iuse: vec![],
+            iuse_defaults: Default::default(),
+            deps: PackageDeps {
+                depend: deps,
+                ..PackageDeps::default()
+            },
+            required_use: None,
         },
+        use_config: UseConfig::new(),
     }
 }
 
-// Helper: build a [`PackageMetadata`] with a sub-slot.
-fn pkg_subslot(cpv: &str, slot: &str, subslot: &str, deps: Vec<DepEntry>) -> PackageMetadata {
-    PackageMetadata {
-        cpv: Cpv::parse(cpv).unwrap(),
-        slot: Some(slot.into()),
-        subslot: Some(subslot.into()),
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: deps,
-            ..PackageDeps::default()
-        },
+fn pkg_subslot(cpv: &str, slot: &str, subslot: &str, deps: Vec<DepEntry>) -> TestPkg {
+    let mut pkg = pkg(cpv, slot, deps);
+    pkg.facts.subslot = Some(Interned::intern(subslot));
+    pkg
+}
+
+impl TestPkg {
+    fn repo(mut self, repo: &str) -> Self {
+        self.facts.repo = Some(Interned::intern(repo));
+        self
     }
+
+    fn iuse(mut self, flags: &[&str]) -> Self {
+        self.facts.iuse = flags.iter().map(|f| Interned::intern(f)).collect();
+        self
+    }
+
+    fn use_flags(mut self, flags: &[&str]) -> Self {
+        for f in flags {
+            self.use_config.enable(Interned::intern(f));
+        }
+        self
+    }
+
+    fn use_config(mut self, cfg: &UseConfig) -> Self {
+        self.use_config = cfg.clone();
+        self
+    }
+
+    fn deps(mut self, deps: PackageDeps) -> Self {
+        self.facts.deps = deps;
+        self
+    }
+}
+
+trait RepoExt {
+    fn add_pkg(&mut self, pkg: TestPkg);
+}
+
+impl RepoExt for InMemoryRepository {
+    fn add_pkg(&mut self, pkg: TestPkg) {
+        self.add(pkg.cpv, pkg.facts, pkg.use_config);
+    }
+}
+
+fn add_installed(installed: &mut InstalledSet, pkg: TestPkg, policy: InstalledPolicy) {
+    let package = InstalledPackage {
+        cpn: pkg.cpv.cpn,
+        version: pkg.cpv.version.clone(),
+        slot: pkg.facts.slot,
+        policy,
+        active_use: pkg.use_config.enabled_flags(),
+        iuse: pkg.facts.iuse.clone(),
+        blockers: vec![],
+    };
+    installed.add(package, Some(pkg.facts));
+}
+
+trait InstalledExt {
+    fn add_favored(&mut self, pkg: TestPkg);
+    fn add_locked(&mut self, pkg: TestPkg);
+}
+
+impl InstalledExt for InstalledSet {
+    fn add_favored(&mut self, pkg: TestPkg) {
+        add_installed(self, pkg, InstalledPolicy::Favor);
+    }
+
+    fn add_locked(&mut self, pkg: TestPkg) {
+        add_installed(self, pkg, InstalledPolicy::Lock);
+    }
+}
+
+fn use_flags(flags: &[&str]) -> UseConfig {
+    let mut cfg = UseConfig::new();
+    for f in flags {
+        cfg.enable(Interned::intern(f));
+    }
+    cfg
+}
+
+fn solver_decided(flags: &[&str]) -> UseConfig {
+    let mut cfg = UseConfig::new();
+    for f in flags {
+        cfg.solver_decide(Interned::intern(f), false);
+    }
+    cfg
 }
 
 #[test]
 fn solve_single_package_no_deps() {
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse(">=dev-lang/rust-1.75.0").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -58,8 +140,8 @@ fn solve_single_package_no_deps() {
 
     // Solver should pick exactly one version (the newest: 1.76.0).
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.76.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.76.0").unwrap());
 }
 
 #[test]
@@ -67,15 +149,15 @@ fn solve_with_dependency_chain() {
     let mut repo = InMemoryRepository::new();
 
     // app-misc/foo-1.0 depends on >=dev-lib/bar-2.0
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse(">=dev-lib/bar-2.0").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bar-2.0", "0", vec![]));
-    repo.add(pkg("dev-lib/bar-3.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-2.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-3.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -88,7 +170,7 @@ fn solve_with_dependency_chain() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-lib/bar-3.0"));
@@ -99,7 +181,7 @@ fn solve_any_of() {
     let mut repo = InMemoryRepository::new();
 
     // app-misc/foo-1.0 depends on || ( dev-lib/bar dev-lib/baz )
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::AnyOf(vec![
@@ -107,10 +189,10 @@ fn solve_any_of() {
             DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap()),
         ])],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -122,7 +204,7 @@ fn solve_any_of() {
     assert_eq!(solution.len(), 2);
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-lib/bar-1.0") || cpvs.contains("dev-lib/baz-1.0"));
@@ -130,27 +212,25 @@ fn solve_any_of() {
 
 #[test]
 fn solve_use_conditional_included() {
+    let use_config = use_flags(&["ssl"]);
     let mut repo = InMemoryRepository::new();
 
     // app-misc/foo-1.0 depends on ssl? ( dev-lib/openssl )
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::UseConditional {
-            flag: "ssl".into(),
-            negate: false,
-            children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
-        }],
-    ));
-    repo.add(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
-
-    let use_config = UseConfig::from(
-        ["ssl"]
-            .into_iter()
-            .map(Interned::intern)
-            .collect::<HashSet<_>>(),
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: false,
+                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+            }],
+        )
+        .use_config(&use_config),
     );
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]).use_config(&use_config));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -161,7 +241,7 @@ fn solve_use_conditional_included() {
     assert_eq!(solution.len(), 2);
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-lib/openssl-3.0.0"));
@@ -171,7 +251,7 @@ fn solve_use_conditional_included() {
 fn solve_use_conditional_excluded() {
     let mut repo = InMemoryRepository::new();
 
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::UseConditional {
@@ -180,10 +260,10 @@ fn solve_use_conditional_excluded() {
             children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
         }],
     ));
-    repo.add(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
 
     // ssl NOT in use_config => conditional deps excluded.
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -192,8 +272,8 @@ fn solve_use_conditional_excluded() {
 
     // Without ssl, only foo should be installed.
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv.to_string(), "app-misc/foo-1.0");
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(cpv.to_string(), "app-misc/foo-1.0");
 }
 
 #[test]
@@ -201,11 +281,11 @@ fn solve_slot_separation() {
     let mut repo = InMemoryRepository::new();
 
     // Two python slots.
-    repo.add(pkg("dev-lang/python-3.11.5", "3.11", vec![]));
-    repo.add(pkg("dev-lang/python-3.12.1", "3.12", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.11.5", "3.11", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.12.1", "3.12", vec![]));
 
     // app needs both slots.
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/myapp-1.0",
         "0",
         vec![
@@ -214,7 +294,7 @@ fn solve_slot_separation() {
         ],
     ));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/myapp").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -225,7 +305,7 @@ fn solve_slot_separation() {
     assert_eq!(solution.len(), 3);
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/myapp-1.0"));
     assert!(cpvs.contains("dev-lang/python-3.11.5"));
@@ -235,10 +315,10 @@ fn solve_slot_separation() {
 #[test]
 fn solve_version_exact() {
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("=dev-lang/rust-1.75.0").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -247,8 +327,8 @@ fn solve_version_exact() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
 }
 
 #[test]
@@ -256,17 +336,17 @@ fn solve_slot_star_matches_any_slot() {
     let mut repo = InMemoryRepository::new();
 
     // Two python slots.
-    repo.add(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
-    repo.add(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
 
     // app depends on python:* — any slot is fine.
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/myapp-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lang/python:*").unwrap())],
     ));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/myapp").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -277,7 +357,7 @@ fn solve_slot_star_matches_any_slot() {
     assert_eq!(solution.len(), 2);
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/myapp-1.0"));
     assert!(cpvs.contains("dev-lang/python-3.11.9") || cpvs.contains("dev-lang/python-3.12.4"));
@@ -288,7 +368,7 @@ fn blocker_types_recorded() {
     let mut repo = InMemoryRepository::new();
 
     // app-misc/foo-1.0 has a weak blocker on bar and a strong blocker on baz.
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![
@@ -296,10 +376,10 @@ fn blocker_types_recorded() {
             DepEntry::Atom(Dep::parse("!!dev-lib/baz").unwrap()),
         ],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -309,8 +389,8 @@ fn blocker_types_recorded() {
 
     // foo should be installed; bar and baz should be excluded by blockers.
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv.to_string(), "app-misc/foo-1.0");
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(cpv.to_string(), "app-misc/foo-1.0");
 
     // Verify the blocker types were recorded correctly.
     let pool = solver.provider().pool();
@@ -340,7 +420,7 @@ fn rebuild_trigger_tracked() {
 
     // app-misc/foo-1.0 depends on dev-lib/bar:= (rebuild trigger)
     // and dev-lib/baz:* (no rebuild trigger)
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![
@@ -348,10 +428,10 @@ fn rebuild_trigger_tracked() {
             DepEntry::Atom(Dep::parse("dev-lib/baz:*").unwrap()),
         ],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -383,17 +463,17 @@ fn solve_subslot_matching() {
     let mut repo = InMemoryRepository::new();
 
     // Two versions of libfoo in slot 0 with different sub-slots.
-    repo.add(pkg_subslot("dev-lib/libfoo-1.0", "0", "1", vec![]));
-    repo.add(pkg_subslot("dev-lib/libfoo-2.0", "0", "2", vec![]));
+    repo.add_pkg(pkg_subslot("dev-lib/libfoo-1.0", "0", "1", vec![]));
+    repo.add_pkg(pkg_subslot("dev-lib/libfoo-2.0", "0", "2", vec![]));
 
     // app needs libfoo:0/2 — only libfoo-2.0 has sub-slot "2".
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/myapp-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/libfoo:0/2").unwrap())],
     ));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
 
     let req = provider.intern_requirement(&Dep::parse("app-misc/myapp").unwrap());
     let problem = Problem::new().requirements(vec![req]);
@@ -404,7 +484,7 @@ fn solve_subslot_matching() {
     assert_eq!(solution.len(), 2);
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/myapp-1.0"));
     assert!(
@@ -419,22 +499,21 @@ fn solve_solver_decided_flag_not_needed() {
     // foo has ssl? ( openssl ). ssl is solver_decided.
     // Nothing else requires openssl → solver picks minimal: foo only.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::UseConditional {
-            flag: "ssl".into(),
-            negate: false,
-            children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
-        }],
-    ));
-    repo.add(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: false,
+                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+            }],
+        )
+        .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
 
-    let use_config = UseConfig {
-        solver_decided: ["ssl"].into_iter().map(Interned::intern).collect(),
-        ..UseConfig::default()
-    };
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -445,7 +524,7 @@ fn solve_solver_decided_flag_not_needed() {
     // ssl flag (no need to pull in openssl).
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -461,22 +540,21 @@ fn solve_solver_decided_flag_negated() {
     // The solver biases toward flag-off, so NotUSE_ssl is selected,
     // making !ssl? active → libressl pulled in.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::UseConditional {
-            flag: "ssl".into(),
-            negate: true,
-            children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
-        }],
-    ));
-    repo.add(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: true,
+                children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+            }],
+        )
+        .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
 
-    let use_config = UseConfig {
-        solver_decided: ["ssl"].into_iter().map(Interned::intern).collect(),
-        ..UseConfig::default()
-    };
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -485,7 +563,7 @@ fn solve_solver_decided_flag_negated() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -493,15 +571,15 @@ fn solve_solver_decided_flag_negated() {
         "libressl should be pulled in (flag biased off): {:?}",
         cpvs
     );
-    // virtual/NotUSE_ssl should be selected, virtual/USE_ssl should not.
+    // __internal__/NotUSE_ssl should be selected, __internal__/USE_ssl should not.
     assert!(
         cpvs.iter().any(|c| c.contains("NotUSE_ssl")),
-        "virtual/NotUSE_ssl should be selected: {:?}",
+        "__internal__/NotUSE_ssl should be selected: {:?}",
         cpvs
     );
     assert!(
-        !cpvs.iter().any(|c| c.contains("virtual/USE_ssl")),
-        "virtual/USE_ssl should NOT be selected: {:?}",
+        !cpvs.iter().any(|c| c.contains("__internal__/USE_ssl")),
+        "__internal__/USE_ssl should NOT be selected: {:?}",
         cpvs
     );
 }
@@ -512,30 +590,29 @@ fn solve_solver_decided_flag_both_directions() {
     // Nothing else in the solution. ssl is solver_decided.
     // Solver biases off → libressl pulled in, openssl skipped.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![
-            DepEntry::UseConditional {
-                flag: "ssl".into(),
-                negate: false,
-                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
-            },
-            DepEntry::UseConditional {
-                flag: "ssl".into(),
-                negate: true,
-                children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
-            },
-        ],
-    ));
-    repo.add(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
-    repo.add(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+                },
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: true,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+                },
+            ],
+        )
+        .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
 
-    let use_config = UseConfig {
-        solver_decided: ["ssl"].into_iter().map(Interned::intern).collect(),
-        ..UseConfig::default()
-    };
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -544,7 +621,7 @@ fn solve_solver_decided_flag_both_directions() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     // Bias is off → libressl in, openssl out.
@@ -570,43 +647,42 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
     // Since bar forces openssl into the solution, and libressl
     // (from !ssl?) would conflict, the solver must choose ssl=on.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![
-            DepEntry::UseConditional {
-                flag: "ssl".into(),
-                negate: false,
-                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
-            },
-            DepEntry::UseConditional {
-                flag: "ssl".into(),
-                negate: true,
-                children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
-            },
-        ],
-    ));
-    repo.add(pkg(
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+                },
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: true,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+                },
+            ],
+        )
+        .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(pkg(
         "dev-lib/openssl-3.0.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("!!dev-lib/libressl").unwrap())],
     ));
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "dev-lib/libressl-3.9.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("!!dev-lib/openssl").unwrap())],
     ));
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/bar-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
     ));
 
-    let use_config = UseConfig {
-        solver_decided: ["ssl"].into_iter().map(Interned::intern).collect(),
-        ..UseConfig::default()
-    };
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    let mut provider = PortageDependencyProvider::new(&repo);
     let reqs = vec![
         provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap()),
         provider.intern_requirement(&Dep::parse("app-misc/bar").unwrap()),
@@ -618,7 +694,7 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("app-misc/bar-1.0"));
@@ -632,10 +708,10 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
         "libressl conflicts with openssl: {:?}",
         cpvs
     );
-    // virtual/USE_ssl should be selected (flag forced on).
+    // __internal__/USE_ssl should be selected (flag forced on).
     assert!(
-        cpvs.iter().any(|c| c.contains("virtual/USE_ssl")),
-        "virtual/USE_ssl should be selected: {:?}",
+        cpvs.iter().any(|c| c.contains("__internal__/USE_ssl")),
+        "__internal__/USE_ssl should be selected: {:?}",
         cpvs
     );
 }
@@ -646,18 +722,17 @@ fn solve_solver_decided_flag_not_needed_skips_virtuals() {
     // but foo doesn't reference it, so no virtual packages should
     // appear in the solution.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-    ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        )
+        .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let use_config = UseConfig {
-        solver_decided: ["ssl"].into_iter().map(Interned::intern).collect(),
-        ..UseConfig::default()
-    };
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -666,14 +741,14 @@ fn solve_solver_decided_flag_not_needed_skips_virtuals() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert_eq!(cpvs.len(), 2);
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-lib/bar-1.0"));
     // No virtual USE packages should appear.
     assert!(
-        !cpvs.iter().any(|c| c.contains("virtual/")),
+        !cpvs.iter().any(|c| c.contains("__internal__/")),
         "no virtual packages expected: {:?}",
         cpvs
     );
@@ -686,26 +761,10 @@ fn solve_repo_constraint_matches() {
     // Two versions of the same package in different repos.
     // A dep with ::gentoo should only pick the gentoo version.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: Some("gentoo".into()),
-        dependencies: PackageDeps::default(),
-    });
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/foo-2.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: Some("guru".into()),
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(pkg("dev-lib/foo-1.0", "0", vec![]).repo("gentoo"));
+    repo.add_pkg(pkg("dev-lib/foo-2.0", "0", vec![]).repo("guru"));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("dev-lib/foo::gentoo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -714,7 +773,7 @@ fn solve_repo_constraint_matches() {
 
     let cpvs: Vec<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert_eq!(cpvs, vec!["dev-lib/foo-1.0"]);
 }
@@ -723,17 +782,9 @@ fn solve_repo_constraint_matches() {
 fn solve_repo_constraint_excludes() {
     // Only a guru version exists; dep requires ::gentoo → unsolvable.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: Some("guru".into()),
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(pkg("dev-lib/foo-1.0", "0", vec![]).repo("guru"));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("dev-lib/foo::gentoo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -745,9 +796,9 @@ fn solve_repo_constraint_excludes() {
 fn solve_repo_constraint_no_repo_on_candidate() {
     // Candidate has no repo set; dep requires ::gentoo → no match.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lib/foo-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/foo-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("dev-lib/foo::gentoo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -759,17 +810,9 @@ fn solve_repo_constraint_no_repo_on_candidate() {
 fn solve_no_repo_constraint_accepts_any() {
     // Dep without ::repo should accept candidates from any repo.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: Some("guru".into()),
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(pkg("dev-lib/foo-1.0", "0", vec![]).repo("guru"));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("dev-lib/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -784,22 +827,18 @@ fn solve_no_repo_constraint_accepts_any() {
 fn solve_use_dep_enabled_matches() {
     // foo depends on bar[ssl]. bar has ssl enabled → should resolve.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl]").unwrap())],
     ));
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/bar-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec!["ssl".into()],
-        use_flags: ["ssl".into()].into_iter().collect(),
-        repo: None,
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(
+        pkg("dev-lib/bar-1.0", "0", vec![])
+            .iuse(&["ssl"])
+            .use_flags(&["ssl"]),
+    );
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -814,14 +853,14 @@ fn solve_use_dep_enabled_no_match() {
     // USE-dep constraints are not enforced during solving (deferred to
     // post-solve validation), so the solver finds a solution regardless.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl]").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -834,14 +873,14 @@ fn solve_use_dep_enabled_no_match() {
 fn solve_use_dep_disabled_matches() {
     // foo depends on bar[-debug]. bar does NOT have debug → should resolve.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[-debug]").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -856,22 +895,18 @@ fn solve_use_dep_disabled_no_match() {
     // USE-dep constraints are not enforced during solving (deferred to
     // post-solve validation), so the solver finds a solution regardless.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[-debug]").unwrap())],
     ));
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/bar-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec!["debug".into()],
-        use_flags: ["debug".into()].into_iter().collect(),
-        repo: None,
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(
+        pkg("dev-lib/bar-1.0", "0", vec![])
+            .iuse(&["debug"])
+            .use_flags(&["debug"]),
+    );
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -885,23 +920,19 @@ fn solve_use_dep_picks_matching_version() {
     // foo depends on bar[ssl]. bar-1.0 has ssl off, bar-2.0 has ssl on.
     // Solver should pick bar-2.0.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl]").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/bar-2.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec!["ssl".into()],
-        use_flags: ["ssl".into()].into_iter().collect(),
-        repo: None,
-        dependencies: PackageDeps::default(),
-    });
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(
+        pkg("dev-lib/bar-2.0", "0", vec![])
+            .iuse(&["ssl"])
+            .use_flags(&["ssl"]),
+    );
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -909,7 +940,7 @@ fn solve_use_dep_picks_matching_version() {
     let solution = solver.solve(problem).unwrap();
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("dev-lib/bar-2.0"));
     assert!(!cpvs.contains("dev-lib/bar-1.0"));
@@ -920,28 +951,21 @@ fn solve_use_dep_conditional() {
     // foo depends on bar[ssl?]. Parent has ssl enabled → bar must have ssl.
     // bar-1.0 has ssl → should resolve.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl?]").unwrap())],
-    ));
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("dev-lib/bar-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec!["ssl".into()],
-        use_flags: ["ssl".into()].into_iter().collect(),
-        repo: None,
-        dependencies: PackageDeps::default(),
-    });
-
-    let use_config = UseConfig::from(
-        ["ssl"]
-            .into_iter()
-            .map(Interned::intern)
-            .collect::<HashSet<_>>(),
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl?]").unwrap())],
+        )
+        .use_config(&use_flags(&["ssl"])),
     );
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    repo.add_pkg(
+        pkg("dev-lib/bar-1.0", "0", vec![])
+            .iuse(&["ssl"])
+            .use_flags(&["ssl"]),
+    );
+
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -955,14 +979,14 @@ fn solve_use_dep_conditional_inactive() {
     // foo depends on bar[ssl?]. Parent has ssl DISABLED → no constraint.
     // bar-1.0 has no ssl → should still resolve.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl?]").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -978,25 +1002,17 @@ fn solve_deps_from_multiple_classes() {
     // foo has DEPEND on bar, RDEPEND on baz, BDEPEND on qux.
     // All three should appear in the solution.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-            rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap())],
-            bdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/qux").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/qux-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
+        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap())],
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/qux").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/qux-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1004,7 +1020,7 @@ fn solve_deps_from_multiple_classes() {
     let solution = solver.solve(problem).unwrap();
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert_eq!(cpvs.len(), 4);
     assert!(cpvs.contains("app-misc/foo-1.0"));
@@ -1017,21 +1033,13 @@ fn solve_deps_from_multiple_classes() {
 fn solve_pdepend_treated_as_requirement() {
     // foo has PDEPEND on bar. For now it's treated as a hard requirement.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
+        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1044,21 +1052,13 @@ fn solve_pdepend_treated_as_requirement() {
 fn solve_empty_dep_classes_ignored() {
     // foo has only RDEPEND on bar, all other classes empty.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/foo-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1074,32 +1074,16 @@ fn solve_cyclic_via_pdepend() {
     // A RDEPEND B, B PDEPEND A.
     // Solver should select both A and B.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/aaa-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/bbb-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
+    repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("app-misc/bbb-1.0", "0", vec![]).deps(PackageDeps {
+        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
+        ..PackageDeps::default()
+    }));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1108,7 +1092,7 @@ fn solve_cyclic_via_pdepend() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert_eq!(cpvs.len(), 2);
     assert!(cpvs.contains("app-misc/aaa-1.0"));
@@ -1119,14 +1103,14 @@ fn solve_cyclic_via_pdepend() {
 fn install_order_no_cycle() {
     // A DEPEND B, B has no deps. install_order → [B, A].
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/aaa-1.0",
         "0",
         vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
     ));
-    repo.add(pkg("dev-lib/bbb-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1136,7 +1120,7 @@ fn install_order_no_cycle() {
     let order = solver.provider().install_order(&solution).unwrap();
     let names: Vec<String> = order
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     // B must come before A.
     let pos_b = names.iter().position(|n| n == "dev-lib/bbb-1.0").unwrap();
@@ -1154,32 +1138,16 @@ fn install_order_pdepend_deferred() {
     // install_order should succeed (PDEPEND edge is deferred).
     // B should come before A (A needs B at runtime).
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/aaa-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/bbb-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
+    repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("app-misc/bbb-1.0", "0", vec![]).deps(PackageDeps {
+        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
+        ..PackageDeps::default()
+    }));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1189,7 +1157,7 @@ fn install_order_pdepend_deferred() {
     let order = solver.provider().install_order(&solution).unwrap();
     let names: Vec<String> = order
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     // B installed first, then A. B's PDEPEND on A is satisfied after.
     let pos_b = names.iter().position(|n| n == "app-misc/bbb-1.0").unwrap();
@@ -1206,25 +1174,17 @@ fn dependency_graph_labels() {
     // A has DEPEND B, RDEPEND C, PDEPEND D.
     // dependency_graph() should return 3 edges with correct classes.
     let mut repo = InMemoryRepository::new();
-    repo.add(PackageMetadata {
-        cpv: Cpv::parse("app-misc/aaa-1.0").unwrap(),
-        slot: Some("0".into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
-            rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ccc").unwrap())],
-            pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ddd").unwrap())],
-            ..PackageDeps::default()
-        },
-    });
-    repo.add(pkg("dev-lib/bbb-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/ccc-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/ddd-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
+        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ccc").unwrap())],
+        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ddd").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/ccc-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/ddd-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1242,8 +1202,7 @@ fn dependency_graph_labels() {
             .find(|e| {
                 solver
                     .provider()
-                    .package_metadata(e.to)
-                    .cpv
+                    .package_cpv(e.to)
                     .to_string()
                     .contains(target_pkg)
             })
@@ -1261,14 +1220,13 @@ fn dependency_graph_labels() {
 fn favored_prefers_installed_version() {
     // Repo has rust 1.75 and 1.76; installed=1.75 Favored; req=dev-lang/rust → picks 1.75.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg("dev-lang/rust-1.75.0", "0", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("dev-lang/rust").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1276,22 +1234,21 @@ fn favored_prefers_installed_version() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
 }
 
 #[test]
 fn favored_yields_to_constraint() {
     // Repo has rust 1.75 and 1.76; installed=1.75 Favored; req=>=1.76 → picks 1.76.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg("dev-lang/rust-1.75.0", "0", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse(">=dev-lang/rust-1.76.0").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1299,22 +1256,21 @@ fn favored_yields_to_constraint() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.76.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.76.0").unwrap());
 }
 
 #[test]
 fn locked_forces_version() {
     // Installed=1.75 Locked; req=dev-lang/rust → picks 1.75.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_locked(pkg("dev-lang/rust-1.75.0", "0", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("dev-lang/rust").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1322,22 +1278,21 @@ fn locked_forces_version() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
 }
 
 #[test]
 fn locked_causes_failure_on_conflict() {
     // Installed=1.75 Locked; req=>=1.76 → solve fails.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.75.0", "0", vec![]));
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_locked(pkg("dev-lang/rust-1.75.0", "0", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse(">=dev-lang/rust-1.76.0").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1349,13 +1304,12 @@ fn locked_causes_failure_on_conflict() {
 fn installed_not_in_repo_injected() {
     // Repo has only 1.76; installed=1.75 Favored → 1.75 injected, picked.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg("dev-lang/rust-1.75.0", "0", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("dev-lang/rust").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1363,8 +1317,8 @@ fn installed_not_in_repo_injected() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/rust-1.75.0").unwrap());
 }
 
 #[test]
@@ -1372,14 +1326,13 @@ fn installed_with_slots() {
     // Repo has python 3.11.9 and 3.12.4; installed=3.11.5 Favored (not in repo).
     // The installed 3.11.5 is injected and picked for :3.11.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
-    repo.add(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg("dev-lang/python-3.11.5", "3.11", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("dev-lang/python:3.11").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1387,8 +1340,8 @@ fn installed_with_slots() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/python-3.11.5").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/python-3.11.5").unwrap());
 }
 
 // ── ExactlyOneOf (^^) and AtMostOneOf (??) tests ──────────────
@@ -1398,7 +1351,7 @@ fn solve_exactly_one_of() {
     // ^^ ( bar baz ) with both available → mutual exclusion ensures
     // exactly one alternative is selected.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::ExactlyOneOf(vec![
@@ -1406,10 +1359,10 @@ fn solve_exactly_one_of() {
             DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap()),
         ])],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1418,7 +1371,7 @@ fn solve_exactly_one_of() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -1440,7 +1393,7 @@ fn solve_at_most_one_of_optional() {
     // virtual is selected (biased first in the union), so neither
     // bar nor baz is installed.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::AtMostOneOf(vec![
@@ -1448,10 +1401,10 @@ fn solve_at_most_one_of_optional() {
             DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap()),
         ])],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1460,7 +1413,7 @@ fn solve_at_most_one_of_optional() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     // Neither bar nor baz should be installed.
@@ -1481,28 +1434,25 @@ fn solve_exactly_one_of_with_use_conditional() {
     // ^^ ( ssl? ( openssl ) libressl ) with ssl enabled → both are
     // candidates but mutual exclusion ensures exactly one is selected.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::ExactlyOneOf(vec![
-            DepEntry::UseConditional {
-                flag: "ssl".into(),
-                negate: false,
-                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
-            },
-            DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap()),
-        ])],
-    ));
-    repo.add(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
-    repo.add(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
-
-    let use_config = UseConfig::from(
-        ["ssl"]
-            .into_iter()
-            .map(Interned::intern)
-            .collect::<HashSet<_>>(),
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::ExactlyOneOf(vec![
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+                },
+                DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap()),
+            ])],
+        )
+        .use_config(&use_flags(&["ssl"])),
     );
-    let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1511,7 +1461,7 @@ fn solve_exactly_one_of_with_use_conditional() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -1533,7 +1483,7 @@ fn solve_exactly_one_of_excludes_second() {
     // (satisfies both the direct dep and the ^^ group), baz is excluded
     // by mutual exclusion.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![
@@ -1544,10 +1494,10 @@ fn solve_exactly_one_of_excludes_second() {
             DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap()),
         ],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1556,7 +1506,7 @@ fn solve_exactly_one_of_excludes_second() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -1576,7 +1526,7 @@ fn solve_at_most_one_of_with_independent_dep() {
     // ?? ( bar baz ) plus independent dep on bar → bar installed,
     // baz excluded by mutual exclusion.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![
@@ -1587,10 +1537,10 @@ fn solve_at_most_one_of_with_independent_dep() {
             DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap()),
         ],
     ));
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/baz-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/baz-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1599,7 +1549,7 @@ fn solve_at_most_one_of_with_independent_dep() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(
@@ -1618,7 +1568,7 @@ fn solve_at_most_one_of_with_independent_dep() {
 fn solve_exactly_one_of_three_way() {
     // ^^ ( a b c ) → exactly one selected.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::ExactlyOneOf(vec![
@@ -1627,11 +1577,11 @@ fn solve_exactly_one_of_three_way() {
             DepEntry::Atom(Dep::parse("dev-lib/ccc").unwrap()),
         ])],
     ));
-    repo.add(pkg("dev-lib/aaa-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/bbb-1.0", "0", vec![]));
-    repo.add(pkg("dev-lib/ccc-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/aaa-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/ccc-1.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1640,7 +1590,7 @@ fn solve_exactly_one_of_three_way() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert!(cpvs.contains("app-misc/foo-1.0"));
     // Exactly one of aaa, bbb, ccc should be selected.
@@ -1659,14 +1609,13 @@ fn solve_exactly_one_of_three_way() {
 fn locked_does_not_affect_other_slots() {
     // Locked python:3.11; req=python:3.12 → 3.12 selected freely.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
-    repo.add(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.12.4", "3.12", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_locked(pkg("dev-lang/python-3.11.9", "3.11", vec![]));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("dev-lang/python:3.12").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1674,15 +1623,15 @@ fn locked_does_not_affect_other_slots() {
     let solution = solver.solve(problem).unwrap();
 
     assert_eq!(solution.len(), 1);
-    let meta = solver.provider().package_metadata(solution[0]);
-    assert_eq!(meta.cpv, Cpv::parse("dev-lang/python-3.12.4").unwrap());
+    let cpv = solver.provider().package_cpv(solution[0]);
+    assert_eq!(*cpv, Cpv::parse("dev-lang/python-3.12.4").unwrap());
 }
 
 #[test]
 fn installed_deps_are_resolved() {
     // Installed foo (not in repo) depends on bar (in repo) → both selected.
     let mut repo = InMemoryRepository::new();
-    repo.add(pkg("dev-lib/bar-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg(
@@ -1691,8 +1640,7 @@ fn installed_deps_are_resolved() {
         vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
     ));
 
-    let mut provider =
-        PortageDependencyProvider::with_installed(&repo, &UseConfig::default(), &installed);
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1701,7 +1649,7 @@ fn installed_deps_are_resolved() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
     assert_eq!(cpvs.len(), 2);
     assert!(cpvs.contains("app-misc/foo-1.0"));
@@ -1715,7 +1663,7 @@ fn solve_any_of_with_all_of_groups() {
     // Models the python_gen_any_dep pattern:
     // || ( ( dev-lang/python:3.14 dev-python/sphinx ) ( dev-lang/python:3.13 dev-python/sphinx ) )
     // The solver must pick one group: both python AND sphinx from the same group.
-    repo.add(pkg(
+    repo.add_pkg(pkg(
         "app-misc/foo-1.0",
         "0",
         vec![DepEntry::AnyOf(vec![
@@ -1729,11 +1677,11 @@ fn solve_any_of_with_all_of_groups() {
             ]),
         ])],
     ));
-    repo.add(pkg("dev-lang/python-3.13.0", "3.13", vec![]));
-    repo.add(pkg("dev-lang/python-3.14.0", "3.14", vec![]));
-    repo.add(pkg("dev-python/sphinx-7.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.13.0", "3.13", vec![]));
+    repo.add_pkg(pkg("dev-lang/python-3.14.0", "3.14", vec![]));
+    repo.add_pkg(pkg("dev-python/sphinx-7.0.0", "0", vec![]));
 
-    let mut provider = PortageDependencyProvider::new(&repo, &UseConfig::default());
+    let mut provider = PortageDependencyProvider::new(&repo);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
     let problem = Problem::new().requirements(vec![req]);
 
@@ -1742,10 +1690,10 @@ fn solve_any_of_with_all_of_groups() {
 
     let cpvs: HashSet<String> = solution
         .iter()
-        .map(|&sid| solver.provider().package_metadata(sid).cpv.to_string())
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
         .collect();
 
-    // foo + virtual/allof choice + exactly one python slot + sphinx = 4
+    // foo + __internal__/allof choice + exactly one python slot + sphinx = 4
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-python/sphinx-7.0.0"));
     // Exactly one python slot, not both
@@ -1758,4 +1706,114 @@ fn solve_any_of_with_all_of_groups() {
     if cpvs.contains("dev-lang/python-3.13.0") {
         assert!(cpvs.contains("dev-python/sphinx-7.0.0"));
     }
+}
+
+#[test]
+fn use_dep_equality_reads_the_parent() {
+    // foo has ssl off, bar has ssl on; foo depends on bar[ssl=].
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl=]").unwrap())],
+        )
+        .iuse(&["ssl"]),
+    );
+    repo.add_pkg(
+        pkg("dev-lib/bar-1.0", "0", vec![])
+            .iuse(&["ssl"])
+            .use_flags(&["ssl"]),
+    );
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
+    let problem = Problem::new().requirements(vec![req]);
+    let mut solver = Solver::new(provider);
+    let solution = solver.solve(problem).unwrap();
+
+    let edges = solver.provider().dependency_graph(&solution);
+    assert!(
+        edges.iter().all(|e| !solver
+            .provider()
+            .package_cpv(e.to)
+            .to_string()
+            .contains("bar")),
+        "foo's ssl is off and bar's is on, so [ssl=] is unsatisfied: {edges:?}"
+    );
+}
+
+#[test]
+fn solver_decided_flag_does_not_override_another_package() {
+    // a cedes ssl to the solver; b has ssl fixed on and !ssl? ( x ).
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(
+        pkg("app-misc/a-1.0", "0", vec![])
+            .iuse(&["ssl"])
+            .use_config(&solver_decided(&["ssl"])),
+    );
+    repo.add_pkg(
+        pkg(
+            "app-misc/b-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: true,
+                children: vec![DepEntry::Atom(Dep::parse("dev-libs/x").unwrap())],
+            }],
+        )
+        .iuse(&["ssl"])
+        .use_flags(&["ssl"]),
+    );
+    repo.add_pkg(pkg("dev-libs/x-1.0", "0", vec![]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let problem = Problem::new().requirements(vec![
+        provider.intern_requirement(&Dep::parse("app-misc/a").unwrap()),
+        provider.intern_requirement(&Dep::parse("app-misc/b").unwrap()),
+    ]);
+    let mut solver = Solver::new(provider);
+    let solution = solver.solve(problem).unwrap();
+    let cpvs: HashSet<String> = solution
+        .iter()
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
+        .collect();
+    assert!(
+        !cpvs.contains("dev-libs/x-1.0"),
+        "b's ssl is fixed on, so !ssl? is skipped: {cpvs:?}"
+    );
+}
+
+#[test]
+fn unoffered_installed_package_without_facts_is_injected() {
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/foo-1.0",
+        "0",
+        vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+    ));
+    let mut installed = InstalledSet::new();
+    installed.add(
+        InstalledPackage {
+            cpn: Cpn::new("dev-lib", "bar"),
+            version: Version::parse("1.0").unwrap(),
+            slot: Some(Interned::intern("0")),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+            blockers: vec![],
+        },
+        None,
+    );
+
+    let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
+    let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
+    let problem = Problem::new().requirements(vec![req]);
+    let mut solver = Solver::new(provider);
+    let solution = solver.solve(problem).unwrap();
+    let cpvs: HashSet<String> = solution
+        .iter()
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
+        .collect();
+    assert!(cpvs.contains("dev-lib/bar-1.0"), "{cpvs:?}");
 }

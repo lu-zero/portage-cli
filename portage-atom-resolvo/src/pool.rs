@@ -5,10 +5,11 @@
 //! portage-atom value. The provider and interner implementations index into
 //! this pool.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
+use portage_atom::{Cpn, Cpv, Operator, Version};
+use portage_solver::{DepClass, InstalledPackage, PackageDeps, UseConfig, VersionFacts};
 use resolvo::{
     ConditionId, DenseIndex, NameId, SolvableId, StringId, VersionSetId, VersionSetUnionId,
 };
@@ -27,41 +28,6 @@ pub struct DepEdge {
     pub to: SolvableId,
     /// Which dependency class this edge comes from
     pub class: DepClass,
-}
-
-/// Configuration for USE flag evaluation
-///
-/// Controls how USE-conditional dependency groups (`use? ( deps )`) are
-/// handled during provider construction:
-///
-/// - **`enabled`** — flags eagerly included (normal `use?` includes
-///   children, `!use?` skips them).
-/// - **`disabled`** — flags eagerly excluded (`use?` skips children,
-///   `!use?` includes them); the implicit default for any unlisted flag.
-///
-/// - **`solver_decided`** — the SAT solver decides: a virtual solvable
-///   `virtual/USE_<flag>` is created, and selecting it activates the
-///   corresponding `use? ( deps )`. Negated `!use? ( deps )` on
-///   solver-decided flags are included **unconditionally** (conservative:
-///   resolvo conditions have no NOT operator).
-#[derive(Debug, Clone, Default)]
-pub struct UseConfig {
-    /// Flags forced ON: `use? ( deps )` active, `!use? ( deps )` skipped
-    pub enabled: HashSet<Interned<DefaultInterner>>,
-    /// Flags forced OFF: `use? ( deps )` skipped, `!use? ( deps )` active
-    pub disabled: HashSet<Interned<DefaultInterner>>,
-    /// Flags left for the SAT solver to decide (via a `virtual/USE_<flag>`)
-    pub solver_decided: HashSet<Interned<DefaultInterner>>,
-}
-
-impl From<HashSet<Interned<DefaultInterner>>> for UseConfig {
-    fn from(enabled: HashSet<Interned<DefaultInterner>>) -> Self {
-        Self {
-            enabled,
-            disabled: HashSet::new(),
-            solver_decided: HashSet::new(),
-        }
-    }
 }
 
 /// Package name used as the resolvo name axis
@@ -87,94 +53,24 @@ impl std::fmt::Display for PackageName {
     }
 }
 
-/// A single candidate version and the metadata resolvo needs to solve it
+/// A candidate version: identity, facts and the resolved USE policy.
 #[derive(Debug, Clone)]
-pub struct PackageMetadata {
+pub(crate) struct Candidate {
     /// Category/package/version of this candidate
     pub cpv: Cpv,
     /// Declared slot, if any
     pub slot: Option<Interned<DefaultInterner>>,
     /// Declared subslot, if any
     pub subslot: Option<Interned<DefaultInterner>>,
-    /// Flags declared in `IUSE`
-    pub iuse: Vec<Interned<DefaultInterner>>,
-    /// Flags effectively enabled for this candidate
-    pub use_flags: HashSet<Interned<DefaultInterner>>,
     /// Originating repository, if known
     pub repo: Option<Interned<DefaultInterner>>,
     /// Dependencies separated by PMS dependency class
     pub dependencies: PackageDeps,
+    /// The caller's resolved USE policy for this version
+    pub desired_use: UseConfig,
 }
 
-/// Dependency trees separated by PMS dependency class
-///
-/// Each field corresponds to one ebuild variable:
-/// - `depend` — `DEPEND`: build-time dependencies
-/// - `rdepend` — `RDEPEND`: runtime dependencies
-/// - `bdepend` — `BDEPEND`: build host dependencies (cross-compilation)
-/// - `pdepend` — `PDEPEND`: post-merge dependencies (allows circular deps)
-/// - `idepend` — `IDEPEND`: install-time dependencies
-///
-/// The solver currently treats all classes as hard requirements.  `PDEPEND`
-/// entries are flagged so the package manager can schedule them after the
-/// dependent package.
-#[derive(Debug, Clone, Default)]
-pub struct PackageDeps {
-    /// Build-time dependencies (`DEPEND`)
-    pub depend: Vec<DepEntry>,
-    /// Runtime dependencies (`RDEPEND`)
-    pub rdepend: Vec<DepEntry>,
-    /// Build host dependencies for cross-compilation (`BDEPEND`)
-    pub bdepend: Vec<DepEntry>,
-    /// Post-merge dependencies (`PDEPEND`)
-    pub pdepend: Vec<DepEntry>,
-    /// Install-time dependencies (`IDEPEND`)
-    pub idepend: Vec<DepEntry>,
-}
-
-impl PackageDeps {
-    /// Iterate over all dependency classes and their entries
-    pub fn iter_classes(&self) -> impl Iterator<Item = (DepClass, &[DepEntry])> {
-        [
-            (DepClass::Depend, self.depend.as_slice()),
-            (DepClass::Rdepend, self.rdepend.as_slice()),
-            (DepClass::Bdepend, self.bdepend.as_slice()),
-            (DepClass::Pdepend, self.pdepend.as_slice()),
-            (DepClass::Idepend, self.idepend.as_slice()),
-        ]
-        .into_iter()
-        .filter(|(_, entries)| !entries.is_empty())
-    }
-}
-
-/// PMS dependency class
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DepClass {
-    /// `DEPEND` — build-time
-    Depend,
-    /// `RDEPEND` — runtime
-    Rdepend,
-    /// `BDEPEND` — build host (cross-compilation)
-    Bdepend,
-    /// `PDEPEND` — post-merge
-    Pdepend,
-    /// `IDEPEND` — install-time
-    Idepend,
-}
-
-impl std::fmt::Display for DepClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DepClass::Depend => write!(f, "DEPEND"),
-            DepClass::Rdepend => write!(f, "RDEPEND"),
-            DepClass::Bdepend => write!(f, "BDEPEND"),
-            DepClass::Pdepend => write!(f, "PDEPEND"),
-            DepClass::Idepend => write!(f, "IDEPEND"),
-        }
-    }
-}
-
-/// Version constraint derived from a [`DepEntry`]
+/// Version constraint derived from a [`portage_atom::DepEntry`]
 ///
 /// For normal (non-blocker) dependencies the constraint is used directly:
 /// `filter_candidates` returns candidates whose version **matches**
@@ -264,7 +160,7 @@ pub struct PortagePool {
     pub(crate) names_rev: HashMap<PackageName, NameId>,
 
     // SolvableId arena
-    pub(crate) solvables: Vec<PackageMetadata>,
+    pub(crate) solvables: Vec<Candidate>,
     pub(crate) solvable_names: Vec<NameId>,
 
     // VersionSetId arena
@@ -320,7 +216,7 @@ impl PortagePool {
     // --- SolvableId ---
 
     /// Add a solvable (concrete package version) to the pool
-    pub fn intern_solvable(&mut self, name_id: NameId, meta: PackageMetadata) -> SolvableId {
+    pub(crate) fn intern_solvable(&mut self, name_id: NameId, meta: Candidate) -> SolvableId {
         let id = SolvableId::from_index(self.solvables.len());
         self.solvables.push(meta);
         self.solvable_names.push(name_id);
@@ -328,7 +224,7 @@ impl PortagePool {
     }
 
     /// Look up the metadata for a [`SolvableId`]
-    pub fn resolve_solvable(&self, id: SolvableId) -> &PackageMetadata {
+    pub(crate) fn resolve_solvable(&self, id: SolvableId) -> &Candidate {
         &self.solvables[id.to_index()]
     }
 
@@ -420,54 +316,33 @@ impl Default for PortagePool {
     }
 }
 
-/// Policy for how the solver treats an installed package
-///
-/// See [`InstalledSet`] for usage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum InstalledPolicy {
-    /// Solver prefers this version but may choose a different one
-    Favored,
-    /// Solver MUST keep this exact version; solve fails if impossible
-    Locked,
+/// An installed package and the facts to inject when the repository lacks it.
+#[derive(Debug, Clone)]
+pub struct InstalledEntry {
+    /// Identity, policy and active USE.
+    pub package: InstalledPackage,
+    /// Metadata for a package the repository does not offer.
+    pub facts: Option<VersionFacts>,
 }
 
-/// Packages currently installed on the system
+/// Packages currently installed on the system.
 ///
 /// Installed packages not found in the repository are injected into the
-/// candidate pool automatically so the solver can reference them.
-///
-/// # Example
-///
-/// ```ignore
-/// let mut installed = InstalledSet::new();
-/// installed.add_favored(some_meta);
-/// installed.add_locked(other_meta);
-/// let provider = PortageDependencyProvider::with_installed(&repo, &use_config, &installed);
-/// ```
+/// candidate pool from their [`InstalledEntry::facts`].
 #[derive(Debug, Clone, Default)]
 pub struct InstalledSet {
-    pub(crate) packages: Vec<(PackageMetadata, InstalledPolicy)>,
+    pub(crate) entries: Vec<InstalledEntry>,
 }
 
 impl InstalledSet {
-    /// Create an empty installed set
+    /// Create an empty installed set.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a package with an explicit policy
-    pub fn add(&mut self, meta: PackageMetadata, policy: InstalledPolicy) {
-        self.packages.push((meta, policy));
-    }
-
-    /// Add a package as [`InstalledPolicy::Favored`] (soft preference)
-    pub fn add_favored(&mut self, meta: PackageMetadata) {
-        self.packages.push((meta, InstalledPolicy::Favored));
-    }
-
-    /// Add a package as [`InstalledPolicy::Locked`] (hard constraint)
-    pub fn add_locked(&mut self, meta: PackageMetadata) {
-        self.packages.push((meta, InstalledPolicy::Locked));
+    /// Add an installed package, with the facts to use if the repository lacks it.
+    pub fn add(&mut self, package: InstalledPackage, facts: Option<VersionFacts>) {
+        self.entries.push(InstalledEntry { package, facts });
     }
 }
 
@@ -519,14 +394,13 @@ mod tests {
             cpn: Cpn::new("dev-lang", "rust"),
             slot: None,
         });
-        let meta = PackageMetadata {
+        let meta = Candidate {
             cpv: Cpv::parse("dev-lang/rust-1.75.0").unwrap(),
             slot: Some(Interned::intern("0")),
             subslot: None,
-            iuse: vec![],
-            use_flags: HashSet::new(),
             repo: None,
             dependencies: PackageDeps::default(),
+            desired_use: UseConfig::default(),
         };
         let sid = pool.intern_solvable(name_id, meta);
         assert_eq!(pool.solvable_name(sid), name_id);

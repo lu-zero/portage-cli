@@ -1,10 +1,7 @@
-use std::collections::HashSet;
-
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
-use portage_atom::{Cpn, Cpv, Dep};
+use portage_atom::{Cpn, Cpv, Dep, DepEntry};
 use portage_atom_resolvo::{
-    DepEntry, InMemoryRepository, PackageDeps, PackageMetadata, PortageDependencyProvider,
-    UseConfig, interner,
+    InMemoryRepository, PackageDeps, PortageDependencyProvider, UseConfig, VersionFacts, interner,
 };
 use resolvo::{Problem, Solver};
 
@@ -85,16 +82,19 @@ fn bench_repository_add(c: &mut Criterion) {
             let mut repo = InMemoryRepository::new();
             for i in 0..1000 {
                 let cpv = Cpv::parse(&format!("cat/pkg-{i}-1.0")).unwrap();
-                let meta = PackageMetadata {
+                repo.add(
                     cpv,
-                    slot: None,
-                    subslot: None,
-                    iuse: vec![],
-                    use_flags: Default::default(),
-                    repo: None,
-                    dependencies: PackageDeps::default(),
-                };
-                repo.add(meta);
+                    VersionFacts {
+                        slot: None,
+                        subslot: None,
+                        repo: None,
+                        iuse: vec![],
+                        iuse_defaults: Default::default(),
+                        deps: PackageDeps::default(),
+                        required_use: None,
+                    },
+                    UseConfig::new(),
+                );
             }
             black_box(repo);
         })
@@ -113,23 +113,65 @@ fn bench_string_alloc(c: &mut Criterion) {
     });
 }
 
-fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> PackageMetadata {
-    PackageMetadata {
+struct TestPkg {
+    cpv: Cpv,
+    facts: VersionFacts,
+}
+
+fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> TestPkg {
+    TestPkg {
         cpv: Cpv::parse(cpv).unwrap(),
-        slot: Some(interner::Interned::intern(slot)),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: deps,
-            ..PackageDeps::default()
+        facts: VersionFacts {
+            slot: Some(interner::Interned::intern(slot)),
+            subslot: None,
+            repo: None,
+            iuse: vec![],
+            iuse_defaults: Default::default(),
+            deps: PackageDeps {
+                depend: deps,
+                ..PackageDeps::default()
+            },
+            required_use: None,
         },
     }
 }
 
-fn build_realistic_repo() -> InMemoryRepository {
-    let mut repo = InMemoryRepository::new();
+struct UseRepo {
+    repo: InMemoryRepository,
+    use_config: UseConfig,
+}
+
+impl UseRepo {
+    fn new(use_config: &UseConfig) -> Self {
+        Self {
+            repo: InMemoryRepository::new(),
+            use_config: use_config.clone(),
+        }
+    }
+
+    fn add(&mut self, pkg: TestPkg) {
+        self.repo.add(pkg.cpv, pkg.facts, self.use_config.clone());
+    }
+}
+
+impl std::ops::Deref for UseRepo {
+    type Target = InMemoryRepository;
+
+    fn deref(&self) -> &Self::Target {
+        &self.repo
+    }
+}
+
+fn use_flags(flags: &[&str]) -> UseConfig {
+    let mut cfg = UseConfig::new();
+    for f in flags {
+        cfg.enable(interner::Interned::intern(f));
+    }
+    cfg
+}
+
+fn build_realistic_repo(use_config: &UseConfig) -> UseRepo {
+    let mut repo = UseRepo::new(use_config);
 
     // sys-libs/zlib: two versions
     repo.add(pkg("sys-libs/zlib-1.2.13", "0", vec![]));
@@ -242,33 +284,23 @@ fn build_realistic_repo() -> InMemoryRepository {
 }
 
 fn bench_provider_construction(c: &mut Criterion) {
-    let repo = build_realistic_repo();
-    let use_config = UseConfig::from(
-        ["ssl", "xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(*s))
-            .collect::<HashSet<_>>(),
-    );
+    let use_config = use_flags(&["ssl", "xml"]);
+    let repo = build_realistic_repo(&use_config);
 
     c.bench_function("provider_construction", |b| {
         b.iter(|| {
-            black_box(PortageDependencyProvider::new(&repo, &use_config));
+            black_box(PortageDependencyProvider::new(&repo));
         })
     });
 }
 
 fn bench_solve_resolution(c: &mut Criterion) {
-    let repo = build_realistic_repo();
-    let use_config = UseConfig::from(
-        ["ssl", "xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(*s))
-            .collect::<HashSet<_>>(),
-    );
+    let use_config = use_flags(&["ssl", "xml"]);
+    let repo = build_realistic_repo(&use_config);
 
     c.bench_function("solve_resolution", |b| {
         b.iter(|| {
-            let mut provider = PortageDependencyProvider::new(&repo, &use_config);
+            let mut provider = PortageDependencyProvider::new(&repo);
             let reqs: Vec<_> = [
                 "net-misc/curl",
                 "app-portage/gentoolkit",
@@ -286,20 +318,15 @@ fn bench_solve_resolution(c: &mut Criterion) {
 }
 
 fn bench_solve_resolution_isolated(c: &mut Criterion) {
-    let repo = build_realistic_repo();
-    let use_config = UseConfig::from(
-        ["ssl", "xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(*s))
-            .collect::<HashSet<_>>(),
-    );
+    let use_config = use_flags(&["ssl", "xml"]);
+    let repo = build_realistic_repo(&use_config);
 
     let mut group = c.benchmark_group("resolution");
     group.throughput(Throughput::Elements(3));
 
     group.bench_function("solve_3_requirements", |b| {
         b.iter_batched(
-            || PortageDependencyProvider::new(&repo, &use_config),
+            || PortageDependencyProvider::new(&repo),
             |mut provider| {
                 let reqs: Vec<_> = [
                     "net-misc/curl",

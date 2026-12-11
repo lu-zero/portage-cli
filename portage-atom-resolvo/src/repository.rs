@@ -1,26 +1,16 @@
 //! Package repository abstraction
 //!
-//! [`PackageRepository`] provides read-only access to a package database.
-//! [`InMemoryRepository`] is a simple implementation for testing.
+//! [`InMemoryRepository`] implements the shared
+//! [`portage_solver::PackageRepository`], backed by a `HashMap`.
 
 use std::collections::HashMap;
 
-use portage_atom::Cpn;
-
-use crate::pool::PackageMetadata;
-
-/// Read-only package database
-pub trait PackageRepository {
-    /// Return all distinct category/package names in the repository
-    fn all_packages(&self) -> Vec<Cpn>;
-
-    /// Return every version available for the given category/package
-    fn versions_for(&self, cpn: &Cpn) -> Vec<PackageMetadata>;
-}
+use portage_atom::{Cpn, Cpv};
+use portage_solver::{PackageRepository, UseConfig, VersionFacts};
 
 /// In-memory repository backed by a `HashMap`, useful for tests
 pub struct InMemoryRepository {
-    packages: HashMap<Cpn, Vec<PackageMetadata>>,
+    packages: HashMap<Cpn, Vec<(Cpv, VersionFacts, UseConfig)>>,
 }
 
 impl InMemoryRepository {
@@ -31,9 +21,12 @@ impl InMemoryRepository {
         }
     }
 
-    /// Add a package version to the repository
-    pub fn add(&mut self, meta: PackageMetadata) {
-        self.packages.entry(meta.cpv.cpn).or_default().push(meta);
+    /// Add a package version, with its facts and resolved USE policy
+    pub fn add(&mut self, cpv: Cpv, facts: VersionFacts, desired_use: UseConfig) {
+        self.packages
+            .entry(cpv.cpn)
+            .or_default()
+            .push((cpv, facts, desired_use));
     }
 }
 
@@ -48,45 +41,57 @@ impl PackageRepository for InMemoryRepository {
         self.packages.keys().cloned().collect()
     }
 
-    fn versions_for(&self, cpn: &Cpn) -> Vec<PackageMetadata> {
-        self.packages.get(cpn).cloned().unwrap_or_default()
+    fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
+        self.packages
+            .get(cpn)
+            .into_iter()
+            .flatten()
+            .map(|(cpv, facts, _)| (cpv.clone(), facts.clone()))
+            .collect()
+    }
+
+    fn desired_use(&self, cpv: &Cpv) -> UseConfig {
+        self.packages
+            .get(&cpv.cpn)
+            .and_then(|versions| versions.iter().find(|(c, _, _)| c == cpv))
+            .map(|(_, _, use_config)| use_config.clone())
+            .unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pool::PackageDeps;
-    use portage_atom::Cpv;
-    use std::collections::HashSet;
+    use portage_atom::interner::Interned;
+    use portage_solver::PackageDeps;
+
+    fn facts() -> VersionFacts {
+        VersionFacts {
+            slot: Some(Interned::intern("0")),
+            subslot: None,
+            repo: None,
+            iuse: vec![],
+            iuse_defaults: Default::default(),
+            deps: PackageDeps::default(),
+            required_use: None,
+        }
+    }
 
     #[test]
     fn in_memory_add_and_query() {
         let mut repo = InMemoryRepository::new();
-        let meta = PackageMetadata {
-            cpv: Cpv::parse("dev-lang/rust-1.75.0").unwrap(),
-            slot: Some("0".into()),
-            subslot: None,
-            iuse: vec![],
-            use_flags: HashSet::new(),
-            repo: None,
-            dependencies: PackageDeps::default(),
-        };
-        repo.add(meta);
+        let cpv = Cpv::parse("dev-lang/rust-1.75.0").unwrap();
+        repo.add(cpv.clone(), facts(), UseConfig::default());
 
         let cpn = Cpn::new("dev-lang", "rust");
-        let pkgs = repo.all_packages();
-        assert_eq!(pkgs.len(), 1);
-        assert_eq!(pkgs[0], cpn);
-
-        let versions = repo.versions_for(&cpn);
-        assert_eq!(versions.len(), 1);
+        assert_eq!(repo.versions_for(&cpn).len(), 1);
+        assert_eq!(repo.all_packages(), vec![cpn]);
+        assert!(repo.desired_use(&cpv).enabled_flags().is_empty());
     }
 
     #[test]
     fn versions_for_unknown_package() {
         let repo = InMemoryRepository::new();
-        let versions = repo.versions_for(&Cpn::new("dev-lang", "rust"));
-        assert!(versions.is_empty());
+        assert!(repo.versions_for(&Cpn::new("dev-lang", "rust")).is_empty());
     }
 }

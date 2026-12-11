@@ -7,50 +7,87 @@
 //! Runs the solver twice — once with `ssl` enabled, once without — to show
 //! how USE flags affect the dependency graph.
 
-use std::collections::HashSet;
-
-use portage_atom::{Cpv, Dep};
+use portage_atom::{Cpv, Dep, DepEntry};
 use portage_atom_resolvo::{
-    DepEntry, InMemoryRepository, PackageDeps, PackageMetadata, PortageDependencyProvider,
-    UseConfig, interner,
+    InMemoryRepository, PackageDeps, PortageDependencyProvider, UseConfig, VersionFacts, interner,
 };
 use resolvo::{DenseIndex, Problem, Solver, VersionSetId};
 
-/// Shorthand to build a PackageMetadata from a CPV string.
-fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> PackageMetadata {
-    PackageMetadata {
-        cpv: Cpv::parse(cpv).unwrap(),
-        slot: Some(slot.into()),
-        subslot: None,
-        iuse: vec![],
-        use_flags: HashSet::new(),
+/// A repository entry under construction.
+struct TestPkg {
+    cpv: Cpv,
+    facts: VersionFacts,
+}
+
+fn facts(slot: &str, subslot: Option<&str>, deps: Vec<DepEntry>) -> VersionFacts {
+    VersionFacts {
+        slot: Some(interner::Interned::intern(slot)),
+        subslot: subslot.map(interner::Interned::intern),
         repo: None,
-        dependencies: PackageDeps {
+        iuse: vec![],
+        iuse_defaults: Default::default(),
+        deps: PackageDeps {
             depend: deps,
             ..PackageDeps::default()
         },
+        required_use: None,
     }
 }
 
-/// Build a PackageMetadata with a sub-slot (e.g. openssl:0/3.2).
-fn pkg_subslot(cpv: &str, slot: &str, subslot: &str, deps: Vec<DepEntry>) -> PackageMetadata {
-    PackageMetadata {
+/// Shorthand to build a repository entry from a CPV string.
+fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> TestPkg {
+    TestPkg {
         cpv: Cpv::parse(cpv).unwrap(),
-        slot: Some(slot.into()),
-        subslot: Some(subslot.into()),
-        iuse: vec![],
-        use_flags: HashSet::new(),
-        repo: None,
-        dependencies: PackageDeps {
-            depend: deps,
-            ..PackageDeps::default()
-        },
+        facts: facts(slot, None, deps),
     }
 }
 
-/// Build the repository — shared between both solver runs.
-fn build_repo() -> InMemoryRepository {
-    let mut repo = InMemoryRepository::new();
+/// Build an entry with a sub-slot (e.g. openssl:0/3.2).
+fn pkg_subslot(cpv: &str, slot: &str, subslot: &str, deps: Vec<DepEntry>) -> TestPkg {
+    TestPkg {
+        cpv: Cpv::parse(cpv).unwrap(),
+        facts: facts(slot, Some(subslot), deps),
+    }
+}
+
+/// A repository whose entries all share one USE policy.
+struct UseRepo {
+    repo: InMemoryRepository,
+    use_config: UseConfig,
+}
+
+impl UseRepo {
+    fn new(use_config: &UseConfig) -> Self {
+        Self {
+            repo: InMemoryRepository::new(),
+            use_config: use_config.clone(),
+        }
+    }
+
+    fn add(&mut self, pkg: TestPkg) {
+        self.repo.add(pkg.cpv, pkg.facts, self.use_config.clone());
+    }
+}
+
+impl std::ops::Deref for UseRepo {
+    type Target = InMemoryRepository;
+
+    fn deref(&self) -> &Self::Target {
+        &self.repo
+    }
+}
+
+fn use_flags(flags: &[&str]) -> UseConfig {
+    let mut cfg = UseConfig::new();
+    for f in flags {
+        cfg.enable(interner::Interned::intern(f));
+    }
+    cfg
+}
+
+/// Build the repository for one USE policy.
+fn build_repo(use_config: &UseConfig) -> UseRepo {
+    let mut repo = UseRepo::new(use_config);
 
     // -- sys-libs/zlib: two versions, single slot --
     repo.add(pkg("sys-libs/zlib-1.2.13", "0", vec![]));
@@ -235,8 +272,8 @@ fn print_deps(indent: usize, entries: &[DepEntry]) {
 }
 
 /// Run the solver with a given USE config and print the result.
-fn solve_and_print(repo: &InMemoryRepository, use_config: &UseConfig) {
-    let mut provider = PortageDependencyProvider::new(repo, use_config);
+fn solve_and_print(repo: &InMemoryRepository) {
+    let mut provider = PortageDependencyProvider::new(repo);
 
     let root_atoms = [
         "net-misc/curl",
@@ -257,11 +294,13 @@ fn solve_and_print(repo: &InMemoryRepository, use_config: &UseConfig) {
             let mut pkgs: Vec<_> = solution
                 .iter()
                 .map(|&sid| {
-                    let meta = provider.package_metadata(sid);
-                    let slot = meta.slot.as_deref().unwrap_or("0");
-                    match &meta.subslot {
-                        Some(sub) => format!("{:<45} :{}/{}", meta.cpv, slot, sub),
-                        None => format!("{:<45} :{}", meta.cpv, slot),
+                    let cpv = provider.package_cpv(sid);
+                    let name = provider
+                        .pool()
+                        .resolve_name(provider.pool().solvable_name(sid));
+                    match name.slot {
+                        Some(slot) => format!("{:<45} :{}", cpv, slot),
+                        None => format!("{:<45} :0", cpv),
                     }
                 })
                 .collect();
@@ -319,8 +358,6 @@ fn solve_and_print(repo: &InMemoryRepository, use_config: &UseConfig) {
 }
 
 fn main() {
-    let repo = build_repo();
-
     // ── Show the repository ─────────────────────────────────────────
     println!("Repository:\n");
     println!("  sys-libs/zlib          1.2.13, 1.3.1           :0");
@@ -436,32 +473,22 @@ fn main() {
     println!("  app-doc/pygdoc");
 
     // ── Solve with USE="ssl xml" ────────────────────────────────────
-    let flags_on = UseConfig::from(
-        ["ssl", "xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(s))
-            .collect::<HashSet<_>>(),
-    );
+    let flags_on = use_flags(&["ssl", "xml"]);
     println!(
         "\n{}\nUSE=\"ssl xml\"  (eager)\n{}",
         "=".repeat(60),
         "=".repeat(60),
     );
-    solve_and_print(&repo, &flags_on);
+    solve_and_print(&build_repo(&flags_on));
 
     // ── Solve with USE="-ssl xml" ───────────────────────────────────
-    let flags_no_ssl = UseConfig::from(
-        ["xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(s))
-            .collect::<HashSet<_>>(),
-    );
+    let flags_no_ssl = use_flags(&["xml"]);
     println!(
         "\n{}\nUSE=\"xml -ssl\"  (eager)\n{}",
         "=".repeat(60),
         "=".repeat(60),
     );
-    solve_and_print(&repo, &flags_no_ssl);
+    solve_and_print(&build_repo(&flags_no_ssl));
 
     // ── Solve with USE="-ssl -xml" ──────────────────────────────────
     println!(
@@ -469,24 +496,15 @@ fn main() {
         "=".repeat(60),
         "=".repeat(60),
     );
-    solve_and_print(&repo, &UseConfig::default());
+    solve_and_print(&build_repo(&UseConfig::default()));
 
     // ── Solve with xml enabled, ssl solver-decided ──────────────────
-    let flags_solver = UseConfig {
-        enabled: ["xml"]
-            .iter()
-            .map(|s| interner::Interned::intern(s))
-            .collect(),
-        solver_decided: ["ssl"]
-            .iter()
-            .map(|s| interner::Interned::intern(s))
-            .collect(),
-        ..UseConfig::default()
-    };
+    let mut flags_solver = use_flags(&["xml"]);
+    flags_solver.solver_decide(interner::Interned::intern("ssl"), false);
     println!(
         "\n{}\nUSE=\"xml\" + ssl=solver-decided\n{}",
         "=".repeat(60),
         "=".repeat(60),
     );
-    solve_and_print(&repo, &flags_solver);
+    solve_and_print(&build_repo(&flags_solver));
 }
