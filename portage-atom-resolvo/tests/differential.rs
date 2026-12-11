@@ -64,6 +64,11 @@ impl Pkg {
         self
     }
 
+    fn subslot(mut self, subslot: &str) -> Self {
+        self.subslot = Some(portage_atom::interner::Interned::intern(subslot));
+        self
+    }
+
     fn iuse(mut self, flags: &[&str]) -> Self {
         self.iuse = flags.iter().map(|f| (*f).into()).collect();
         self
@@ -598,6 +603,22 @@ fn differential_blockers() {
         .target(any("app-misc/a"))
         .target(any("app-misc/b"))
         .expect_divergence("pubgrub reports a blocker violation, resolvo fails the solve; R7")
+        .run();
+}
+
+#[test]
+fn differential_subslot_pins() {
+    Scenario::new("explicit subslot pin selects its subslot")
+        .package(pkg("dev-util/hip-7.2.0", "0").subslot("7.2"))
+        .package(pkg("dev-util/hip-10.1.0", "0").subslot("10.1"))
+        .package(pkg("dev-libs/rccl-7.2.0", "0").rdepend(vec![dep("dev-util/hip:0/7.2")]))
+        .target(any("dev-libs/rccl"))
+        .run();
+    Scenario::new("a := binding pins the slot, not the subslot")
+        .package(pkg("dev-util/hip-7.2.0", "0").subslot("7.2"))
+        .package(pkg("dev-util/hip-10.1.0", "0").subslot("10.1"))
+        .package(pkg("dev-libs/rccl-7.2.0", "0").rdepend(vec![dep("dev-util/hip:0/7.2=")]))
+        .target(any("dev-libs/rccl"))
         .run();
 }
 

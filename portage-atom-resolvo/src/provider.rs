@@ -2604,7 +2604,9 @@ fn kept_deps(deps: &PackageDeps, with_bdeps: bool) -> PackageDeps {
 ///
 /// Returns `(slot, subslot)`. `:*` and `:=` return `(None, None)`,
 /// which makes `slot_matches` accept all candidates regardless of
-/// their slot.
+/// their slot. A `:SLOT/SUB=` binding pins the slot only: the sub-slot is
+/// what the parent was built against, so a change to it means a rebuild
+/// rather than a different candidate.
 fn extract_slot(
     dep: &Dep,
 ) -> (
@@ -2612,6 +2614,10 @@ fn extract_slot(
     Option<Interned<DefaultInterner>>,
 ) {
     match &dep.slot_dep {
+        Some(SlotDep::Slot {
+            slot: Some(s),
+            op: Some(SlotOperator::Equal),
+        }) => (Some(s.slot), None),
         Some(SlotDep::Slot {
             slot: Some(s),
             op: _,
