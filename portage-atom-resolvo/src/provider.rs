@@ -5,17 +5,18 @@
 //! [`DependencyProvider`] so that [`resolvo::Solver`] can resolve
 //! Portage-style dependencies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{
-    Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDepKind, Version,
+    Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDefault, UseDepKind,
+    Version,
 };
 use portage_solver::{
     CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
     PackageRepository, Plan, RequiredUse, SelectedPackage, SolveError, Solver as SolverTrait,
-    TargetSpec, UseConfig, UseFlagState,
+    TargetSpec, UseConfig, UseFlagRequirement, UseFlagState,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
@@ -107,6 +108,41 @@ enum RuOperand {
         unsat: VersionSetId,
         preferred: bool,
     },
+}
+
+/// One target's accumulated USE demands in the post-solve pass
+#[derive(Default)]
+struct UseAcc {
+    version: Option<Version>,
+    enable: BTreeSet<Interned<DefaultInterner>>,
+    disable: BTreeSet<Interned<DefaultInterner>>,
+    requirers: BTreeSet<String>,
+}
+
+/// Accumulated USE demands, keyed by the target package
+#[derive(Default)]
+struct UseAccumulator {
+    by_target: HashMap<Cpn, UseAcc>,
+    grown: bool,
+}
+
+/// Whether a `[flag]` USE-dep is violated, and the value the target needs
+///
+/// `Some(true)` means the target must enable the flag, `Some(false)` that it
+/// must disable it, `None` that the constraint already holds.
+fn eval_violated_use_dep(
+    kind: UseDepKind,
+    target_enabled: bool,
+    parent_enabled: bool,
+) -> Option<bool> {
+    match kind {
+        UseDepKind::Enabled => (!target_enabled).then_some(true),
+        UseDepKind::Disabled => target_enabled.then_some(false),
+        UseDepKind::Conditional => (parent_enabled && !target_enabled).then_some(true),
+        UseDepKind::ConditionalInverse => (!parent_enabled && target_enabled).then_some(false),
+        UseDepKind::Equal => (target_enabled != parent_enabled).then_some(parent_enabled),
+        UseDepKind::EqualInverse => (target_enabled == parent_enabled).then_some(!parent_enabled),
+    }
 }
 
 /// The group constructors `REQUIRED_USE` shares
@@ -1844,6 +1880,11 @@ impl PortageDependencyProvider {
         for flag in &package.active_use {
             desired_use.enable(*flag);
         }
+        for flag in &package.iuse {
+            if !package.active_use.contains(flag) {
+                desired_use.disable(*flag);
+            }
+        }
         let sid = self.pool.intern_solvable(
             name_id,
             Candidate {
@@ -1921,6 +1962,202 @@ impl PortageDependencyProvider {
             slot: meta.slot,
             merge_root: MergeRoot::Target,
         })
+    }
+
+    /// Effective state of `flag` on `sid`: accumulated demands win over the
+    /// solved decision, which wins over the static policy. `None` means the
+    /// flag is outside IUSE and policy, so a USE-dep's own default applies.
+    fn flag_enabled(
+        &self,
+        sid: SolvableId,
+        flag: Interned<DefaultInterner>,
+        ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        acc: &UseAccumulator,
+    ) -> Option<bool> {
+        let meta = self.pool.resolve_solvable(sid);
+        if let Some(entry) = acc.by_target.get(&meta.cpv.cpn) {
+            if entry.enable.contains(&flag) {
+                return Some(true);
+            }
+            if entry.disable.contains(&flag) {
+                return Some(false);
+            }
+        }
+        if let Some(&value) = ceded.get(&(meta.cpv.cpn, flag)) {
+            return Some(value);
+        }
+        meta.desired_use
+            .get_opt(flag)
+            .map(|state| matches!(state, UseFlagState::Enabled))
+    }
+
+    /// Accumulate the `[flag]` USE-dep violations of one selected solvable.
+    ///
+    /// Conditional entries follow the accumulated flag state, so a flag demanded
+    /// by an earlier parent re-opens the branches gated on it on the next pass.
+    fn accumulate_use_deps(
+        &self,
+        parent: SolvableId,
+        selected: &[SolvableId],
+        ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        acc: &mut UseAccumulator,
+    ) {
+        let parent_meta = self.pool.resolve_solvable(parent);
+        let parent_str = parent_meta.cpv.cpn.to_string();
+        let mut entries: Vec<&DepEntry> = parent_meta
+            .dependencies
+            .iter_classes()
+            .flat_map(|(_, list)| list.iter())
+            .collect();
+        while let Some(entry) = entries.pop() {
+            match entry {
+                DepEntry::Atom(dep) => {
+                    let Some(use_deps) = &dep.use_deps else {
+                        continue;
+                    };
+                    for &target in selected {
+                        let target_meta = self.pool.resolve_solvable(target);
+                        if !atom_targets(dep, target_meta) {
+                            continue;
+                        }
+                        for ud in use_deps {
+                            let parent_on = self
+                                .flag_enabled(parent, ud.flag, ceded, acc)
+                                .unwrap_or(false);
+                            let target_on = self
+                                .flag_enabled(target, ud.flag, ceded, acc)
+                                .unwrap_or(matches!(ud.default, Some(UseDefault::Enabled)));
+                            let Some(need) = eval_violated_use_dep(ud.kind, target_on, parent_on)
+                            else {
+                                continue;
+                            };
+                            let entry = acc.by_target.entry(target_meta.cpv.cpn).or_default();
+                            entry
+                                .version
+                                .get_or_insert_with(|| target_meta.cpv.version.clone());
+                            let added = if need {
+                                entry.enable.insert(ud.flag)
+                            } else {
+                                entry.disable.insert(ud.flag)
+                            };
+                            acc.grown |= added;
+                            entry.requirers.insert(parent_str.clone());
+                        }
+                    }
+                }
+                DepEntry::UseConditional {
+                    flag,
+                    negate,
+                    children,
+                } => {
+                    let on = self
+                        .flag_enabled(parent, *flag, ceded, acc)
+                        .unwrap_or(false);
+                    if on != *negate {
+                        entries.extend(children.iter());
+                    }
+                }
+                DepEntry::AnyOf(children)
+                | DepEntry::ExactlyOneOf(children)
+                | DepEntry::AtMostOneOf(children)
+                | DepEntry::AllOf(children) => entries.extend(children.iter()),
+            }
+        }
+    }
+
+    /// The autounmask-style USE requirements implied by the solved set's
+    /// `[flag]` USE-deps, iterated to a fixpoint.
+    fn compute_use_flag_requirements(
+        &self,
+        selected: &[SolvableId],
+        ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+    ) -> Vec<UseFlagRequirement> {
+        let mut acc = UseAccumulator::default();
+        let mut upgrade_to: HashMap<Cpn, Version> = HashMap::new();
+        loop {
+            acc.grown = false;
+            for &parent in selected {
+                self.accumulate_use_deps(parent, selected, ceded, &mut acc);
+            }
+            // An installed target with a violation is upgraded rather than
+            // rebuilt; the newer version's own USE deps expand in the next pass.
+            let upgrades: Vec<(Cpn, Version, SolvableId)> = acc
+                .by_target
+                .iter()
+                .filter(|(cpn, entry)| {
+                    !upgrade_to.contains_key(cpn)
+                        && entry.version.as_ref().is_some_and(|version| {
+                            self.installed_entries
+                                .iter()
+                                .any(|e| e.package.cpn == **cpn && e.package.version == *version)
+                        })
+                })
+                .filter_map(|(cpn, entry)| {
+                    let version = entry.version.clone()?;
+                    let newer = self.newer_repo_version(*cpn, &version)?;
+                    let sid = self.solvable_for_cpv(*cpn, &newer)?;
+                    Some((*cpn, newer, sid))
+                })
+                .collect();
+            for (cpn, version, sid) in upgrades {
+                upgrade_to.insert(cpn, version);
+                self.accumulate_use_deps(sid, selected, ceded, &mut acc);
+            }
+            if !acc.grown {
+                break;
+            }
+        }
+        let mut reqs: Vec<UseFlagRequirement> = acc
+            .by_target
+            .into_iter()
+            .filter_map(|(cpn, entry)| {
+                Some(UseFlagRequirement {
+                    cpn,
+                    version: entry.version?,
+                    upgrade_to: upgrade_to.remove(&cpn),
+                    required_enabled: entry.enable.into_iter().collect(),
+                    required_disabled: entry.disable.into_iter().collect(),
+                    required_by: entry.requirers.into_iter().collect(),
+                })
+            })
+            .collect();
+        reqs.sort_by(|a, b| {
+            a.cpn
+                .to_string()
+                .cmp(&b.cpn.to_string())
+                .then_with(|| a.version.cmp(&b.version))
+        });
+        reqs
+    }
+
+    /// The repository solvable for an exact CPV, if it is offered.
+    fn solvable_for_cpv(&self, cpn: Cpn, version: &Version) -> Option<SolvableId> {
+        self.cpn_slots.get(&cpn)?.iter().find_map(|name| {
+            self.candidates
+                .get(name)
+                .into_iter()
+                .flatten()
+                .copied()
+                .find(|sid| {
+                    let meta = self.pool.resolve_solvable(*sid);
+                    meta.cpv.cpn == cpn && meta.cpv.version == *version
+                })
+        })
+    }
+
+    /// The newest repository version of `cpn` newer than `installed`.
+    fn newer_repo_version(&self, cpn: Cpn, installed: &Version) -> Option<Version> {
+        self.cpn_slots
+            .get(&cpn)?
+            .iter()
+            .flat_map(|name| self.candidates.get(name).into_iter().flatten())
+            .filter(|sid| {
+                !self.installed_solvables.contains(sid)
+                    && !self.installed_only_solvables.contains(sid)
+            })
+            .map(|sid| self.pool.resolve_solvable(*sid).cpv.version.clone())
+            .filter(|version| version > installed)
+            .max()
     }
 
     /// The shared edge for an internal one, dropping synthetic endpoints.
@@ -2014,23 +2251,26 @@ impl SolverTrait for PortageDependencyProvider {
             }
         };
         let chosen: HashSet<SolvableId> = solution.iter().copied().collect();
-        let mut ceded_flags: Vec<CededFlag> = self
+        let decided: HashMap<(Cpn, Interned<DefaultInterner>), bool> = self
             .flag_decisions
             .iter()
-            .filter_map(|(&(cpn, flag), decision)| {
-                let value = if chosen.contains(&decision.on) {
-                    true
+            .filter_map(|(&key, decision)| {
+                if chosen.contains(&decision.on) {
+                    Some((key, true))
                 } else if chosen.contains(&decision.off) {
-                    false
+                    Some((key, false))
                 } else {
-                    return None;
-                };
-                Some(CededFlag {
-                    cpn,
-                    flag,
-                    value,
-                    flipped: value != decision.prefer,
-                })
+                    None
+                }
+            })
+            .collect();
+        let mut ceded_flags: Vec<CededFlag> = decided
+            .iter()
+            .map(|(&(cpn, flag), &value)| CededFlag {
+                cpn,
+                flag,
+                value,
+                flipped: value != self.flag_decisions[&(cpn, flag)].prefer,
             })
             .collect();
         ceded_flags.sort_by(|a, b| {
@@ -2039,6 +2279,12 @@ impl SolverTrait for PortageDependencyProvider {
                 .cmp(&b.cpn.to_string())
                 .then_with(|| a.flag.as_str().cmp(b.flag.as_str()))
         });
+        let real_selected: Vec<SolvableId> = solution
+            .iter()
+            .copied()
+            .filter(|&sid| self.selected(sid).is_some())
+            .collect();
+        let use_flag_requirements = self.compute_use_flag_requirements(&real_selected, &decided);
         Ok(Plan {
             selected,
             graph,
@@ -2049,6 +2295,7 @@ impl SolverTrait for PortageDependencyProvider {
                 .map(|&cpn| DroppedDep { cpn })
                 .collect(),
             ceded_flags,
+            use_flag_requirements,
             ..Plan::default()
         })
     }
@@ -2427,6 +2674,35 @@ fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
 /// This is the post-solve counterpart of `filter_candidates`: it tests
 /// CPN, version operator, slot, sub-slot, repository, and USE dep
 /// constraints against a [`Candidate`].
+/// Match a dep atom's package identity against a candidate, ignoring USE deps
+/// (the post-solve pass evaluates those itself).
+fn atom_targets(dep: &Dep, meta: &Candidate) -> bool {
+    if dep.cpn != meta.cpv.cpn {
+        return false;
+    }
+    let (op, constraint_version) = dep_op_version(dep);
+    if !version_matches(&meta.cpv.version, &op, dep.glob, &constraint_version) {
+        return false;
+    }
+    let (slot, subslot) = extract_slot(dep);
+    if let Some(required_slot) = slot
+        && meta.slot != Some(required_slot)
+    {
+        return false;
+    }
+    if let Some(required_subslot) = subslot
+        && meta.subslot != Some(required_subslot)
+    {
+        return false;
+    }
+    if let Some(required_repo) = dep.repo
+        && meta.repo != Some(required_repo)
+    {
+        return false;
+    }
+    true
+}
+
 fn dep_matches_solvable(dep: &Dep, meta: &Candidate, parent_use: &UseConfig) -> bool {
     // CPN must match.
     if dep.cpn != meta.cpv.cpn {

@@ -9,15 +9,16 @@ use std::collections::{BTreeSet, HashMap};
 
 use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
 use portage_atom_pubgrub::{
-    InMemoryRepository as PgRepo, PackageDeps as PgDeps, PortageDependencyProvider as PgProvider,
+    InMemoryRepository as PgRepo, PackageDeps as PgDeps, PackageVersions as PgVersions,
+    PortageDependencyProvider as PgProvider,
 };
 use portage_atom_resolvo::{
     InMemoryRepository as ResRepo, PackageDeps, PortageDependencyProvider as ResProvider,
     UseConfig, VersionFacts,
 };
 use portage_solver::{
-    DepClass, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage, SolveError,
-    Solver, TargetSpec,
+    DepClass, IUseDefault, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage,
+    SolveError, Solver, TargetSpec,
 };
 
 /// One package version in a scenario.
@@ -28,6 +29,10 @@ struct Pkg {
     iuse: Vec<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     deps: PackageDeps,
     required_use: Option<RequiredUse>,
+    iuse_defaults: HashMap<
+        portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>,
+        IUseDefault,
+    >,
 }
 
 fn pkg(cpv: &str, slot: &str) -> Pkg {
@@ -38,6 +43,7 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
         iuse: vec![],
         deps: PackageDeps::default(),
         required_use: None,
+        iuse_defaults: HashMap::new(),
     }
 }
 
@@ -64,6 +70,11 @@ impl Pkg {
 
     fn required_use(mut self, ru: RequiredUse) -> Self {
         self.required_use = Some(ru);
+        self
+    }
+
+    fn iuse_default(mut self, flag: &str, default: IUseDefault) -> Self {
+        self.iuse_defaults.insert(flag.into(), default);
         self
     }
 }
@@ -112,6 +123,11 @@ impl Scenario {
             iuse: vec![],
             blockers: vec![],
         });
+        self
+    }
+
+    fn installed_full(mut self, package: InstalledPackage) -> Self {
+        self.installed.push(package);
         self
     }
 
@@ -165,22 +181,21 @@ impl Scenario {
                 pkg.deps.pdepend.clone(),
                 pkg.deps.idepend.clone(),
             );
-            match &pkg.required_use {
-                Some(ru) => repo.add_version_with_required_use(
-                    pkg.cpv.clone(),
-                    pkg.slot,
-                    pkg.iuse.clone(),
+            repo.add_package_versions(
+                pkg.cpv.clone(),
+                PgVersions {
+                    slot: pkg.slot,
+                    subslot: pkg.subslot,
+                    repo: None,
+                    iuse: pkg.iuse.clone(),
+                    iuse_defaults: pkg.iuse_defaults.clone(),
                     deps,
-                    ru.clone(),
-                ),
-                None => repo.add_version_with_iuse(
-                    pkg.cpv.clone(),
-                    pkg.slot,
-                    pkg.subslot,
-                    pkg.iuse.clone(),
-                    deps,
-                ),
-            }
+                    required_use: pkg.required_use.clone(),
+                    empty_any_of_matches: true,
+                    needs_unmask: false,
+                    live: false,
+                },
+            );
         }
         let mut provider = PgProvider::new(repo);
         self.configure(&mut provider)
@@ -189,6 +204,17 @@ impl Scenario {
     fn resolvo(&self) -> Result<Plan, SolveError> {
         let mut repo = ResRepo::new();
         for pkg in &self.packages {
+            // The caller resolves policy: fold IUSE defaults into the global
+            // config the way pubgrub's fixture repository does.
+            let mut desired_use = self.use_config.clone();
+            for (flag, default) in &pkg.iuse_defaults {
+                if desired_use.get_opt(*flag).is_none() {
+                    match default {
+                        IUseDefault::Enabled => desired_use.enable(*flag),
+                        IUseDefault::Disabled => desired_use.disable(*flag),
+                    }
+                }
+            }
             repo.add(
                 pkg.cpv.clone(),
                 VersionFacts {
@@ -196,11 +222,11 @@ impl Scenario {
                     subslot: pkg.subslot,
                     repo: None,
                     iuse: pkg.iuse.clone(),
-                    iuse_defaults: Default::default(),
+                    iuse_defaults: pkg.iuse_defaults.clone(),
                     deps: pkg.deps.clone(),
                     required_use: pkg.required_use.clone(),
                 },
-                self.use_config.clone(),
+                desired_use,
             );
         }
         let mut provider = ResProvider::new(&repo);
@@ -1086,4 +1112,173 @@ fn differential_required_use_ceded_flags_are_reported() {
     assert_eq!(ceded.flag.as_str(), "x");
     assert!(ceded.value, "x was forced on");
     assert!(ceded.flipped, "x differs from its preferred off");
+}
+
+/// (cpn, version, upgrade_to, required_enabled, required_disabled, required_by)
+type UseRequirementKey = (
+    String,
+    String,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
+
+/// The USE requirements both backends derive, in a comparable shape.
+fn use_requirements(plan: &Plan) -> BTreeSet<UseRequirementKey> {
+    plan.use_flag_requirements
+        .iter()
+        .map(|r| {
+            let flags = |set: &[portage_atom::interner::Interned<
+                portage_atom::interner::DefaultInterner,
+            >]| { set.iter().map(|f| f.as_str().to_string()).collect() };
+            (
+                r.cpn.to_string(),
+                r.version.to_string(),
+                r.upgrade_to.as_ref().map(|v| v.to_string()),
+                flags(&r.required_enabled),
+                flags(&r.required_disabled),
+                r.required_by.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Assert both backends derive the same USE requirements for a scenario.
+fn compare_use_requirements(scenario: &Scenario) -> BTreeSet<UseRequirementKey> {
+    scenario.run();
+    let pubgrub = use_requirements(&scenario.pubgrub().unwrap());
+    let resolvo = use_requirements(&scenario.resolvo().unwrap());
+    assert_eq!(
+        pubgrub, resolvo,
+        "USE requirements diverged for {:?}",
+        scenario.name
+    );
+    resolvo
+}
+
+#[test]
+fn differential_use_dep_requirement_reported() {
+    let scenario = Scenario::new("USE-dep requirement")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    let b = reqs
+        .iter()
+        .find(|r| r.0 == "dev-libs/b")
+        .expect("b has a requirement");
+    assert_eq!(b.3, vec!["flag".to_string()]);
+}
+
+#[test]
+fn differential_use_dep_not_needed_when_iuse_default_on() {
+    let scenario = Scenario::new("USE-dep satisfied by IUSE default")
+        .package(
+            pkg("dev-libs/b-1.0", "0")
+                .iuse(&["flag"])
+                .iuse_default("flag", IUseDefault::Enabled),
+        )
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    assert!(reqs.iter().all(|r| r.3.is_empty()), "{reqs:?}");
+}
+
+#[test]
+fn differential_use_dep_not_needed_when_config_enables() {
+    let scenario = Scenario::new("USE-dep satisfied by the config")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .use_flag("flag", true)
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    assert!(reqs.iter().all(|r| r.3.is_empty()), "{reqs:?}");
+}
+
+fn installed_b(active_use: Vec<&str>) -> InstalledPackage {
+    InstalledPackage {
+        cpn: cpn("dev-libs/b"),
+        version: Version::parse("1.0").unwrap(),
+        slot: Some("0".into()),
+        policy: InstalledPolicy::Favor,
+        active_use: active_use.into_iter().map(Into::into).collect(),
+        iuse: vec!["flag".into()],
+        blockers: vec![],
+    }
+}
+
+#[test]
+fn differential_use_dep_requirement_for_installed_target() {
+    let scenario = Scenario::new("installed target USE-dep")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .installed_full(installed_b(vec![]))
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    let b = reqs
+        .iter()
+        .find(|r| r.0 == "dev-libs/b")
+        .expect("b must be flagged for rebuild");
+    assert_eq!(b.3, vec!["flag".to_string()]);
+}
+
+#[test]
+fn differential_use_dep_installed_target_satisfied() {
+    let scenario = Scenario::new("installed target USE-dep satisfied")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .installed_full(installed_b(vec!["flag"]))
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    assert!(
+        reqs.iter().all(|r| r.0 != "dev-libs/b"),
+        "no rebuild when the USE dep holds: {reqs:?}"
+    );
+}
+
+#[test]
+fn differential_use_dep_from_new_parent_on_installed_target() {
+    // a-2.0 BDEPENDs `b[flag(-)?]`; b is installed built without `flag` while
+    // the config has `flag` on. The requirement must still be raised.
+    let scenario = Scenario::new("new parent USE-dep on installed target")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0"))
+        .package(
+            pkg("app-misc/a-2.0", "0")
+                .iuse(&["flag"])
+                .bdepend(vec![dep("dev-libs/b[flag(-)?]")]),
+        )
+        .installed("app-misc/a-1.0", "0", InstalledPolicy::Favor)
+        .installed_full(installed_b(vec![]))
+        .use_flag("flag", true)
+        .target(any("app-misc/a"));
+    let reqs = compare_use_requirements(&scenario);
+    let b = reqs
+        .iter()
+        .find(|r| r.0 == "dev-libs/b")
+        .expect("b must be flagged for rebuild");
+    assert_eq!(b.3, vec!["flag".to_string()]);
+}
+
+// Not differential: pubgrub upgrades the installed target during the solve
+// here, so the two plans already differ before the post-solve pass.
+#[test]
+fn use_dep_upgrade_to_for_installed_target() {
+    let scenario = Scenario::new("USE-dep upgrades an installed target")
+        .package(pkg("dev-libs/b-1.0", "0").iuse(&["flag"]))
+        .package(pkg("dev-libs/b-2.0", "0").iuse(&["flag"]))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b[flag]")]))
+        .installed_full(installed_b(vec![]))
+        .target(any("app-misc/a"));
+    let reqs = use_requirements(&scenario.resolvo().unwrap());
+    let b = reqs
+        .iter()
+        .find(|r| r.0 == "dev-libs/b")
+        .expect("b flagged");
+    assert_eq!(
+        b.2,
+        Some("2.0".to_string()),
+        "upgrade_to names the newer version"
+    );
 }
