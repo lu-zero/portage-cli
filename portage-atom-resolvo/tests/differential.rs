@@ -9,8 +9,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
 use portage_atom_pubgrub::{
-    InMemoryRepository as PgRepo, PackageDeps as PgDeps, PackageVersions as PgVersions,
-    PortageDependencyProvider as PgProvider,
+    InMemoryRepository as PgRepo, InstalledVersion, PackageDeps as PgDeps,
+    PackageVersions as PgVersions, PortageDependencyProvider as PgProvider,
+    UseConfig as PgUseConfig, WithInstalled,
 };
 use portage_atom_resolvo::{
     InMemoryRepository as ResRepo, PackageDeps, PortageDependencyProvider as ResProvider,
@@ -197,8 +198,79 @@ impl Scenario {
                 },
             );
         }
-        let mut provider = PgProvider::new(repo);
+        let installed = self.installed_versions();
+        let mut provider = PgProvider::new(WithInstalled {
+            inner: repo,
+            installed,
+        });
         self.configure(&mut provider)
+    }
+
+    /// The scenario's installed entries as pubgrub's repository view reads them.
+    ///
+    /// Mirrors how `em` fills `WithInstalled`: built USE from the installed
+    /// instance, kept unless the package is being rebuilt.
+    fn installed_versions(&self) -> HashMap<Cpn, Vec<InstalledVersion>> {
+        let rebuild_tree = self.rebuild_tree.unwrap_or(false);
+        let mut installed: HashMap<Cpn, Vec<InstalledVersion>> = HashMap::new();
+        for package in &self.installed {
+            let mut built_use = PgUseConfig::new();
+            for flag in &package.active_use {
+                built_use.enable(*flag);
+            }
+            installed
+                .entry(package.cpn)
+                .or_default()
+                .push(InstalledVersion {
+                    version: package.version.clone(),
+                    built_use,
+                    kept: package.policy != InstalledPolicy::Rebuild && !rebuild_tree,
+                    meta: self.installed_meta(package),
+                });
+        }
+        installed
+    }
+
+    /// Metadata recorded for an installed entry: the scenario's facts for that
+    /// version when it offers them, otherwise the entry's own slot and IUSE with
+    /// empty dependencies.
+    fn installed_meta(&self, package: &InstalledPackage) -> PgVersions {
+        let facts = self
+            .packages
+            .iter()
+            .find(|p| p.cpv.cpn == package.cpn && p.cpv.version == package.version);
+        match facts {
+            Some(pkg) => PgVersions {
+                slot: pkg.slot,
+                subslot: pkg.subslot,
+                repo: None,
+                iuse: pkg.iuse.clone(),
+                iuse_defaults: pkg.iuse_defaults.clone(),
+                deps: PgDeps::new(
+                    pkg.deps.depend.clone(),
+                    pkg.deps.rdepend.clone(),
+                    pkg.deps.bdepend.clone(),
+                    pkg.deps.pdepend.clone(),
+                    pkg.deps.idepend.clone(),
+                ),
+                required_use: pkg.required_use.clone(),
+                empty_any_of_matches: true,
+                needs_unmask: false,
+                live: false,
+            },
+            None => PgVersions {
+                slot: package.slot,
+                subslot: None,
+                repo: None,
+                iuse: package.iuse.clone(),
+                iuse_defaults: HashMap::new(),
+                deps: PgDeps::default(),
+                required_use: None,
+                empty_any_of_matches: true,
+                needs_unmask: false,
+                live: false,
+            },
+        }
     }
 
     fn resolvo(&self) -> Result<Plan, SolveError> {
@@ -1311,53 +1383,48 @@ fn kept_twin_scenario(name: &'static str, policy: InstalledPolicy) -> Scenario {
         .cede("ssl", true)
 }
 
-// Not differential: the differential pubgrub repository carries no installed
-// versions, so pubgrub never takes its kept-USE branch and cedes ssl.
 #[test]
-fn kept_twin_ignores_ceded_flags() {
+fn differential_kept_twin_ignores_ceded_flags() {
     // a is only a dependency, so it stays kept and its built USE (ssl off)
     // wins over the global cede.
     let scenario = kept_twin_scenario("kept twin ignores ceded flags", InstalledPolicy::Favor)
         .package(pkg("app-misc/c-1.0", "0").rdepend(vec![dep("app-misc/a")]))
         .target(any("app-misc/c"));
-    let plan = scenario.resolvo().unwrap();
-    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
-    assert!(
-        !plan.selected.iter().any(|p| p.cpn.package == "b"),
-        "a kept twin must not pull a ceded-flag dep"
-    );
-}
-
-#[test]
-fn differential_named_target_cedes_on_kept_twin() {
-    // Pubgrub's differential repository carries no installed versions, so a
-    // kept package is converted with desired USE and cedes ssl; resolvo's
-    // kept twin is reduced with its built USE.
-    let scenario = kept_twin_scenario("named target kept twin", InstalledPolicy::Favor)
-        .target(any("app-misc/a"))
-        .expect_divergence(
-            "pubgrub cedes ssl on the kept package; resolvo's kept twin is fixed by active_use",
-        );
     scenario.run();
-    let plan = scenario.resolvo().unwrap();
-    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
-    assert!(
-        !plan.selected.iter().any(|p| p.cpn.package == "b"),
-        "a kept twin must not pull a ceded-flag dep"
-    );
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
+        assert!(
+            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            "a kept twin must not pull a ceded-flag dep"
+        );
+    }
 }
 
-// Not differential: as above, pubgrub's differential repository cannot see
-// the installed version, so it cedes ssl even when the package is locked.
 #[test]
-fn named_target_lock_keeps_twin() {
+fn differential_named_target_keeps_twin() {
+    let scenario = kept_twin_scenario("named target kept twin", InstalledPolicy::Favor)
+        .target(any("app-misc/a"));
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
+        assert!(
+            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            "a kept twin must not pull a ceded-flag dep"
+        );
+    }
+}
+
+#[test]
+fn differential_named_target_lock_keeps_twin() {
     // Lock pins the installed twin even for a named target.
     let scenario =
         kept_twin_scenario("named target locked", InstalledPolicy::Lock).target(any("app-misc/a"));
-    let plan = scenario.resolvo().unwrap();
-    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
-    assert!(
-        !plan.selected.iter().any(|p| p.cpn.package == "b"),
-        "a locked twin keeps its built USE"
-    );
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
+        assert!(
+            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            "a locked twin keeps its built USE"
+        );
+    }
 }
