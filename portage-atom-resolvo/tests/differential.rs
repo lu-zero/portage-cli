@@ -831,24 +831,41 @@ fn differential_required_use_any_of_enables_at_least_one() {
 #[test]
 fn differential_required_use_at_most_one_caps_preferences() {
     // Both flags prefer on, so flipping either one is equally good: a genuine
-    // tie, and the backends keep different flags.
+    // tie, resolved in favour of the first-listed operand on both backends.
     let scenario = required_use_scenario(
         "?? caps preferences",
         RequiredUse::AtMostOne(vec![ru_flag("x", false), ru_flag("y", false)]),
         &[("x", true), ("y", true)],
         &[],
-    )
-    .expect_divergence(
-        "both flags prefer on; ?? leaves a tie and each backend keeps a different one",
     );
     scenario.run();
     let got = markers(&scenario.resolvo().unwrap());
-    assert!(got.len() <= 1, "at most one marker, got {got:?}");
+    assert_eq!(
+        got,
+        ["px".to_string()].into(),
+        "first-listed wins, got {got:?}"
+    );
     // The tie is resolved by the exclusion union's literal order, not by a
     // HashMap seed: fresh providers must all keep the same flag.
     for _ in 0..50 {
         assert_eq!(markers(&scenario.resolvo().unwrap()), got);
     }
+}
+
+#[test]
+fn differential_required_use_exactly_one_keeps_first_preferred() {
+    // ^^ is || plus the pairwise exclusions, so its tie also keeps the first.
+    let scenario = required_use_scenario(
+        "^^ keeps the first preferred",
+        RequiredUse::ExactlyOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", true), ("y", true)],
+        &[],
+    );
+    scenario.run();
+    assert_eq!(
+        markers(&scenario.resolvo().unwrap()),
+        ["px".to_string()].into()
+    );
 }
 
 #[test]

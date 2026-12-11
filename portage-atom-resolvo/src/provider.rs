@@ -792,7 +792,9 @@ impl PortageDependencyProvider {
             for b in free.iter().skip(i + 1) {
                 if let (RuOperand::Free { unsat: a, .. }, RuOperand::Free { unsat: b, .. }) = (a, b)
                 {
-                    let union = ctx.pool.intern_version_set_union(vec![*a, *b]);
+                    // The solver meets a union on its first literal, so list the
+                    // later operand first: the first-listed flag keeps its value.
+                    let union = ctx.pool.intern_version_set_union(vec![*b, *a]);
                     Self::ru_require(ctx, guards, Requirement::Union(union), out);
                 }
             }
