@@ -77,6 +77,8 @@ pub(crate) struct VersionData {
     /// policy, or its ebuild left the tree): selectable so it can stay
     /// installed, never the version to build while an offered one is in range.
     pub(crate) installed_only: bool,
+    /// An `||` branch whose rank moved because a circular branch was ranked last
+    pub(crate) demoted: Option<convert::DemotedBranch>,
 }
 
 impl VersionData {
@@ -136,6 +138,7 @@ impl VersionData {
             needs_unmask: false,
             live: false,
             installed_only: false,
+            demoted: None,
         }
     }
 }
@@ -1366,99 +1369,63 @@ impl PortageDependencyProvider {
         false
     }
 
-    /// Newest installed version reachable one level out of a single version's
-    /// merged constraints: a direct dep is looked up in `self.installed`, a
-    /// nested `Choice`/`SlotChoice` branch (e.g. a `:*` SlotChoice) is resolved
-    /// via [`Self::branch_best_installed`]. `None` when nothing is installed
+    /// Whether every package a branch reaches is installed in the slot it would pick: emerge's
+    /// `all_installed_slots`
     ///
-    /// Only recurses into `Choice`/`SlotChoice` virtuals — real `||`/`:*`
-    /// provider alternatives, which form an acyclic tree down to concrete
-    /// packages. Other virtuals (`UseDecision`, `Root`) are *not* recursed
-    /// into: `UseDecision` nodes encode `REQUIRED_USE` Level-C constraints
-    /// that reference each other symmetrically — recursing into them
-    /// overflowed the stack. Only provider alternatives belong here.
-    ///
-    /// `depth` bounds recursion (see [`Self::branch_best_installed`]) so an
-    /// unexpected deep/cyclic shape degrades to "no preference".
-    fn branch_installed_ver(&self, vd: &VersionData, depth: u8) -> Option<Version> {
-        vd.constraints()
-            .filter_map(|(p, _)| {
-                if matches!(
-                    p,
-                    PortagePackage::Choice { .. } | PortagePackage::SlotChoice { .. }
-                ) {
-                    self.branch_best_installed(p, depth)
-                } else if p.is_virtual() {
-                    None
-                } else {
-                    self.installed.get(p).map(|(v, _)| v.clone())
-                }
-            })
-            .max()
+    /// A nested `Choice`/`SlotChoice` contributes its preferred (highest) branch, i.e. the
+    /// first-listed alternative or the newest slot. Other virtuals (`UseDecision`, whose
+    /// `REQUIRED_USE` nodes reference each other) are not followed. `depth` bounds the walk.
+    fn branch_needs_no_new_slot(&self, vd: &VersionData, depth: u8) -> bool {
+        vd.constraints().all(|(p, _)| match p {
+            PortagePackage::Choice { .. } | PortagePackage::SlotChoice { .. } => depth
+                .checked_sub(1)
+                .zip(
+                    self.package_data(p)
+                        .and_then(|d| d.versions.values().next_back()),
+                )
+                .is_some_and(|(depth, preferred)| self.branch_needs_no_new_slot(preferred, depth)),
+            _ if p.is_virtual() => true,
+            _ => self.installed.contains_key(p),
+        })
     }
 
-    /// The newest installed version reachable (one level) through a virtual
-    /// `||`-Choice branch — the newest version of the branch's target
-    /// package present in `self.installed`, `None` if none is
-    ///
-    /// Breaks ties when every branch of a provider `||` group is
-    /// installed: the branch with the newer version wins (matching
-    /// emerge's `dep_zapdeps`).
-    ///
-    /// `depth` is the remaining recursion budget shared with
-    /// [`Self::branch_installed_ver`]; the public entry point
-    /// (`newest_installed_choice_branch`) starts it at [`Self::BRANCH_DEPTH_LIMIT`].
-    pub(crate) fn branch_best_installed(&self, pkg: &PortagePackage, depth: u8) -> Option<Version> {
-        let depth = depth.checked_sub(1)?;
-        let data = self.package_data(pkg)?;
-        data.versions
-            .values()
-            .filter_map(|vd| self.branch_installed_ver(vd, depth))
-            .max()
-    }
-
-    /// Recursion budget for [`Self::branch_installed_ver`]/
-    /// [`Self::branch_best_installed`]
-    ///
-    /// Real `||`/`:*` provider trees are a handful of levels deep at most;
-    /// this is generous headroom for that while still bounding a
-    /// pathological or unexpectedly cyclic shape.
+    /// Recursion budget for [`Self::branch_needs_no_new_slot`]; real provider trees are a handful
+    /// of levels deep.
     const BRANCH_DEPTH_LIMIT: u8 = 16;
 
-    /// For an all-branches-installed provider `||` Choice, return the
-    /// candidate branch whose reachable installed version is newest —
-    /// emerge's `dep_zapdeps` tie-break (e.g. `|| ( rust-bin:* rust:* )`
-    /// with installed source rust-1.95.0 > rust-bin-1.93.1 keeps source
-    /// rust)
+    /// For an all-branches-installed `||` Choice, the first-listed branch that needs no new slot
     ///
-    /// Branches may be nested `:*` SlotChoice virtuals or direct real
-    /// packages.
-    ///
-    /// Returns `None` when no candidate exposes an installed version, so
-    /// the caller falls back to the default `max()` (= first-listed) pick.
-    pub(crate) fn newest_installed_choice_branch<'a>(
+    /// emerge's `dep_zapdeps` keeps the ebuild's order and only promotes such a branch; it never
+    /// compares versions of different packages. `None` keeps the default first-listed pick.
+    pub(crate) fn first_branch_needing_no_new_slot<'a>(
         &self,
         candidates: &[(&'a Version, &'a VersionData)],
     ) -> Option<&'a Version> {
-        let mut best: Option<&'a Version> = None;
-        let mut best_inst_ver: Option<Version> = None;
-        for &(ver, vd) in candidates {
-            if let Some(iv) = self.branch_installed_ver(vd, Self::BRANCH_DEPTH_LIMIT) {
-                // Prefer a strictly-newer reachable installed version; on a tie
-                // keep the higher choice version (= first-listed alternative),
-                // matching emerge's `dep_zapdeps`, which only re-picks the
-                // provider when the other branch is genuinely newer.
-                let better = match best_inst_ver {
-                    None => true,
-                    Some(ref b) => iv > *b || (iv == *b && best.is_some_and(|bv| ver > bv)),
-                };
-                if better {
-                    best_inst_ver = Some(iv);
-                    best = Some(ver);
-                }
-            }
+        let mut ordered = candidates.to_vec();
+        if ordered.iter().any(|(_, vd)| vd.demoted.is_some()) {
+            ordered.sort_by_key(|(_, vd)| self.demoted_preference(vd));
         }
-        best
+        ordered
+            .iter()
+            .rev()
+            .find(|(_, vd)| self.branch_needs_no_new_slot(vd, Self::BRANCH_DEPTH_LIMIT))
+            .map(|(v, _)| *v)
+    }
+
+    /// Sort key putting a demoted group back in the ebuild's order, except that a circular branch
+    /// stays last unless an installed version satisfies it (emerge's circular-dep exemption)
+    fn demoted_preference(&self, vd: &VersionData) -> (bool, u64) {
+        let Some(branch) = vd.demoted else {
+            return (false, 0);
+        };
+        let installed_satisfies = || {
+            vd.constraints()
+                .all(|(p, vs)| self.installed.get(p).is_some_and(|(v, _)| vs.contains(v)))
+        };
+        (
+            !branch.circular || installed_satisfies(),
+            branch.listed_rank,
+        )
     }
 }
 
@@ -1505,6 +1472,11 @@ fn register_virtual_choices(
                 && let Some(vd) = entry.versions.get_mut(&ver)
             {
                 vd.blockers.extend(blockers);
+            }
+        }
+        for (ver, branch) in vc.demoted_branches {
+            if let Some(vd) = entry.versions.get_mut(&ver) {
+                vd.demoted = Some(branch);
             }
         }
     }

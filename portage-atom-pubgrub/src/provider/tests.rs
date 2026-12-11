@@ -1182,6 +1182,161 @@ fn or_group_with_every_branch_unknown_is_dropped_not_fatal() {
     );
 }
 
+// dev-lang/go's own `|| ( >=dev-lang/go-1.24.6 >=dev-lang/go-bootstrap-1.24.6 )`: the circular
+// branch is ranked last, but emerge exempts it while an installed go satisfies it.
+#[test]
+fn self_bootstrapping_or_group_keeps_the_installed_compiler() {
+    let mut repo = InMemoryRepository::new();
+    let bdepend = "|| ( >=dev-lang/go-1.24.6 >=dev-lang/go-bootstrap-1.24.6 )";
+    for cpv in ["dev-lang/go-1.26.3", "dev-lang/go-1.27.4"] {
+        repo.add_version(
+            portage_atom::Cpv::parse(cpv).unwrap(),
+            Some(Interned::intern("0")),
+            None,
+            PackageDeps {
+                bdepend: (DepEntry::parse(bdepend).unwrap()).into(),
+                ..empty_deps()
+            },
+        );
+    }
+    for cpv in [
+        "dev-lang/go-bootstrap-1.22.12",
+        "dev-lang/go-bootstrap-1.24.6",
+    ] {
+        repo.add_version(
+            portage_atom::Cpv::parse(cpv).unwrap(),
+            Some(Interned::intern("0")),
+            None,
+            empty_deps(),
+        );
+    }
+    repo.set_use_config(UseConfig::new());
+    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps(
+        repo,
+        vec![Cpn::parse("dev-lang/go").unwrap()],
+        true,
+    );
+    for (cpn, ver) in [
+        ("dev-lang/go", "1.26.3"),
+        ("dev-lang/go-bootstrap", "1.22.12"),
+    ] {
+        provider.add_installed(InstalledPackage {
+            package: PortagePackage::slotted(Cpn::parse(cpn).unwrap(), Interned::intern("0")),
+            version: Version::parse(ver).unwrap(),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+        });
+    }
+    provider.set_prefer_update(true);
+    let go = PortagePackage::slotted(Cpn::parse("dev-lang/go").unwrap(), Interned::intern("0"));
+    let solution = provider
+        .resolve_targets(vec![(go, PortageVersionSet::any())])
+        .unwrap();
+    assert!(!selects_slot(&solution, "dev-lang/go-bootstrap", "0"));
+}
+
+/// Resolve `app-misc/consumer` (DEPEND `depend`) with `(cpv, slot)` versions available and
+/// installed with `Favor`.
+fn resolve_or_group_installed(
+    depend: &str,
+    available: &[(&str, &str)],
+    installed: &[(&str, &str)],
+) -> SelectedDependencies<PortagePackage, Version> {
+    let mut repo = InMemoryRepository::new();
+    for (cpv, slot) in available {
+        repo.add_version(
+            portage_atom::Cpv::parse(cpv).unwrap(),
+            Some(Interned::intern(slot)),
+            None,
+            empty_deps(),
+        );
+    }
+    repo.add_version(
+        portage_atom::Cpv::parse("app-misc/consumer-1.0").unwrap(),
+        Some(Interned::intern("0")),
+        None,
+        PackageDeps {
+            depend: (DepEntry::parse(depend).unwrap()).into(),
+            ..empty_deps()
+        },
+    );
+    repo.set_use_config(UseConfig::new());
+    let mut provider = PortageDependencyProvider::new(repo);
+    for (cpv, slot) in installed {
+        let cpv = portage_atom::Cpv::parse(cpv).unwrap();
+        provider.add_installed(InstalledPackage {
+            package: PortagePackage::slotted(cpv.cpn, Interned::intern(slot)),
+            version: cpv.version,
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+        });
+    }
+    let consumer = PortagePackage::slotted(
+        Cpn::parse("app-misc/consumer").unwrap(),
+        Interned::intern("0"),
+    );
+    provider
+        .resolve_targets(vec![(consumer, PortageVersionSet::any())])
+        .unwrap()
+}
+
+fn selects_slot(
+    solution: &SelectedDependencies<PortagePackage, Version>,
+    cpn: &str,
+    slot: &str,
+) -> bool {
+    solution
+        .get(&PortagePackage::slotted(
+            Cpn::parse(cpn).unwrap(),
+            Interned::intern(slot),
+        ))
+        .is_some()
+}
+
+// emerge's dep_zapdeps promotes a branch whose best match is an installed slot: source rust's
+// 1.95.0 slot is installed, rust-bin would need a new one.
+#[test]
+fn or_group_prefers_the_branch_needing_no_new_slot() {
+    let solution = resolve_or_group_installed(
+        "|| ( dev-lang/rust-bin:* dev-lang/rust:* )",
+        &[
+            ("dev-lang/rust-bin-1.93.1", "1.93.1"),
+            ("dev-lang/rust-bin-1.95.0", "1.95.0"),
+            ("dev-lang/rust-1.95.0", "1.95.0"),
+        ],
+        &[
+            ("dev-lang/rust-bin-1.93.1", "1.93.1"),
+            ("dev-lang/rust-1.95.0", "1.95.0"),
+        ],
+    );
+    assert!(selects_slot(&solution, "dev-lang/rust", "1.95.0"));
+    assert!(!selects_slot(&solution, "dev-lang/rust-bin", "1.95.0"));
+}
+
+// sys-apps/pciutils' `|| ( binutils:* lld native-cctools )`: versions of different packages are
+// never compared, so a newer-numbered lld must not displace the first-listed binutils.
+#[test]
+fn or_group_does_not_compare_versions_across_packages() {
+    let solution = resolve_or_group_installed(
+        "|| ( >=sys-devel/binutils-2.37:* llvm-core/lld )",
+        &[
+            ("sys-devel/binutils-2.46.1", "2.46.1"),
+            ("sys-devel/binutils-2.47", "2.47"),
+            ("llvm-core/lld-21.1.8", "21"),
+            ("llvm-core/lld-23.1.7", "23"),
+        ],
+        &[
+            ("sys-devel/binutils-2.46.1", "2.46.1"),
+            ("sys-devel/binutils-2.47", "2.47"),
+            ("llvm-core/lld-21.1.8", "21"),
+        ],
+    );
+    assert!(selects_slot(&solution, "sys-devel/binutils", "2.47"));
+    assert!(!selects_slot(&solution, "llvm-core/lld", "23"));
+}
+
 #[test]
 fn complete_or_groups_do_not_create_dropped_dependencies() {
     let mut repo = InMemoryRepository::new();

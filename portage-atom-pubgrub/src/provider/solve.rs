@@ -243,11 +243,10 @@ impl DependencyProvider for PortageDependencyProvider {
                         .next_back();
                     return Ok(best.map(|v| (*v).clone()));
                 }
-                // All direct (non-virtual) branches installed: prefer the branch
-                // whose installed version is newest (emerge `dep_zapdeps`
-                // tie-break) before falling to the default max() (= first listed).
+                // All direct branches installed: emerge's `dep_zapdeps` promotes the first
+                // branch needing no new slot, else keeps the first listed.
                 if matches!(package, PortagePackage::Choice { .. })
-                    && let Some(ver) = self.newest_installed_choice_branch(&candidates)
+                    && let Some(ver) = self.first_branch_needing_no_new_slot(&candidates)
                 {
                     return Ok(Some(ver.clone()));
                 }
@@ -271,14 +270,11 @@ impl DependencyProvider for PortageDependencyProvider {
                         .next_back();
                     return Ok(best.map(|v| (*v).clone()));
                 }
-                // All branches reach an installed package (e.g. the host has both
-                // rust and rust-bin, so `|| ( rust-bin:* rust:* )` — a Choice over
-                // nested `:*` SlotChoice virtuals — has every branch installed).
-                // Don't fall to blind max() (= first listed → rust-bin [NS]); use
-                // emerge's `dep_zapdeps` version-aware tie-break and keep the
-                // branch reaching the newer installed version (source rust-1.95.0).
+                // Every branch reaches an installed package (`|| ( rust-bin:* rust:* )` with
+                // both installed): the same `dep_zapdeps` promotion keeps source rust when only
+                // its newest slot is already installed.
                 if matches!(package, PortagePackage::Choice { .. })
-                    && let Some(ver) = self.newest_installed_choice_branch(&candidates)
+                    && let Some(ver) = self.first_branch_needing_no_new_slot(&candidates)
                 {
                     return Ok(Some(ver.clone()));
                 }

@@ -45,6 +45,17 @@ pub(crate) struct VirtualChoice {
     /// `check_blockers` only fires blockers from the selected OR/`UseDecision`
     /// branch — not every alternative.
     pub branch_blockers: Vec<(Version, Vec<Dep>)>,
+    /// Every branch's listed position when circular branches were ranked last; empty otherwise
+    pub demoted_branches: Vec<(Version, DemotedBranch)>,
+}
+
+/// A branch of an `||` group whose rank moved because a circular branch was put last
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DemotedBranch {
+    /// The rank the ebuild's order gives it (first-listed highest)
+    pub listed_rank: u64,
+    /// The branch names the package being built
+    pub circular: bool,
 }
 
 /// Result of converting a dependency tree
@@ -318,6 +329,7 @@ impl ConvertCtx<'_> {
                             versions: vec![(v0.clone(), off_deps), (v1.clone(), on_deps)],
                             branch_use_deps: vec![],
                             branch_blockers: vec![(v0, off_blockers), (v1, on_blockers)],
+                            demoted_branches: Vec::new(),
                         });
                         self.requirements.push((
                             virtual_pkg,
@@ -533,6 +545,7 @@ impl ConvertCtx<'_> {
                     versions,
                     branch_use_deps: vec![],
                     branch_blockers: vec![],
+                    demoted_branches: Vec::new(),
                 });
                 // The slot-choice virtual itself is gated by the same flag.
                 self.requirements
@@ -556,6 +569,7 @@ impl ConvertCtx<'_> {
         let mut versions = Vec::new();
         let mut branch_use_deps: Vec<(Version, Vec<UseDepConstraint>)> = Vec::new();
         let mut branch_blockers: Vec<(Version, Vec<Dep>)> = Vec::new();
+        let mut demoted_branches: Vec<(Version, DemotedBranch)> = Vec::new();
 
         if allow_none {
             versions.push((Version::new(&[0]), vec![])); // empty: no deps for "none" branch
@@ -601,6 +615,13 @@ impl ConvertCtx<'_> {
             // promoted to the parent package.
 
             let ver = Version::new(&[ver_num as u64]);
+            if demote {
+                let branch = DemotedBranch {
+                    listed_rank: (n - i) as u64,
+                    circular: circular[i],
+                };
+                demoted_branches.push((ver.clone(), branch));
+            }
             versions.push((ver.clone(), deps));
             branch_use_deps.push((ver.clone(), this_branch_use_deps));
             branch_blockers.push((ver, choice_blockers));
@@ -619,6 +640,7 @@ impl ConvertCtx<'_> {
                 versions: vec![],
                 branch_use_deps: vec![],
                 branch_blockers: vec![],
+                demoted_branches: Vec::new(),
             });
             self.requirements
                 .push((pkg, PortageVersionSet::any(), self.gating_flag));
@@ -630,6 +652,7 @@ impl ConvertCtx<'_> {
             versions,
             branch_use_deps,
             branch_blockers,
+            demoted_branches,
         });
         // The choice virtual itself carries the current gating flag.
         self.requirements
@@ -816,6 +839,7 @@ impl RuBuilder<'_> {
             versions,
             branch_use_deps: Vec::new(),
             branch_blockers: Vec::new(),
+            demoted_branches: Vec::new(),
         });
         self.requirements
             .push((pkg, PortageVersionSet::any(), None));
@@ -1117,6 +1141,7 @@ impl RuBuilder<'_> {
             versions,
             branch_use_deps: Vec::new(),
             branch_blockers: Vec::new(),
+            demoted_branches: Vec::new(),
         });
         // Pull the choice when the guard is active (and only then).
         self.touched.insert(guard.clone());
@@ -1140,6 +1165,7 @@ impl RuBuilder<'_> {
                 versions: vec![(Self::ver(Self::OFF), off), (Self::ver(Self::ON), on)],
                 branch_use_deps: Vec::new(),
                 branch_blockers: Vec::new(),
+                demoted_branches: Vec::new(),
             });
             self.requirements
                 .push((node, PortageVersionSet::any(), None));
