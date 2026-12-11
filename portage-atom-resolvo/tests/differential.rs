@@ -772,6 +772,11 @@ fn differential_required_use_at_most_one_caps_preferences() {
     scenario.run();
     let got = markers(&scenario.resolvo().unwrap());
     assert!(got.len() <= 1, "at most one marker, got {got:?}");
+    // The tie is resolved by the exclusion union's literal order, not by a
+    // HashMap seed: fresh providers must all keep the same flag.
+    for _ in 0..50 {
+        assert_eq!(markers(&scenario.resolvo().unwrap()), got);
+    }
 }
 
 #[test]
@@ -1283,11 +1288,9 @@ fn use_dep_upgrade_to_for_installed_target() {
     );
 }
 
-#[test]
-fn differential_kept_twin_does_not_reference_decision_nodes() {
-    // ssl is ceded globally, but the kept installed twin is reduced with its
-    // built USE (off), so it must not pull the decision node or its dep.
-    let scenario = Scenario::new("kept twin ignores ceded flags")
+/// a-1.0 using ssl pulls b; used by the kept-twin scenarios below.
+fn kept_twin_scenario(name: &'static str, policy: InstalledPolicy) -> Scenario {
+    Scenario::new(name)
         .package(pkg("dev-libs/b-1.0", "0"))
         .package(pkg("app-misc/a-1.0", "0").iuse(&["ssl"]).rdepend(vec![
             DepEntry::UseConditional {
@@ -1300,25 +1303,61 @@ fn differential_kept_twin_does_not_reference_decision_nodes() {
             cpn: cpn("app-misc/a"),
             version: Version::parse("1.0").unwrap(),
             slot: Some("0".into()),
-            policy: InstalledPolicy::Favor,
+            policy,
             active_use: vec![],
             iuse: vec!["ssl".into()],
             blockers: vec![],
         })
         .cede("ssl", true)
-        .target(any("app-misc/a"))
-        .expect_divergence(
-            "pubgrub cedes ssl on the kept Favor package; resolvo's kept twin is fixed by active_use",
-        );
-    scenario.run();
+}
+
+// Not differential: the differential pubgrub repository carries no installed
+// versions, so pubgrub never takes its kept-USE branch and cedes ssl.
+#[test]
+fn kept_twin_ignores_ceded_flags() {
+    // a is only a dependency, so it stays kept and its built USE (ssl off)
+    // wins over the global cede.
+    let scenario = kept_twin_scenario("kept twin ignores ceded flags", InstalledPolicy::Favor)
+        .package(pkg("app-misc/c-1.0", "0").rdepend(vec![dep("app-misc/a")]))
+        .target(any("app-misc/c"));
     let plan = scenario.resolvo().unwrap();
-    assert!(
-        plan.ceded_flags.is_empty(),
-        "a kept twin must not reference decision nodes: {:?}",
-        plan.ceded_flags
-    );
+    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
     assert!(
         !plan.selected.iter().any(|p| p.cpn.package == "b"),
         "a kept twin must not pull a ceded-flag dep"
+    );
+}
+
+#[test]
+fn differential_named_target_cedes_on_kept_twin() {
+    // Pubgrub's differential repository carries no installed versions, so a
+    // kept package is converted with desired USE and cedes ssl; resolvo's
+    // kept twin is reduced with its built USE.
+    let scenario = kept_twin_scenario("named target kept twin", InstalledPolicy::Favor)
+        .target(any("app-misc/a"))
+        .expect_divergence(
+            "pubgrub cedes ssl on the kept package; resolvo's kept twin is fixed by active_use",
+        );
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
+    assert!(
+        !plan.selected.iter().any(|p| p.cpn.package == "b"),
+        "a kept twin must not pull a ceded-flag dep"
+    );
+}
+
+// Not differential: as above, pubgrub's differential repository cannot see
+// the installed version, so it cedes ssl even when the package is locked.
+#[test]
+fn named_target_lock_keeps_twin() {
+    // Lock pins the installed twin even for a named target.
+    let scenario =
+        kept_twin_scenario("named target locked", InstalledPolicy::Lock).target(any("app-misc/a"));
+    let plan = scenario.resolvo().unwrap();
+    assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
+    assert!(
+        !plan.selected.iter().any(|p| p.cpn.package == "b"),
+        "a locked twin keeps its built USE"
     );
 }
