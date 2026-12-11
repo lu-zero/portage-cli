@@ -64,6 +64,11 @@ impl Pkg {
         self
     }
 
+    fn idepend(mut self, deps: Vec<DepEntry>) -> Self {
+        self.deps.idepend = deps;
+        self
+    }
+
     fn subslot(mut self, subslot: &str) -> Self {
         self.subslot = Some(portage_atom::interner::Interned::intern(subslot));
         self
@@ -97,6 +102,11 @@ struct Scenario {
     targets: Vec<TargetSpec>,
     divergence: Option<&'static str>,
     blocker_violations: Option<usize>,
+    cross: Option<bool>,
+    root_deps_rdeps: Option<bool>,
+    with_bdeps: Option<bool>,
+    host_installed: Vec<InstalledPackage>,
+    compare_roots: bool,
 }
 
 impl Scenario {
@@ -112,6 +122,11 @@ impl Scenario {
             targets: vec![],
             divergence: None,
             blocker_violations: None,
+            cross: None,
+            root_deps_rdeps: None,
+            with_bdeps: None,
+            host_installed: vec![],
+            compare_roots: false,
         }
     }
 
@@ -184,6 +199,42 @@ impl Scenario {
         self
     }
 
+    fn cross(mut self, on: bool) -> Self {
+        self.cross = Some(on);
+        self
+    }
+
+    fn root_deps_rdeps(mut self, on: bool) -> Self {
+        self.root_deps_rdeps = Some(on);
+        self
+    }
+
+    fn with_bdeps(mut self, on: bool) -> Self {
+        self.with_bdeps = Some(on);
+        self
+    }
+
+    /// Register a package present on the build host (BROOT).
+    fn host_installed(mut self, cpv: &str, slot: &str) -> Self {
+        let cpv = Cpv::parse(cpv).unwrap();
+        self.host_installed.push(InstalledPackage {
+            cpn: cpv.cpn,
+            version: cpv.version,
+            slot: Some(portage_atom::interner::Interned::intern(slot)),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+            blockers: vec![],
+        });
+        self
+    }
+
+    /// Compare merge roots as well as package identities.
+    fn compare_roots(mut self) -> Self {
+        self.compare_roots = true;
+        self
+    }
+
     fn pubgrub(&self) -> Result<Plan, SolveError> {
         let mut repo = PgRepo::new();
         repo.set_use_config(self.use_config.clone());
@@ -216,6 +267,11 @@ impl Scenario {
             inner: repo,
             installed,
         });
+        // Not on the shared trait: the cross arch flag distinguishes a genuine
+        // foreign-arch build from a same-arch offset.
+        if self.cross == Some(true) {
+            provider.set_is_cross_arch(true);
+        }
         self.configure(&mut provider)
     }
 
@@ -331,6 +387,18 @@ impl Scenario {
         if let Some(on) = self.rebuild_tree {
             provider.set_rebuild_tree(on);
         }
+        if let Some(on) = self.with_bdeps {
+            provider.set_with_bdeps(on);
+        }
+        if let Some(on) = self.cross {
+            provider.set_cross_active(on);
+        }
+        if let Some(on) = self.root_deps_rdeps {
+            provider.set_root_deps_rdeps(on);
+        }
+        for pkg in &self.host_installed {
+            provider.add_host_installed(pkg.clone());
+        }
         provider.resolve_targets(&self.targets)
     }
 
@@ -345,7 +413,20 @@ impl Scenario {
         };
         match (&pubgrub, &resolvo) {
             (Ok(a), Ok(b)) => {
-                let (ka, kb) = (keys(a), keys(b));
+                let with_root = |plan: &Plan| -> BTreeSet<_> { keys_with_root(plan) };
+                let without_root = |plan: &Plan| -> BTreeSet<_> {
+                    keys(plan)
+                        .into_iter()
+                        .map(|(cpn, slot, version)| {
+                            (cpn, slot, version, portage_solver::MergeRoot::Target)
+                        })
+                        .collect()
+                };
+                let (ka, kb) = if self.compare_roots {
+                    (with_root(a), with_root(b))
+                } else {
+                    (without_root(a), without_root(b))
+                };
                 if let Some(reason) = self.divergence {
                     assert_ne!(ka, kb, "{reason}: {}", side_by_side());
                 } else {
@@ -392,6 +473,16 @@ fn key(pkg: &SelectedPackage) -> (String, String, String) {
 
 fn keys(plan: &Plan) -> BTreeSet<(String, String, String)> {
     plan.selected.iter().map(key).collect()
+}
+
+fn keys_with_root(plan: &Plan) -> BTreeSet<(String, String, String, portage_solver::MergeRoot)> {
+    plan.selected
+        .iter()
+        .map(|p| {
+            let (cpn, slot, version) = key(p);
+            (cpn, slot, version, p.merge_root)
+        })
+        .collect()
 }
 
 /// The plan's blocker violations as `(owner, atom, strength)`, sorted.
@@ -1652,6 +1743,166 @@ fn differential_named_target_lock_keeps_twin() {
         assert!(
             !plan.selected.iter().any(|p| p.cpn.package == "b"),
             "a locked twin keeps its built USE"
+        );
+    }
+}
+
+#[test]
+fn differential_cross_rdeps_drops_target_depend() {
+    let scenario = |rdeps: bool| {
+        Scenario::new("cross --root-deps=rdeps drops a target DEPEND")
+            .package(pkg("dev-build/buildtool-1.0", "0"))
+            .package(pkg("sys-libs/runlib-1.0", "0"))
+            .package(
+                pkg("app-misc/leaf-1.0", "0")
+                    .deps(vec![dep("dev-build/buildtool")])
+                    .rdepend(vec![dep("sys-libs/runlib")]),
+            )
+            .cross(true)
+            .root_deps_rdeps(rdeps)
+            .target(any("app-misc/leaf"))
+    };
+    let with_rdeps = scenario(true);
+    with_rdeps.run();
+    for plan in [with_rdeps.pubgrub().unwrap(), with_rdeps.resolvo().unwrap()] {
+        let names: BTreeSet<_> = keys(&plan).into_iter().map(|(cpn, _, _)| cpn).collect();
+        assert_eq!(
+            names,
+            BTreeSet::from(["app-misc/leaf".to_string(), "sys-libs/runlib".to_string()]),
+            "rdeps drops DEPEND and keeps RDEPEND"
+        );
+    }
+    let without = scenario(false);
+    without.run();
+    for plan in [without.pubgrub().unwrap(), without.resolvo().unwrap()] {
+        assert!(
+            keys(&plan)
+                .iter()
+                .any(|(cpn, _, _)| cpn == "dev-build/buildtool"),
+            "without rdeps the target DEPEND stays"
+        );
+    }
+}
+
+#[test]
+fn differential_host_installed_satisfies_cross_idepend() {
+    let scenario = Scenario::new("host-satisfied cross IDEPEND is not built")
+        .package(pkg("sys-apps/locale-gen-1.0", "0"))
+        .package(pkg("sys-libs/glibc-1.0", "0").idepend(vec![dep("sys-apps/locale-gen")]))
+        .host_installed("sys-apps/locale-gen-1.0", "0")
+        .cross(true)
+        .target(any("sys-libs/glibc"));
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            !keys(&plan)
+                .iter()
+                .any(|(cpn, _, _)| cpn == "sys-apps/locale-gen"),
+            "a host-satisfied IDEPEND must not be built"
+        );
+    }
+}
+
+#[test]
+fn differential_host_installed_satisfies_cross_bdepend() {
+    let scenario = Scenario::new("host-satisfied cross BDEPEND is not built")
+        .package(pkg("dev-build/b-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+        .host_installed("dev-build/b-1.0", "0")
+        .cross(true)
+        .with_bdeps(true)
+        .target(any("app-misc/a"));
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            !keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b"),
+            "a host-satisfied BDEPEND must not be built"
+        );
+    }
+}
+
+#[test]
+fn differential_cross_target_build_pulls_unsatisfied_bdepend() {
+    // No host entry for b: BDEPEND must schedule a Host-root b, never a
+    // target-sysroot one.
+    let scenario = Scenario::new("unsatisfied cross BDEPEND lands on the host")
+        .package(pkg("dev-build/b-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+        .cross(true)
+        .with_bdeps(true)
+        .target(any("app-misc/a"))
+        .compare_roots();
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            keys_with_root(&plan).iter().any(|(cpn, _, _, root)| {
+                cpn == "dev-build/b" && *root == portage_solver::MergeRoot::Host
+            }),
+            "an unsatisfied BDEPEND is scheduled onto the host root"
+        );
+        assert!(
+            plan.graph.iter().any(|e| e.class == DepClass::Bdepend
+                && e.from.cpn.package == "a"
+                && e.to.cpn.package == "b"
+                && e.to.merge_root == portage_solver::MergeRoot::Host),
+            "the BDEPEND edge must end at the host root: {:?}",
+            plan.graph
+        );
+    }
+}
+
+#[test]
+fn differential_same_cpn_at_both_roots() {
+    // b is a runtime dep (target sysroot) and a build dep (host) of a, so the
+    // same cpn has to be selectable at both roots in one solution.
+    let scenario = Scenario::new("same cpn selected at host and target")
+        .package(pkg("dev-build/b-1.0", "0"))
+        .package(
+            pkg("app-misc/a-1.0", "0")
+                .rdepend(vec![dep("dev-build/b")])
+                .bdepend(vec![dep("dev-build/b")]),
+        )
+        .cross(true)
+        .with_bdeps(true)
+        .target(any("app-misc/a"))
+        .compare_roots();
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        let roots: BTreeSet<_> = keys_with_root(&plan)
+            .into_iter()
+            .filter(|(cpn, _, _, _)| cpn == "dev-build/b")
+            .map(|(_, _, _, root)| root)
+            .collect();
+        assert_eq!(
+            roots,
+            BTreeSet::from([
+                portage_solver::MergeRoot::Host,
+                portage_solver::MergeRoot::Target
+            ]),
+            "b must be selected at both roots: {plan:?}"
+        );
+    }
+}
+
+#[test]
+fn differential_cross_target_build_pulls_unsatisfied_bdepend_even_if_target_already_has_it() {
+    // A same-named package installed at the target sysroot cannot satisfy a
+    // BDEPEND, which resolves on BROOT.
+    let scenario = Scenario::new("installed target twin does not satisfy a cross BDEPEND")
+        .package(pkg("dev-build/b-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+        .installed("dev-build/b-1.0", "0", InstalledPolicy::Favor)
+        .cross(true)
+        .with_bdeps(true)
+        .target(any("app-misc/a"))
+        .compare_roots();
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            keys_with_root(&plan).iter().any(|(cpn, _, _, root)| {
+                cpn == "dev-build/b" && *root == portage_solver::MergeRoot::Host
+            }),
+            "the target-installed b cannot satisfy a cross BDEPEND"
         );
     }
 }

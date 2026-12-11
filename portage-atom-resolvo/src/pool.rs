@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Operator, Version};
 use portage_solver::{
-    DepClass, InstalledPackage, PackageDeps, RequiredUse, UseConfig, VersionFacts,
+    DepClass, InstalledPackage, MergeRoot, PackageDeps, RequiredUse, UseConfig, VersionFacts,
 };
 use resolvo::{
     ConditionId, DenseIndex, NameId, SolvableId, StringId, VersionSetId, VersionSetUnionId,
@@ -141,7 +141,8 @@ impl std::fmt::Display for VersionConstraint {
 pub struct PortagePool {
     // NameId arena
     pub(crate) names: Vec<PackageName>,
-    pub(crate) names_rev: HashMap<PackageName, NameId>,
+    pub(crate) name_roots: Vec<MergeRoot>,
+    pub(crate) names_rev: HashMap<(PackageName, MergeRoot), NameId>,
 
     // SolvableId arena
     pub(crate) solvables: Vec<Candidate>,
@@ -167,6 +168,7 @@ impl PortagePool {
     pub fn new() -> Self {
         Self {
             names: Vec::new(),
+            name_roots: Vec::new(),
             names_rev: HashMap::new(),
             solvables: Vec::new(),
             solvable_names: Vec::new(),
@@ -181,20 +183,35 @@ impl PortagePool {
 
     // --- NameId ---
 
-    /// Intern a package name, returning the existing ID if already interned
+    /// Intern a package name at the target root, returning the existing ID
+    /// if already interned
     pub fn intern_name(&mut self, name: PackageName) -> NameId {
-        if let Some(&id) = self.names_rev.get(&name) {
+        self.intern_name_at(name, MergeRoot::Target)
+    }
+
+    /// Intern a package name at `root`
+    ///
+    /// The same package can be a distinct node at more than one root, so the
+    /// merge destination is part of the name's identity.
+    pub fn intern_name_at(&mut self, name: PackageName, root: MergeRoot) -> NameId {
+        if let Some(&id) = self.names_rev.get(&(name.clone(), root)) {
             return id;
         }
         let id = NameId::from_index(self.names.len());
-        self.names_rev.insert(name.clone(), id);
+        self.names_rev.insert((name.clone(), root), id);
         self.names.push(name);
+        self.name_roots.push(root);
         id
     }
 
     /// Look up the [`PackageName`] for a [`NameId`]
     pub fn resolve_name(&self, id: NameId) -> &PackageName {
         &self.names[id.to_index()]
+    }
+
+    /// Merge destination of a [`NameId`]
+    pub fn name_root(&self, id: NameId) -> MergeRoot {
+        self.name_roots[id.to_index()]
     }
 
     // --- SolvableId ---

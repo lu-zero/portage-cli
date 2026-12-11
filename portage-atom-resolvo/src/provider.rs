@@ -19,7 +19,7 @@ use portage_solver::{
     TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, Violation,
 };
 use resolvo::{
-    Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
+    Candidates, Condition, ConditionId, ConditionalRequirement, DenseIndex, Dependencies,
     HintDependenciesAvailable, KnownDependencies, NameId, Requirement, SolvableId, SolverCache,
     StringId, VersionSetId, VersionSetUnionId,
 };
@@ -69,11 +69,13 @@ struct FlagDecision {
 /// Mutable state threaded through dependency tree conversion
 struct ConvertContext<'a> {
     pool: &'a mut PortagePool,
-    cpn_slots: &'a mut HashMap<Cpn, Vec<NameId>>,
+    slots: &'a mut HashMap<(Cpn, MergeRoot), Vec<NameId>>,
     rebuild_triggers: &'a mut HashSet<VersionSetId>,
     flag_decisions: &'a HashMap<(Cpn, Interned<DefaultInterner>), FlagDecision>,
     /// The package whose dependency tree is being converted
     cpn: Cpn,
+    /// Merge root the current dependency class resolves against
+    dep_root: MergeRoot,
     use_config: &'a UseConfig,
     /// Flags whose decision node this solvable references, in encounter order
     encountered_flags: Vec<Interned<DefaultInterner>>,
@@ -171,7 +173,7 @@ pub struct PortageDependencyProvider {
     /// Pre-computed dependencies per solvable
     dependencies: HashMap<SolvableId, KnownDependencies>,
     /// Map from unversioned CPN to all slotted NameIds known for that CPN
-    cpn_slots: HashMap<Cpn, Vec<NameId>>,
+    cpn_slots: HashMap<(Cpn, MergeRoot), Vec<NameId>>,
     /// Version sets that carry a `:=` slot operator (rebuild trigger)
     /// When the dependency's slot or sub-slot changes, the dependent
     /// package must be rebuilt.
@@ -203,6 +205,26 @@ pub struct PortageDependencyProvider {
     rebuild_tree: bool,
     /// Prefer the newest slot over a favored installed one for `:*` deps
     prefer_newest_slot: bool,
+    /// Dual-root mode: key nodes by `(package, MergeRoot)`
+    cross_active: bool,
+    /// Cross `--root-deps=rdeps`: drop a target package's `DEPEND`
+    root_deps_rdeps: bool,
+    /// Host-root (BROOT) packages registered by the caller
+    host_installed: Vec<InstalledPackage>,
+    /// Target repository solvables, reconverted when the cross mode changes
+    real_solvables: Vec<SolvableId>,
+    /// Host-root mirrors of the repository solvables
+    host_solvables: Vec<SolvableId>,
+    /// Host-root names already mirrored
+    host_mirrored: HashSet<NameId>,
+    /// Solvable standing for a caller-registered host package
+    host_provided: HashSet<SolvableId>,
+    /// The favored host-provided solvable per host name
+    host_favored: HashMap<NameId, SolvableId>,
+    /// Host packages already materialized
+    host_materialized: usize,
+    /// The mode the dependency trees were last converted under
+    conversion: Option<ConversionMode>,
     /// Unions over a CPN's slots, reordered once the installed set is known
     slot_unions: Vec<VersionSetUnionId>,
     /// Next synthetic group id, shared with late dependency conversion
@@ -219,6 +241,13 @@ struct InstalledLocation {
     slot: Option<Interned<DefaultInterner>>,
     subslot: Option<Interned<DefaultInterner>>,
     repo: Option<Interned<DefaultInterner>>,
+}
+
+/// Inputs that change how a solvable's dependency tree is routed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConversionMode {
+    cross: bool,
+    rdeps: bool,
 }
 
 /// Knobs that change the dependency set of a kept installed solvable.
@@ -250,7 +279,8 @@ impl PortageDependencyProvider {
         let mut pool = PortagePool::new();
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
         let dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
-        let mut cpn_slots: HashMap<Cpn, Vec<NameId>> = HashMap::new();
+        let mut cpn_slots: HashMap<(Cpn, MergeRoot), Vec<NameId>> = HashMap::new();
+        let mut real_solvables: Vec<SolvableId> = Vec::new();
         let rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
         // Phase 1: intern all real solvables.
         let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
@@ -274,7 +304,7 @@ impl PortageDependencyProvider {
                 let name_id = pool.intern_name(pkg_name);
 
                 // Track all slotted NameIds per CPN.
-                let slot_list = cpn_slots.entry(cpv.cpn).or_default();
+                let slot_list = cpn_slots.entry((cpv.cpn, MergeRoot::Target)).or_default();
                 if !slot_list.contains(&name_id) {
                     slot_list.push(name_id);
                 }
@@ -293,13 +323,17 @@ impl PortageDependencyProvider {
                     },
                 );
                 candidates.entry(name_id).or_default().push(sid);
+                real_solvables.push(sid);
                 solvable_meta.push((sid, pkg_deps));
             }
         }
 
         // The slot list is the repository's version-ranked order, not the
         // order packages happened to be interned in.
-        for (cpn, names) in &mut cpn_slots {
+        for ((cpn, root), names) in &mut cpn_slots {
+            if *root != MergeRoot::Target {
+                continue;
+            }
             let mut ordered: Vec<NameId> = repo
                 .slots_for(cpn)
                 .iter()
@@ -438,6 +472,19 @@ impl PortageDependencyProvider {
             with_bdeps: false,
             rebuild_tree: false,
             prefer_newest_slot: false,
+            cross_active: false,
+            root_deps_rdeps: false,
+            host_installed: Vec::new(),
+            real_solvables,
+            host_solvables: Vec::new(),
+            host_mirrored: HashSet::new(),
+            host_provided: HashSet::new(),
+            host_favored: HashMap::new(),
+            host_materialized: 0,
+            conversion: Some(ConversionMode {
+                cross: false,
+                rdeps: false,
+            }),
             slot_unions: Vec::new(),
             xof_counter: 0,
             dropped_cpns: Vec::new(),
@@ -464,13 +511,17 @@ impl PortageDependencyProvider {
         let desired_use = candidate.desired_use.clone();
         let required_use = candidate.required_use.clone();
         let cpn = candidate.cpv.cpn;
+        let owner = self.pool.name_root(self.pool.solvable_name(sid));
+        let kept = self.installed_solvables.contains(&sid);
+        let (cross, rdeps) = (self.cross_active, self.root_deps_rdeps);
 
         let mut ctx = ConvertContext {
             pool: &mut self.pool,
-            cpn_slots: &mut self.cpn_slots,
+            slots: &mut self.cpn_slots,
             rebuild_triggers: &mut self.rebuild_triggers,
             flag_decisions: &self.flag_decisions,
             cpn,
+            dep_root: MergeRoot::Target,
             use_config: &desired_use,
             encountered_flags: Vec::new(),
             candidates: &mut self.candidates,
@@ -482,7 +533,12 @@ impl PortageDependencyProvider {
             gates: Vec::new(),
             opaque_branch: 0,
         };
-        for (_class, entries) in pkg_deps.iter_classes() {
+        for (class, entries) in pkg_deps.iter_classes() {
+            let routed = route_root(cross, rdeps, owner, class, kept);
+            let Some(dep_root) = routed else {
+                continue;
+            };
+            ctx.dep_root = dep_root;
             Self::convert_deps(entries, &mut ctx, &mut requirements);
         }
         if let Some(ru) = &required_use {
@@ -921,7 +977,7 @@ impl PortageDependencyProvider {
                 cpn: dep.cpn,
                 slot: Some(*slot_val),
             };
-            let name_id = ctx.pool.intern_name(pkg_name);
+            let name_id = ctx.pool.intern_name_at(pkg_name, ctx.dep_root);
             let constraint = VersionConstraint {
                 cpn: dep.cpn,
                 operator: op,
@@ -939,8 +995,8 @@ impl PortageDependencyProvider {
                 requirement: Requirement::Single(vs_id),
             });
         } else {
-            // Unslotted dep — union over all known slots.
-            let slot_names = ctx.cpn_slots.get(&dep.cpn);
+            // Unslotted dep — union over all known slots at the target root.
+            let slot_names = ctx.slots.get(&(dep.cpn, ctx.dep_root));
 
             match slot_names {
                 Some(names) if names.len() == 1 => {
@@ -1045,7 +1101,7 @@ impl PortageDependencyProvider {
                         vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                     } else {
                         // Unslotted — add one VS per known slot, newest first.
-                        if let Some(names) = ctx.cpn_slots.get(&dep.cpn) {
+                        if let Some(names) = ctx.slots.get(&(dep.cpn, ctx.dep_root)) {
                             for &name_id in names.iter().rev() {
                                 let constraint = VersionConstraint {
                                     cpn: dep.cpn,
@@ -1110,7 +1166,10 @@ impl PortageDependencyProvider {
                     let cpn = Cpn::new(INTERNAL_CATEGORY, format!("allof_{allof_id}"));
                     let pkg_name = PackageName { cpn, slot: None };
                     let name_id = ctx.pool.intern_name(pkg_name);
-                    ctx.cpn_slots.entry(cpn).or_default().push(name_id);
+                    ctx.slots
+                        .entry((cpn, MergeRoot::Target))
+                        .or_default()
+                        .push(name_id);
 
                     let meta = Candidate {
                         cpv: internal_cpv(format!("allof_{allof_id}")),
@@ -1246,7 +1305,7 @@ impl PortageDependencyProvider {
             };
         }
         // Unslotted — union over all known slots.
-        let slot_names = self.cpn_slots.get(&cpn).cloned();
+        let slot_names = self.cpn_slots.get(&(cpn, MergeRoot::Target)).cloned();
         match slot_names {
             Some(names) if names.len() == 1 => {
                 let constraint = VersionConstraint {
@@ -1348,21 +1407,30 @@ impl PortageDependencyProvider {
     /// checked only when the solution selected that branch; `||` branches are
     /// not recorded, so their blockers stay unreported.
     pub fn blocker_violations(&self, solution: &[SolvableId]) -> Vec<Violation> {
-        let selected: HashSet<(Cpn, Option<Interned<DefaultInterner>>)> = solution
+        let selected: HashSet<(Cpn, Option<Interned<DefaultInterner>>, MergeRoot)> = solution
             .iter()
             .map(|&sid| {
                 let meta = self.pool.resolve_solvable(sid);
-                (meta.cpv.cpn, meta.slot)
+                (
+                    meta.cpv.cpn,
+                    meta.slot,
+                    self.pool.name_root(self.pool.solvable_name(sid)),
+                )
             })
             .collect();
         let retained: Vec<&InstalledEntry> = self
             .installed_entries
             .iter()
-            .filter(|entry| !selected.contains(&(entry.package.cpn, entry.package.slot)))
+            .filter(|entry| {
+                !selected.contains(&(entry.package.cpn, entry.package.slot, MergeRoot::Target))
+            })
             .collect();
 
         let mut present: Vec<Present<'_>> = Vec::with_capacity(solution.len() + retained.len());
         for &sid in solution {
+            if self.host_provided.contains(&sid) {
+                continue;
+            }
             let meta = self.pool.resolve_solvable(sid);
             present.push(Present {
                 cpn: meta.cpv.cpn,
@@ -1649,7 +1717,7 @@ impl PortageDependencyProvider {
     /// The repository solvable for an exact CPV, if the repository offers it.
     fn repo_solvable(&self, cpv: &Cpv) -> Option<(NameId, SolvableId)> {
         self.cpn_slots
-            .get(&cpv.cpn)?
+            .get(&(cpv.cpn, MergeRoot::Target))?
             .iter()
             .flat_map(|name| {
                 self.candidates
@@ -1687,6 +1755,135 @@ impl PortageDependencyProvider {
             self.materialize_entry(entry);
         }
         self.materialized = Some((knobs, self.installed_entries.len()));
+    }
+
+    /// Create the host-root nodes and convert every dependency tree under the
+    /// current cross mode.
+    fn refresh_cross(&mut self) {
+        if self.cross_active {
+            self.mirror_host_names();
+            self.materialize_host_installed();
+        }
+        self.convert_all();
+    }
+
+    /// Mirror each target repository solvable as a host-root solvable
+    ///
+    /// Cross builds can need the same package at both roots, and resolvo keeps
+    /// one solvable per name in a solution, so the merge destination is part of
+    /// the name. Installed twins are VDB entries (target) and are not mirrored.
+    fn mirror_host_names(&mut self) {
+        let names: Vec<(NameId, PackageName)> = (0..self.pool.names.len())
+            .filter(|&i| self.pool.name_roots[i] == MergeRoot::Target)
+            .map(|i| (NameId::from_index(i), self.pool.names[i].clone()))
+            .collect();
+        for (target_name, pkg_name) in names {
+            if self.host_mirrored.contains(&target_name)
+                || pkg_name.cpn.category == INTERNAL_CATEGORY
+            {
+                continue;
+            }
+            let sids: Vec<SolvableId> = self
+                .candidates
+                .get(&target_name)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|sid| !self.installed_solvables.contains(sid))
+                .collect();
+            if sids.is_empty() {
+                continue;
+            }
+            self.host_mirrored.insert(target_name);
+            let host_name = self.pool.intern_name_at(pkg_name.clone(), MergeRoot::Host);
+            let slot_list = self
+                .cpn_slots
+                .entry((pkg_name.cpn, MergeRoot::Host))
+                .or_default();
+            if !slot_list.contains(&host_name) {
+                slot_list.push(host_name);
+            }
+            for sid in sids {
+                let meta = self.pool.resolve_solvable(sid).clone();
+                let host_sid = self.pool.intern_solvable(host_name, meta);
+                self.candidates.entry(host_name).or_default().push(host_sid);
+                self.host_solvables.push(host_sid);
+            }
+        }
+    }
+
+    /// Materialize the caller-registered host packages as favored solvables
+    ///
+    /// A host package is present on BROOT, not part of the plan: when the solver
+    /// selects it the plan output drops it. It is a preference, not a lock, so a
+    /// version range it cannot satisfy still builds the package.
+    fn materialize_host_installed(&mut self) {
+        while self.host_materialized < self.host_installed.len() {
+            let pkg = self.host_installed[self.host_materialized].clone();
+            self.host_materialized += 1;
+            let name_id = self.pool.intern_name_at(
+                PackageName {
+                    cpn: pkg.cpn,
+                    slot: pkg.slot,
+                },
+                MergeRoot::Host,
+            );
+            let slot_list = self
+                .cpn_slots
+                .entry((pkg.cpn, MergeRoot::Host))
+                .or_default();
+            if !slot_list.contains(&name_id) {
+                slot_list.push(name_id);
+            }
+            let mut desired_use = UseConfig::new();
+            for flag in &pkg.active_use {
+                desired_use.enable(*flag);
+            }
+            for flag in &pkg.iuse {
+                if !pkg.active_use.contains(flag) {
+                    desired_use.disable(*flag);
+                }
+            }
+            let sid = self.pool.intern_solvable(
+                name_id,
+                Candidate {
+                    cpv: Cpv {
+                        cpn: pkg.cpn,
+                        version: pkg.version.clone(),
+                    },
+                    slot: pkg.slot,
+                    subslot: None,
+                    repo: None,
+                    dependencies: PackageDeps::default(),
+                    desired_use,
+                    required_use: None,
+                },
+            );
+            self.candidates.entry(name_id).or_default().push(sid);
+            self.host_provided.insert(sid);
+            self.host_favored.insert(name_id, sid);
+        }
+    }
+
+    /// Reconvert every reachable solvable when the cross mode changed
+    fn convert_all(&mut self) {
+        let mode = ConversionMode {
+            cross: self.cross_active,
+            rdeps: self.cross_active && self.root_deps_rdeps,
+        };
+        if self.conversion == Some(mode) {
+            return;
+        }
+        self.slot_unions.clear();
+        self.dropped_cpns.clear();
+        let mut solvables = self.real_solvables.clone();
+        solvables.extend(self.host_solvables.iter().copied());
+        solvables.extend(self.installed_solvables.iter().copied());
+        for sid in solvables {
+            let deps = self.pool.resolve_solvable(sid).dependencies.clone();
+            self.convert_solvable(sid, deps);
+        }
+        self.conversion = Some(mode);
     }
 
     /// Build the installed solvable for one recorded package, if the model
@@ -1785,7 +1982,10 @@ impl PortageDependencyProvider {
             repo: None,
         });
         let name_id = location.name_id;
-        let slot_list = self.cpn_slots.entry(package.cpn).or_default();
+        let slot_list = self
+            .cpn_slots
+            .entry((package.cpn, MergeRoot::Target))
+            .or_default();
         if !slot_list.contains(&name_id) {
             slot_list.push(name_id);
         }
@@ -1845,7 +2045,12 @@ impl PortageDependencyProvider {
                 continue;
             };
             let cpn = self.pool.resolve_version_set(first).cpn;
-            let names = self.cpn_slots.get(&cpn).cloned().unwrap_or_default();
+            let root = self.pool.name_root(self.pool.version_set_name(first));
+            let names = self
+                .cpn_slots
+                .get(&(cpn, root))
+                .cloned()
+                .unwrap_or_default();
             // cpn_slots is ascending, so rank then reverse is newest first;
             // starting from the rank keeps a repeated call idempotent.
             sets.sort_by_key(|vs| {
@@ -1865,6 +2070,9 @@ impl PortageDependencyProvider {
 
     /// The plan entry for a solved solvable, unless it is a synthetic one.
     fn selected(&self, sid: SolvableId) -> Option<SelectedPackage> {
+        if self.host_provided.contains(&sid) {
+            return None;
+        }
         let meta = self.pool.resolve_solvable(sid);
         if meta.cpv.cpn.category == INTERNAL_CATEGORY {
             return None;
@@ -1873,7 +2081,7 @@ impl PortageDependencyProvider {
             cpn: meta.cpv.cpn,
             version: meta.cpv.version.clone(),
             slot: meta.slot,
-            merge_root: MergeRoot::Target,
+            merge_root: self.pool.name_root(self.pool.solvable_name(sid)),
         })
     }
 
@@ -2045,23 +2253,26 @@ impl PortageDependencyProvider {
 
     /// The repository solvable for an exact CPV, if it is offered.
     fn solvable_for_cpv(&self, cpn: Cpn, version: &Version) -> Option<SolvableId> {
-        self.cpn_slots.get(&cpn)?.iter().find_map(|name| {
-            self.candidates
-                .get(name)
-                .into_iter()
-                .flatten()
-                .copied()
-                .find(|sid| {
-                    let meta = self.pool.resolve_solvable(*sid);
-                    meta.cpv.cpn == cpn && meta.cpv.version == *version
-                })
-        })
+        self.cpn_slots
+            .get(&(cpn, MergeRoot::Target))?
+            .iter()
+            .find_map(|name| {
+                self.candidates
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .find(|sid| {
+                        let meta = self.pool.resolve_solvable(*sid);
+                        meta.cpv.cpn == cpn && meta.cpv.version == *version
+                    })
+            })
     }
 
     /// The newest repository version of `cpn` newer than `installed`.
     fn newer_repo_version(&self, cpn: Cpn, installed: &Version) -> Option<Version> {
         self.cpn_slots
-            .get(&cpn)?
+            .get(&(cpn, MergeRoot::Target))?
             .iter()
             .flat_map(|name| self.candidates.get(name).into_iter().flatten())
             .filter(|sid| {
@@ -2105,8 +2316,21 @@ impl SolverTrait for PortageDependencyProvider {
         self.rebuild_tree = on;
     }
 
+    fn set_cross_active(&mut self, active: bool) {
+        self.cross_active = active;
+    }
+
+    fn set_root_deps_rdeps(&mut self, active: bool) {
+        self.root_deps_rdeps = active;
+    }
+
+    fn add_host_installed(&mut self, pkg: InstalledPackage) {
+        self.host_installed.push(pkg);
+    }
+
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {
         self.materialize_installed();
+        self.refresh_cross();
         self.order_slot_unions();
         let requirements: Vec<ConditionalRequirement> = targets
             .iter()
@@ -2141,9 +2365,11 @@ impl SolverTrait for PortageDependencyProvider {
         debug_assert!(
             {
                 let mut seen = HashSet::new();
-                selected.iter().all(|p| seen.insert((p.cpn, p.slot)))
+                selected
+                    .iter()
+                    .all(|p| seen.insert((p.cpn, p.slot, p.merge_root)))
             },
-            "one solvable per name means no two selected packages share (cpn, slot)"
+            "one solvable per name means no two selected packages share (cpn, slot, root)"
         );
         let graph: Vec<portage_solver::DepEdge> = self
             .dependency_graph(&solution)
@@ -2310,7 +2536,12 @@ impl fmt::Display for DisplayName<'_> {
                 .get(&self.1)
                 .is_some_and(|c| !c.is_empty());
 
-            if !has_candidates && let Some(slot_names) = self.0.cpn_slots.get(&pkg_name.cpn) {
+            if !has_candidates
+                && let Some(slot_names) = self
+                    .0
+                    .cpn_slots
+                    .get(&(pkg_name.cpn, self.0.pool.name_root(self.1)))
+            {
                 let available: Vec<_> = slot_names
                     .iter()
                     .filter(|&&nid| nid != self.1)
@@ -2425,7 +2656,11 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
                 .get(key)
                 .map(|d| if d.prefer { d.on } else { d.off }),
             None => (!self.prefer_update && !self.target_names.contains(&name))
-                .then(|| self.favored.get(&name))
+                .then(|| {
+                    self.host_favored
+                        .get(&name)
+                        .or_else(|| self.favored.get(&name))
+                })
                 .flatten()
                 .copied(),
         };
@@ -2478,6 +2713,34 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
 }
 
 // --- helpers ---
+
+/// Which merge root a dependency class of `owner` resolves against
+///
+/// Cross builds route runtime classes to the target sysroot and build classes
+/// to the host; `--root-deps=rdeps` drops a target package's `DEPEND`. A kept
+/// installed package lists runtime deps only, so its build classes stay on the
+/// target. Native solves have a single root.
+fn route_root(
+    cross: bool,
+    rdeps: bool,
+    owner: MergeRoot,
+    class: DepClass,
+    kept: bool,
+) -> Option<MergeRoot> {
+    if !cross {
+        return Some(MergeRoot::Target);
+    }
+    if owner == MergeRoot::Host {
+        return Some(MergeRoot::Host);
+    }
+    match class {
+        DepClass::Depend => (!rdeps).then_some(MergeRoot::Target),
+        DepClass::Rdepend | DepClass::Pdepend => Some(MergeRoot::Target),
+        DepClass::Idepend => Some(MergeRoot::Host),
+        DepClass::Bdepend if kept => None,
+        DepClass::Bdepend => Some(MergeRoot::Host),
+    }
+}
 
 /// The dependency classes a kept installed package still lists
 ///
