@@ -117,9 +117,13 @@ fn use_flags(flags: &[&str]) -> UseConfig {
 }
 
 fn solver_decided(flags: &[&str]) -> UseConfig {
+    solver_decided_with(&flags.iter().map(|f| (*f, false)).collect::<Vec<_>>())
+}
+
+fn solver_decided_with(flags: &[(&str, bool)]) -> UseConfig {
     let mut cfg = UseConfig::new();
-    for f in flags {
-        cfg.solver_decide(Interned::intern(f), false);
+    for (f, prefer) in flags {
+        cfg.solver_decide(Interned::intern(f), *prefer);
     }
     cfg
 }
@@ -537,7 +541,7 @@ fn solve_solver_decided_flag_not_needed() {
 #[test]
 fn solve_solver_decided_flag_negated() {
     // foo has !ssl? ( libressl ). ssl is solver_decided.
-    // The solver biases toward flag-off, so NotUSE_ssl is selected,
+    // The solver biases toward flag-off, so the off solvable is selected,
     // making !ssl? active → libressl pulled in.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(
@@ -571,15 +575,15 @@ fn solve_solver_decided_flag_negated() {
         "libressl should be pulled in (flag biased off): {:?}",
         cpvs
     );
-    // __internal__/NotUSE_ssl should be selected, __internal__/USE_ssl should not.
+    // The off solvable (version 0) should be selected, the on one (version 1) not.
     assert!(
-        cpvs.iter().any(|c| c.contains("NotUSE_ssl")),
-        "__internal__/NotUSE_ssl should be selected: {:?}",
+        cpvs.iter().any(|c| c.contains("USE_app-misc_foo_ssl-0")),
+        "the off solvable should be selected: {:?}",
         cpvs
     );
     assert!(
-        !cpvs.iter().any(|c| c.contains("__internal__/USE_ssl")),
-        "__internal__/USE_ssl should NOT be selected: {:?}",
+        !cpvs.iter().any(|c| c.contains("USE_app-misc_foo_ssl-1")),
+        "the on solvable should NOT be selected: {:?}",
         cpvs
     );
 }
@@ -633,6 +637,115 @@ fn solve_solver_decided_flag_both_directions() {
     assert!(
         !cpvs.contains("dev-lib/openssl-3.0.0"),
         "openssl should NOT be in solution (flag off): {:?}",
+        cpvs
+    );
+}
+
+#[test]
+fn solve_solver_decided_flag_follows_prefer_on() {
+    // foo has ssl? ( openssl ) and !ssl? ( libressl ); ssl prefers ON.
+    // Nothing else constrains it, so the favored value wins → openssl.
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+                },
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: true,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+                },
+            ],
+        )
+        .use_config(&solver_decided_with(&[("ssl", true)])),
+    );
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
+    let problem = Problem::new().requirements(vec![req]);
+
+    let mut solver = Solver::new(provider);
+    let solution = solver.solve(problem).unwrap();
+
+    let cpvs: HashSet<String> = solution
+        .iter()
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
+        .collect();
+    assert!(
+        cpvs.contains("dev-lib/openssl-3.0.0"),
+        "prefer=on should enable ssl: {:?}",
+        cpvs
+    );
+    assert!(
+        !cpvs.contains("dev-lib/libressl-3.9.0"),
+        "prefer=on should keep !ssl? inactive: {:?}",
+        cpvs
+    );
+}
+
+#[test]
+fn solve_solver_decided_flag_is_decided_per_package() {
+    // foo cedes ssl preferring ON, bar cedes ssl preferring OFF. A node shared
+    // by both packages could only take one value; per-package nodes take both,
+    // so foo pulls openssl and bar pulls libressl.
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: false,
+                children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+            }],
+        )
+        .use_config(&solver_decided_with(&[("ssl", true)])),
+    );
+    repo.add_pkg(
+        pkg(
+            "app-misc/bar-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: true,
+                children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+            }],
+        )
+        .use_config(&solver_decided_with(&[("ssl", false)])),
+    );
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/libressl-3.9.0", "0", vec![]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let reqs = vec![
+        provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap()),
+        provider.intern_requirement(&Dep::parse("app-misc/bar").unwrap()),
+    ];
+    let problem = Problem::new().requirements(reqs);
+
+    let mut solver = Solver::new(provider);
+    let solution = solver.solve(problem).unwrap();
+
+    let cpvs: HashSet<String> = solution
+        .iter()
+        .map(|&sid| solver.provider().package_cpv(sid).to_string())
+        .collect();
+    assert!(
+        cpvs.contains("dev-lib/openssl-3.0.0"),
+        "foo's ssl is on: {:?}",
+        cpvs
+    );
+    assert!(
+        cpvs.contains("dev-lib/libressl-3.9.0"),
+        "bar's ssl is off: {:?}",
         cpvs
     );
 }
@@ -708,10 +821,10 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
         "libressl conflicts with openssl: {:?}",
         cpvs
     );
-    // __internal__/USE_ssl should be selected (flag forced on).
+    // The on solvable should be selected (flag forced on).
     assert!(
-        cpvs.iter().any(|c| c.contains("__internal__/USE_ssl")),
-        "__internal__/USE_ssl should be selected: {:?}",
+        cpvs.iter().any(|c| c.contains("USE_app-misc_foo_ssl-1")),
+        "the on solvable should be selected: {:?}",
         cpvs
     );
 }

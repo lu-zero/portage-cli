@@ -40,22 +40,25 @@ fn internal_cpv(name: String) -> Cpv {
     }
 }
 
-/// Internal data for a solver-decided USE flag
+/// The decision node for one ceded `(cpn, flag)` pair
 ///
-/// Each solver-decided flag is modelled as a complementary pair of virtual
-/// solvables (`__internal__/USE_<flag>` and `__internal__/NotUSE_<flag>`) with mutual
-/// exclusion.  Packages that reference the flag get a
-/// `|| ( NotUSE_<flag> USE_<flag> )` requirement so the solver is forced to
-/// pick exactly one.
-struct FlagVirtuals {
-    /// Condition true when the flag is ON (`__internal__/USE_<flag>` selected)
-    on_condition: ConditionId,
-    /// Condition true when the flag is OFF (`__internal__/NotUSE_<flag>` selected)
+/// A single internal name holds an off (version 0) and an on (version 1)
+/// solvable, so resolvo's one-solvable-per-name rule is the mutual exclusion.
+/// The preferred solvable is handed to the solver as `Candidates::favored`.
+struct FlagDecision {
+    /// Version-0 solvable (flag off)
+    off: SolvableId,
+    /// Version-1 solvable (flag on)
+    on: SolvableId,
+    /// Condition true when the flag is off
     off_condition: ConditionId,
-    /// Pre-computed union `|| ( NotUSE_<flag> USE_<flag> )` — injected into
-    /// every solvable that references the flag.  `NotUSE` is listed first
-    /// to bias the solver toward flag-off (minimal deps).
-    choice_union: VersionSetUnionId,
+    /// Condition true when the flag is on
+    on_condition: ConditionId,
+    /// Any-version set on the decision name, injected into every solvable that
+    /// references the flag so the solver must pick a value
+    choice: VersionSetId,
+    /// Bias toward the caller's configured value
+    prefer: bool,
 }
 
 /// Mutable state threaded through dependency tree conversion
@@ -64,7 +67,9 @@ struct ConvertContext<'a> {
     cpn_slots: &'a mut HashMap<Cpn, Vec<NameId>>,
     blocker_types: &'a mut HashMap<VersionSetId, Blocker>,
     rebuild_triggers: &'a mut HashSet<VersionSetId>,
-    flag_virtuals: &'a HashMap<Interned<DefaultInterner>, FlagVirtuals>,
+    flag_decisions: &'a HashMap<(Cpn, Interned<DefaultInterner>), FlagDecision>,
+    /// The package whose dependency tree is being converted
+    cpn: Cpn,
     use_config: &'a UseConfig,
     encountered_flags: HashSet<Interned<DefaultInterner>>,
     candidates: &'a mut HashMap<NameId, Vec<SolvableId>>,
@@ -97,7 +102,10 @@ pub struct PortageDependencyProvider {
     /// When the dependency's slot or sub-slot changes, the dependent
     /// package must be rebuilt.
     rebuild_triggers: HashSet<VersionSetId>,
-    flag_virtuals: HashMap<Interned<DefaultInterner>, FlagVirtuals>,
+    /// Decision nodes for ceded USE flags, one per `(cpn, flag)`
+    flag_decisions: HashMap<(Cpn, Interned<DefaultInterner>), FlagDecision>,
+    /// Reverse index from a decision node's name to its `(cpn, flag)` key
+    decision_names: HashMap<NameId, (Cpn, Interned<DefaultInterner>)>,
     /// SolvableId to favor per NameId (installed, soft preference)
     favored: HashMap<NameId, SolvableId>,
     /// SolvableId to lock per NameId (installed, hard constraint)
@@ -165,18 +173,25 @@ impl PortageDependencyProvider {
     pub fn with_installed(repo: &dyn PackageRepository, installed: &InstalledSet) -> Self {
         let mut pool = PortagePool::new();
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
-        let mut dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
+        let dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
         let mut cpn_slots: HashMap<Cpn, Vec<NameId>> = HashMap::new();
         let blocker_types: HashMap<VersionSetId, Blocker> = HashMap::new();
         let rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
         // Phase 1: intern all real solvables.
         let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
 
-        let mut solver_flags: HashSet<Interned<DefaultInterner>> = HashSet::new();
+        // (cpn, flag) -> whether any ceding version prefers the flag on.
+        let mut solver_flags: HashMap<(Cpn, Interned<DefaultInterner>), bool> = HashMap::new();
         for cpn in repo.all_packages() {
             for (cpv, facts) in repo.versions_for(&cpn) {
                 let desired_use = repo.desired_use(&cpv);
-                solver_flags.extend(desired_use.solver_decided_flags());
+                for flag in desired_use.solver_decided_flags() {
+                    let prefer = matches!(
+                        desired_use.get(flag),
+                        UseFlagState::SolverDecided { prefer: true }
+                    );
+                    *solver_flags.entry((cpv.cpn, flag)).or_insert(false) |= prefer;
+                }
                 let pkg_name = PackageName {
                     cpn: cpv.cpn,
                     slot: facts.slot,
@@ -227,109 +242,92 @@ impl PortageDependencyProvider {
             *names = ordered;
         }
 
-        // Phase 1.5: create virtual solvables for solver-decided USE flags.
+        // Phase 1.5: one decision node per ceded `(cpn, flag)`.
         //
-        // For each flag we create two virtual packages that mutually exclude
-        // each other.  Selecting `__internal__/USE_<flag>` means the flag is ON;
-        // selecting `__internal__/NotUSE_<flag>` means the flag is OFF.
-        let mut flag_virtuals: HashMap<Interned<DefaultInterner>, FlagVirtuals> = HashMap::new();
-        let version_zero = Version::parse("0").unwrap();
+        // USE is package policy, so the node is scoped to the package: two
+        // packages ceding the same flag get independent decisions.
+        let mut flag_decisions: HashMap<(Cpn, Interned<DefaultInterner>), FlagDecision> =
+            HashMap::new();
+        let mut decision_names: HashMap<NameId, (Cpn, Interned<DefaultInterner>)> = HashMap::new();
 
-        for flag in &solver_flags {
-            // --- ON virtual: __internal__/USE_<flag>-1.0 ---
-            let on_cpn = Cpn::new(INTERNAL_CATEGORY, format!("USE_{flag}"));
-            let on_name = PackageName {
-                cpn: on_cpn,
+        for (&(cpn, flag), &prefer) in &solver_flags {
+            let decision_cpn = Cpn::new(
+                INTERNAL_CATEGORY,
+                format!("USE_{}_{}", cpn.to_string().replace('/', "_"), flag),
+            );
+            let name_id = pool.intern_name(PackageName {
+                cpn: decision_cpn,
                 slot: None,
-            };
-            let on_name_id = pool.intern_name(on_name);
-            cpn_slots.entry(on_cpn).or_default().push(on_name_id);
+            });
 
-            let on_meta = Candidate {
-                cpv: internal_cpv(format!("USE_{flag}")),
-                slot: None,
-                subslot: None,
-                repo: None,
-                dependencies: PackageDeps::default(),
-                desired_use: UseConfig::default(),
-            };
-            let on_sid = pool.intern_solvable(on_name_id, on_meta);
-            candidates.entry(on_name_id).or_default().push(on_sid);
+            let mut sids = Vec::with_capacity(2);
+            for version in ["0", "1"] {
+                let sid = pool.intern_solvable(
+                    name_id,
+                    Candidate {
+                        cpv: Cpv {
+                            cpn: decision_cpn,
+                            version: Version::parse(version).expect("0 and 1 are versions"),
+                        },
+                        slot: None,
+                        subslot: None,
+                        repo: None,
+                        dependencies: PackageDeps::default(),
+                        desired_use: UseConfig::default(),
+                    },
+                );
+                candidates.entry(name_id).or_default().push(sid);
+                sids.push(sid);
+            }
+            let (off, on) = (sids[0], sids[1]);
 
-            let on_constraint = VersionConstraint {
-                cpn: on_cpn,
-                operator: Operator::GreaterOrEqual,
-                version: version_zero.clone(),
-                glob: false,
-                slot: None,
-                subslot: None,
-                repo: None,
-                use_constraints: vec![],
-                inverted: false,
+            let mut version_set = |version: &str| {
+                pool.intern_version_set(
+                    name_id,
+                    VersionConstraint {
+                        cpn: decision_cpn,
+                        operator: Operator::Equal,
+                        version: Version::parse(version).expect("0 and 1 are versions"),
+                        glob: false,
+                        slot: None,
+                        subslot: None,
+                        repo: None,
+                        use_constraints: vec![],
+                        inverted: false,
+                    },
+                )
             };
-            let on_vs = pool.intern_version_set(on_name_id, on_constraint);
-            let on_cond = pool.intern_condition(Condition::Requirement(on_vs));
-
-            // --- OFF virtual: __internal__/NotUSE_<flag>-1.0 ---
-            let off_cpn = Cpn::new(INTERNAL_CATEGORY, format!("NotUSE_{flag}"));
-            let off_name = PackageName {
-                cpn: off_cpn,
-                slot: None,
-            };
-            let off_name_id = pool.intern_name(off_name);
-            cpn_slots.entry(off_cpn).or_default().push(off_name_id);
-
-            let off_meta = Candidate {
-                cpv: internal_cpv(format!("NotUSE_{flag}")),
-                slot: None,
-                subslot: None,
-                repo: None,
-                dependencies: PackageDeps::default(),
-                desired_use: UseConfig::default(),
-            };
-            let off_sid = pool.intern_solvable(off_name_id, off_meta);
-            candidates.entry(off_name_id).or_default().push(off_sid);
-
-            let off_constraint = VersionConstraint {
-                cpn: off_cpn,
-                operator: Operator::GreaterOrEqual,
-                version: version_zero.clone(),
-                glob: false,
-                slot: None,
-                subslot: None,
-                repo: None,
-                use_constraints: vec![],
-                inverted: false,
-            };
-            let off_vs = pool.intern_version_set(off_name_id, off_constraint);
-            let off_cond = pool.intern_condition(Condition::Requirement(off_vs));
-
-            // --- Mutual exclusion: each virtual blocks the other ---
-            dep_map.insert(
-                on_sid,
-                KnownDependencies {
-                    requirements: vec![],
-                    constrains: vec![off_vs],
+            let off_vs = version_set("0");
+            let on_vs = version_set("1");
+            // One version set over both solvables, not a union of the two: only
+            // then does the solver sort the candidates and honour `favored`.
+            let choice_vs = pool.intern_version_set(
+                name_id,
+                VersionConstraint {
+                    cpn: decision_cpn,
+                    operator: Operator::GreaterOrEqual,
+                    version: Version::parse("0").expect("0 is a version"),
+                    glob: false,
+                    slot: None,
+                    subslot: None,
+                    repo: None,
+                    use_constraints: vec![],
+                    inverted: false,
                 },
             );
-            dep_map.insert(
-                off_sid,
-                KnownDependencies {
-                    requirements: vec![],
-                    constrains: vec![on_vs],
-                },
-            );
+            let off_condition = pool.intern_condition(Condition::Requirement(off_vs));
+            let on_condition = pool.intern_condition(Condition::Requirement(on_vs));
 
-            // --- Choice union: || ( NotUSE_<flag> USE_<flag> ) ---
-            // NotUSE listed first to bias the solver toward flag-off.
-            let choice_union = pool.intern_version_set_union(vec![off_vs, on_vs]);
-
-            flag_virtuals.insert(
-                *flag,
-                FlagVirtuals {
-                    on_condition: on_cond,
-                    off_condition: off_cond,
-                    choice_union,
+            decision_names.insert(name_id, (cpn, flag));
+            flag_decisions.insert(
+                (cpn, flag),
+                FlagDecision {
+                    off,
+                    on,
+                    off_condition,
+                    on_condition,
+                    choice: choice_vs,
+                    prefer,
                 },
             );
         }
@@ -341,7 +339,8 @@ impl PortageDependencyProvider {
             cpn_slots,
             blocker_types,
             rebuild_triggers,
-            flag_virtuals,
+            flag_decisions,
+            decision_names,
             favored: HashMap::new(),
             locked: HashMap::new(),
             prefer_update: false,
@@ -375,14 +374,17 @@ impl PortageDependencyProvider {
     fn convert_solvable(&mut self, sid: SolvableId, pkg_deps: PackageDeps) {
         let mut requirements = Vec::new();
         let mut constrains = Vec::new();
-        let desired_use = self.pool.resolve_solvable(sid).desired_use.clone();
+        let candidate = self.pool.resolve_solvable(sid);
+        let desired_use = candidate.desired_use.clone();
+        let cpn = candidate.cpv.cpn;
 
         let mut ctx = ConvertContext {
             pool: &mut self.pool,
             cpn_slots: &mut self.cpn_slots,
             blocker_types: &mut self.blocker_types,
             rebuild_triggers: &mut self.rebuild_triggers,
-            flag_virtuals: &self.flag_virtuals,
+            flag_decisions: &self.flag_decisions,
+            cpn,
             use_config: &desired_use,
             encountered_flags: HashSet::new(),
             candidates: &mut self.candidates,
@@ -398,10 +400,10 @@ impl PortageDependencyProvider {
         // Inject choice requirements for each solver-decided flag
         // referenced by this solvable's dependency tree.
         for flag in &ctx.encountered_flags {
-            if let Some(fv) = ctx.flag_virtuals.get(flag) {
+            if let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag)) {
                 requirements.push(ConditionalRequirement {
                     condition: None,
-                    requirement: Requirement::Union(fv.choice_union),
+                    requirement: Requirement::Single(fd.choice),
                 });
             }
         }
@@ -435,14 +437,14 @@ impl PortageDependencyProvider {
                 } => {
                     let state = ctx.use_config.get(*flag);
                     if matches!(state, UseFlagState::SolverDecided { .. })
-                        && let Some(fv) = ctx.flag_virtuals.get(flag)
+                        && let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag))
                     {
                         // Solver-decided flag — attach the appropriate condition.
                         ctx.encountered_flags.insert(*flag);
                         let cond_id = if *negate {
-                            fv.off_condition
+                            fd.off_condition
                         } else {
-                            fv.on_condition
+                            fd.on_condition
                         };
                         let mut cond_reqs = Vec::new();
                         Self::convert_deps(children, ctx, &mut cond_reqs, constrains);
@@ -842,14 +844,14 @@ impl PortageDependencyProvider {
                 } => {
                     let state = ctx.use_config.get(*flag);
                     if matches!(state, UseFlagState::SolverDecided { .. })
-                        && let Some(fv) = ctx.flag_virtuals.get(flag)
+                        && let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag))
                     {
                         // Solver-decided flag inside || ( ).
                         ctx.encountered_flags.insert(*flag);
                         let cond_id = if *negate {
-                            fv.off_condition
+                            fd.off_condition
                         } else {
-                            fv.on_condition
+                            fd.on_condition
                         };
                         let mut cond_reqs = Vec::new();
                         Self::convert_any_of(children, ctx, &mut cond_reqs, constrains);
@@ -1124,16 +1126,24 @@ impl PortageDependencyProvider {
         self.rebuild_triggers.contains(&vs_id)
     }
 
-    /// The resolvo condition that holds when `flag` is enabled, if the flag
-    /// has a solver-decided virtual.
-    pub fn flag_condition(&self, flag: Interned<DefaultInterner>) -> Option<ConditionId> {
-        self.flag_virtuals.get(&flag).map(|fv| fv.on_condition)
+    /// The resolvo condition that holds when `flag` is enabled for `cpn`, if
+    /// that flag has a decision node.
+    pub fn flag_condition(&self, cpn: Cpn, flag: Interned<DefaultInterner>) -> Option<ConditionId> {
+        self.flag_decisions
+            .get(&(cpn, flag))
+            .map(|fd| fd.on_condition)
     }
 
-    /// The resolvo condition that holds when `flag` is disabled, if the flag
-    /// has a solver-decided virtual.
-    pub fn flag_off_condition(&self, flag: Interned<DefaultInterner>) -> Option<ConditionId> {
-        self.flag_virtuals.get(&flag).map(|fv| fv.off_condition)
+    /// The resolvo condition that holds when `flag` is disabled for `cpn`, if
+    /// that flag has a decision node.
+    pub fn flag_off_condition(
+        &self,
+        cpn: Cpn,
+        flag: Interned<DefaultInterner>,
+    ) -> Option<ConditionId> {
+        self.flag_decisions
+            .get(&(cpn, flag))
+            .map(|fd| fd.off_condition)
     }
 
     /// Build a labeled dependency graph from a solver solution
@@ -1850,12 +1860,22 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
                 list.retain(|sid| !self.installed_only_solvables.contains(sid));
             }
         }
-        Some(Candidates {
-            candidates: list,
-            favored: (!self.prefer_update && !self.target_names.contains(&name))
+        // A decision node's favored solvable is the caller's preferred USE
+        // value; it is not an installed-package preference, so the
+        // prefer_update/target gates do not apply to it.
+        let favored = match self.decision_names.get(&name) {
+            Some(key) => self
+                .flag_decisions
+                .get(key)
+                .map(|d| if d.prefer { d.on } else { d.off }),
+            None => (!self.prefer_update && !self.target_names.contains(&name))
                 .then(|| self.favored.get(&name))
                 .flatten()
                 .copied(),
+        };
+        Some(Candidates {
+            candidates: list,
+            favored,
             locked: self.locked.get(&name).copied(),
             hint_dependencies_available: HintDependenciesAvailable::All,
             ..Default::default()
