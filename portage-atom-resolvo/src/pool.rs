@@ -28,6 +28,8 @@ pub struct DepEdge {
     pub to: SolvableId,
     /// Which dependency class this edge comes from
     pub class: DepClass,
+    /// The USE flag gating the dependency, if it was inside `flag? ( ... )`
+    pub via_use_flag: Option<Interned<DefaultInterner>>,
 }
 
 /// Package name used as the resolvo name axis

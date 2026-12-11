@@ -13,7 +13,8 @@ use portage_atom::{
     Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDepKind, Version,
 };
 use portage_solver::{
-    DepClass, InstalledPolicy, PackageDeps, PackageRepository, UseConfig, UseFlagState,
+    DepClass, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps, PackageRepository, Plan,
+    SelectedPackage, SolveError, Solver as SolverTrait, TargetSpec, UseConfig, UseFlagState,
     VersionFacts,
 };
 use resolvo::{
@@ -95,6 +96,10 @@ pub struct PortageDependencyProvider {
     favored: HashMap<NameId, SolvableId>,
     /// SolvableId to lock per NameId (installed, hard constraint)
     locked: HashMap<NameId, SolvableId>,
+    /// Whether to prefer newest versions over installed ones (`--update` semantics)
+    prefer_update: bool,
+    /// Names named by the current target set; they are never favored
+    target_names: HashSet<NameId>,
 }
 
 impl PortageDependencyProvider {
@@ -425,6 +430,8 @@ impl PortageDependencyProvider {
             flag_virtuals,
             favored,
             locked,
+            prefer_update: false,
+            target_names: HashSet::new(),
         }
     }
 
@@ -960,100 +967,138 @@ impl PortageDependencyProvider {
         let (slot, subslot) = extract_slot(dep);
         let (op, version) = dep_op_version(dep);
         let use_constraints = resolve_use_deps(dep, &UseConfig::default());
+        self.intern_requirement_parts(
+            dep.cpn,
+            slot,
+            subslot,
+            op,
+            version,
+            dep.glob,
+            dep.repo,
+            use_constraints,
+        )
+    }
 
-        if let Some(ref slot_val) = slot {
+    /// Intern a [`TargetSpec`] as a root requirement, without going through an atom.
+    pub fn intern_target(&mut self, spec: &TargetSpec) -> ConditionalRequirement {
+        let (op, version) = match (&spec.op, &spec.version) {
+            (Some(op), Some(version)) => (*op, version.clone()),
+            (_, Some(version)) => (Operator::Equal, version.clone()),
+            _ => (
+                Operator::GreaterOrEqual,
+                Version::parse("0").expect("0 is a valid version"),
+            ),
+        };
+        self.intern_requirement_parts(
+            spec.cpn,
+            spec.slot,
+            None,
+            op,
+            version,
+            spec.glob,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// The version-set requirement for `cpn`, however the caller wrote it.
+    #[allow(clippy::too_many_arguments)]
+    fn intern_requirement_parts(
+        &mut self,
+        cpn: Cpn,
+        slot: Option<Interned<DefaultInterner>>,
+        subslot: Option<Interned<DefaultInterner>>,
+        op: Operator,
+        version: Version,
+        glob: bool,
+        repo: Option<Interned<DefaultInterner>>,
+        use_constraints: Vec<(Interned<DefaultInterner>, bool)>,
+    ) -> ConditionalRequirement {
+        if let Some(slot_val) = slot {
             // Slotted — single NameId.
-            let pkg_name = PackageName {
-                cpn: dep.cpn,
-                slot: Some(*slot_val),
-            };
-            let name_id = self.pool.intern_name(pkg_name);
+            let name_id = self.pool.intern_name(PackageName {
+                cpn,
+                slot: Some(slot_val),
+            });
             let constraint = VersionConstraint {
-                cpn: dep.cpn,
+                cpn,
                 operator: op,
                 version,
-                glob: dep.glob,
-                slot: Some(*slot_val),
+                glob,
+                slot: Some(slot_val),
                 subslot,
-                repo: dep.repo,
+                repo,
                 use_constraints,
                 inverted: false,
             };
             let vs_id = self.pool.intern_version_set(name_id, constraint);
-            ConditionalRequirement {
+            return ConditionalRequirement {
                 condition: None,
                 requirement: Requirement::Single(vs_id),
+            };
+        }
+        // Unslotted — union over all known slots.
+        let slot_names = self.cpn_slots.get(&cpn).cloned();
+        match slot_names {
+            Some(names) if names.len() == 1 => {
+                let constraint = VersionConstraint {
+                    cpn,
+                    operator: op,
+                    version,
+                    glob,
+                    slot: None,
+                    subslot: None,
+                    repo,
+                    use_constraints,
+                    inverted: false,
+                };
+                let vs_id = self.pool.intern_version_set(names[0], constraint);
+                ConditionalRequirement {
+                    condition: None,
+                    requirement: Requirement::Single(vs_id),
+                }
             }
-        } else {
-            // Unslotted — union over all known slots.
-            let slot_names = self.cpn_slots.get(&dep.cpn).cloned();
-
-            match slot_names {
-                Some(names) if names.len() == 1 => {
-                    let name_id = names[0];
-                    let constraint = VersionConstraint {
-                        cpn: dep.cpn,
-                        operator: op,
-                        version,
-                        glob: dep.glob,
-                        slot: None,
-                        subslot: None,
-                        repo: dep.repo,
-                        use_constraints,
-                        inverted: false,
-                    };
-                    let vs_id = self.pool.intern_version_set(name_id, constraint);
-                    ConditionalRequirement {
-                        condition: None,
-                        requirement: Requirement::Single(vs_id),
-                    }
+            Some(names) => {
+                let vs_ids: Vec<VersionSetId> = names
+                    .iter()
+                    .map(|&name_id| {
+                        let constraint = VersionConstraint {
+                            cpn,
+                            operator: op,
+                            version: version.clone(),
+                            glob,
+                            slot: None,
+                            subslot: None,
+                            repo,
+                            use_constraints: use_constraints.clone(),
+                            inverted: false,
+                        };
+                        self.pool.intern_version_set(name_id, constraint)
+                    })
+                    .collect();
+                let union_id = self.pool.intern_version_set_union(vs_ids);
+                ConditionalRequirement {
+                    condition: None,
+                    requirement: Requirement::Union(union_id),
                 }
-                Some(names) => {
-                    let vs_ids: Vec<VersionSetId> = names
-                        .iter()
-                        .map(|&name_id| {
-                            let constraint = VersionConstraint {
-                                cpn: dep.cpn,
-                                operator: op,
-                                version: version.clone(),
-                                glob: dep.glob,
-                                slot: None,
-                                subslot: None,
-                                repo: dep.repo,
-                                use_constraints: use_constraints.clone(),
-                                inverted: false,
-                            };
-                            self.pool.intern_version_set(name_id, constraint)
-                        })
-                        .collect();
-                    let union_id = self.pool.intern_version_set_union(vs_ids);
-                    ConditionalRequirement {
-                        condition: None,
-                        requirement: Requirement::Union(union_id),
-                    }
-                }
-                None => {
-                    let pkg_name = PackageName {
-                        cpn: dep.cpn,
-                        slot: None,
-                    };
-                    let name_id = self.pool.intern_name(pkg_name);
-                    let constraint = VersionConstraint {
-                        cpn: dep.cpn,
-                        operator: op,
-                        version,
-                        glob: dep.glob,
-                        slot: None,
-                        subslot: None,
-                        repo: dep.repo,
-                        use_constraints,
-                        inverted: false,
-                    };
-                    let vs_id = self.pool.intern_version_set(name_id, constraint);
-                    ConditionalRequirement {
-                        condition: None,
-                        requirement: Requirement::Single(vs_id),
-                    }
+            }
+            None => {
+                let name_id = self.pool.intern_name(PackageName { cpn, slot: None });
+                let constraint = VersionConstraint {
+                    cpn,
+                    operator: op,
+                    version,
+                    glob,
+                    slot: None,
+                    subslot: None,
+                    repo,
+                    use_constraints,
+                    inverted: false,
+                };
+                let vs_id = self.pool.intern_version_set(name_id, constraint);
+                ConditionalRequirement {
+                    condition: None,
+                    requirement: Requirement::Single(vs_id),
                 }
             }
         }
@@ -1121,7 +1166,7 @@ impl PortageDependencyProvider {
         for &from in solution {
             let meta = self.pool.resolve_solvable(from);
             for (class, entries) in meta.dependencies.iter_classes() {
-                self.collect_dep_edges(from, class, entries, solution, &mut edges);
+                self.collect_dep_edges(from, class, entries, solution, None, &mut edges);
             }
         }
 
@@ -1135,6 +1180,7 @@ impl PortageDependencyProvider {
         class: DepClass,
         entries: &[DepEntry],
         solution: &[SolvableId],
+        via: Option<Interned<DefaultInterner>>,
         edges: &mut Vec<DepEdge>,
     ) {
         for entry in entries {
@@ -1154,7 +1200,12 @@ impl PortageDependencyProvider {
                             to_meta,
                             &self.pool.resolve_solvable(from).desired_use,
                         ) {
-                            edges.push(DepEdge { from, to, class });
+                            edges.push(DepEdge {
+                                from,
+                                to,
+                                class,
+                                via_use_flag: via,
+                            });
                         }
                     }
                 }
@@ -1170,14 +1221,14 @@ impl PortageDependencyProvider {
                     );
                     let include = if *negate { !flag_active } else { flag_active };
                     if include {
-                        self.collect_dep_edges(from, class, children, solution, edges);
+                        self.collect_dep_edges(from, class, children, solution, Some(*flag), edges);
                     }
                 }
                 DepEntry::AnyOf(alternatives)
                 | DepEntry::ExactlyOneOf(alternatives)
                 | DepEntry::AtMostOneOf(alternatives)
                 | DepEntry::AllOf(alternatives) => {
-                    self.collect_dep_edges(from, class, alternatives, solution, edges);
+                    self.collect_dep_edges(from, class, alternatives, solution, via, edges);
                 }
             }
         }
@@ -1274,6 +1325,239 @@ impl PortageDependencyProvider {
                 .collect();
             Err(cycle_members)
         }
+    }
+}
+
+impl PortageDependencyProvider {
+    /// Apply an installed package after construction: mark the matching
+    /// solvable favored/locked, or inject an unoffered one with empty deps.
+    fn add_installed_package(&mut self, package: InstalledPackage) {
+        let cpv = Cpv {
+            cpn: package.cpn,
+            version: package.version.clone(),
+        };
+        let existing = self
+            .cpn_slots
+            .get(&package.cpn)
+            .into_iter()
+            .flatten()
+            .flat_map(|name| {
+                self.candidates
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .map(move |sid| (*name, *sid))
+            })
+            .find(|(_, sid)| self.pool.resolve_solvable(*sid).cpv == cpv);
+        let (name_id, sid) = match existing {
+            Some(found) => found,
+            None => {
+                let mut desired_use = UseConfig::new();
+                for flag in &package.active_use {
+                    desired_use.enable(*flag);
+                }
+                let name_id = self.pool.intern_name(PackageName {
+                    cpn: package.cpn,
+                    slot: package.slot,
+                });
+                let slot_list = self.cpn_slots.entry(package.cpn).or_default();
+                if !slot_list.contains(&name_id) {
+                    slot_list.push(name_id);
+                }
+                let sid = self.pool.intern_solvable(
+                    name_id,
+                    Candidate {
+                        cpv,
+                        slot: package.slot,
+                        subslot: None,
+                        repo: None,
+                        dependencies: PackageDeps::default(),
+                        desired_use,
+                    },
+                );
+                self.candidates.entry(name_id).or_default().push(sid);
+                self.dependencies.insert(
+                    sid,
+                    KnownDependencies {
+                        requirements: Vec::new(),
+                        constrains: Vec::new(),
+                    },
+                );
+                (name_id, sid)
+            }
+        };
+        match package.policy {
+            InstalledPolicy::Favor => {
+                self.favored.insert(name_id, sid);
+            }
+            InstalledPolicy::Lock => {
+                self.locked.insert(name_id, sid);
+            }
+            InstalledPolicy::Rebuild => {}
+        }
+    }
+
+    /// Newest first, so the solver prefers newer versions.
+    fn sort_solvables(&self, solvables: &mut [SolvableId]) {
+        solvables.sort_by(|a, b| {
+            let va = &self.pool.resolve_solvable(*a).cpv.version;
+            let vb = &self.pool.resolve_solvable(*b).cpv.version;
+            vb.cmp(va)
+        });
+    }
+
+    /// The plan entry for a solved solvable, unless it is a synthetic one.
+    fn selected(&self, sid: SolvableId) -> Option<SelectedPackage> {
+        let meta = self.pool.resolve_solvable(sid);
+        if meta.cpv.cpn.category == INTERNAL_CATEGORY {
+            return None;
+        }
+        Some(SelectedPackage {
+            cpn: meta.cpv.cpn,
+            version: meta.cpv.version.clone(),
+            slot: meta.slot,
+            merge_root: MergeRoot::Target,
+        })
+    }
+
+    /// The shared edge for an internal one, dropping synthetic endpoints.
+    fn shared_edge(&self, edge: DepEdge) -> Option<portage_solver::DepEdge> {
+        Some(portage_solver::DepEdge {
+            from: self.selected(edge.from)?,
+            to: self.selected(edge.to)?,
+            class: edge.class,
+            via_use_flag: edge.via_use_flag,
+        })
+    }
+}
+
+impl SolverTrait for PortageDependencyProvider {
+    fn add_installed(&mut self, pkg: InstalledPackage) {
+        self.add_installed_package(pkg);
+    }
+
+    fn set_prefer_update(&mut self, on: bool) {
+        self.prefer_update = on;
+    }
+
+    fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {
+        let requirements: Vec<ConditionalRequirement> = targets
+            .iter()
+            .map(|target| self.intern_target(target))
+            .collect();
+        self.target_names = requirements
+            .iter()
+            .flat_map(|req| match &req.requirement {
+                Requirement::Single(vs) => vec![*vs],
+                Requirement::Union(union) => self.pool.resolve_version_set_union(*union).to_vec(),
+            })
+            .map(|vs| self.pool.version_set_name(vs))
+            .collect();
+        let problem = resolvo::Problem::new().requirements(requirements);
+        let solution = {
+            let mut solver = resolvo::Solver::new(&*self);
+            match solver.solve(problem) {
+                Ok(solution) => solution,
+                Err(resolvo::UnsolvableOrCancelled::Unsolvable(conflict)) => {
+                    let report = conflict.display_user_friendly(&solver).to_string();
+                    return Err(SolveError::NoSolution(report));
+                }
+                Err(resolvo::UnsolvableOrCancelled::Cancelled(_)) => {
+                    return Err(SolveError::Provider("the solve was cancelled".into()));
+                }
+            }
+        };
+        let selected: Vec<SelectedPackage> = solution
+            .iter()
+            .filter_map(|&sid| self.selected(sid))
+            .collect();
+        let graph: Vec<portage_solver::DepEdge> = self
+            .dependency_graph(&solution)
+            .into_iter()
+            .filter_map(|edge| self.shared_edge(edge))
+            .collect();
+        let install_order = match self.install_order(&solution) {
+            Ok(order) => order.iter().filter_map(|&sid| self.selected(sid)).collect(),
+            Err(cycle) => {
+                let names: Vec<String> = cycle
+                    .iter()
+                    .map(|&sid| self.pool.resolve_solvable(sid).cpv.to_string())
+                    .collect();
+                return Err(SolveError::NoSolution(format!(
+                    "dependency cycle among {}",
+                    names.join(", ")
+                )));
+            }
+        };
+        Ok(Plan {
+            selected,
+            graph,
+            install_order,
+            ..Plan::default()
+        })
+    }
+}
+
+impl resolvo::Interner for &PortageDependencyProvider {
+    type NameId = NameId;
+    type SolvableId = SolvableId;
+
+    fn display_solvable(&self, solvable: SolvableId) -> impl fmt::Display + '_ {
+        PortageDependencyProvider::display_solvable(self, solvable)
+    }
+
+    fn display_name(&self, name: NameId) -> impl fmt::Display + '_ {
+        PortageDependencyProvider::display_name(self, name)
+    }
+
+    fn display_version_set(&self, version_set: VersionSetId) -> impl fmt::Display + '_ {
+        PortageDependencyProvider::display_version_set(self, version_set)
+    }
+
+    fn display_string(&self, string_id: StringId) -> impl fmt::Display + '_ {
+        PortageDependencyProvider::display_string(self, string_id)
+    }
+
+    fn version_set_name(&self, version_set: VersionSetId) -> NameId {
+        PortageDependencyProvider::version_set_name(self, version_set)
+    }
+
+    fn solvable_name(&self, solvable: SolvableId) -> NameId {
+        PortageDependencyProvider::solvable_name(self, solvable)
+    }
+
+    fn version_sets_in_union(
+        &self,
+        version_set_union: VersionSetUnionId,
+    ) -> impl Iterator<Item = VersionSetId> {
+        PortageDependencyProvider::version_sets_in_union(self, version_set_union)
+    }
+
+    fn resolve_condition(&self, condition: ConditionId) -> Condition {
+        PortageDependencyProvider::resolve_condition(self, condition)
+    }
+}
+
+impl resolvo::DependencyProvider for &PortageDependencyProvider {
+    async fn get_candidates(&self, name: NameId) -> Option<Candidates> {
+        PortageDependencyProvider::get_candidates(self, name).await
+    }
+
+    async fn sort_candidates(&self, _solver: &SolverCache<Self>, solvables: &mut [SolvableId]) {
+        self.sort_solvables(solvables);
+    }
+
+    async fn filter_candidates(
+        &self,
+        candidates: &[SolvableId],
+        version_set: VersionSetId,
+        inverse: bool,
+    ) -> Vec<SolvableId> {
+        PortageDependencyProvider::filter_candidates(self, candidates, version_set, inverse).await
+    }
+
+    async fn get_dependencies(&self, solvable: SolvableId) -> Dependencies {
+        PortageDependencyProvider::get_dependencies(self, solvable).await
     }
 }
 
@@ -1403,7 +1687,10 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
         let solvables = self.candidates.get(&name)?;
         Some(Candidates {
             candidates: solvables.clone(),
-            favored: self.favored.get(&name).copied(),
+            favored: (!self.prefer_update && !self.target_names.contains(&name))
+                .then(|| self.favored.get(&name))
+                .flatten()
+                .copied(),
             locked: self.locked.get(&name).copied(),
             hint_dependencies_available: HintDependenciesAvailable::All,
             ..Default::default()
@@ -1411,12 +1698,7 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
     }
 
     async fn sort_candidates(&self, _solver: &SolverCache<Self>, solvables: &mut [SolvableId]) {
-        // Sort newest first so the solver prefers newer versions.
-        solvables.sort_by(|a, b| {
-            let va = &self.pool.resolve_solvable(*a).cpv.version;
-            let vb = &self.pool.resolve_solvable(*b).cpv.version;
-            vb.cmp(va) // descending
-        });
+        self.sort_solvables(solvables);
     }
 
     async fn filter_candidates(
@@ -1541,7 +1823,7 @@ fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
 ///
 /// This is the post-solve counterpart of `filter_candidates`: it tests
 /// CPN, version operator, slot, sub-slot, repository, and USE dep
-/// constraints against a [`PackageMetadata`].
+/// constraints against a [`Candidate`].
 fn dep_matches_solvable(dep: &Dep, meta: &Candidate, parent_use: &UseConfig) -> bool {
     // CPN must match.
     if dep.cpn != meta.cpv.cpn {

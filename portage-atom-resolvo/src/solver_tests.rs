@@ -1842,3 +1842,132 @@ fn a_use_flag_with_an_at_sign_does_not_panic() {
     let mut solver = Solver::new(provider);
     assert!(solver.solve(problem).is_ok());
 }
+
+#[test]
+fn solver_trait_round_trips_a_simple_plan() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("dev-libs/openssl-3.0.0", "0", vec![]));
+    repo.add_pkg(pkg(
+        "dev-lang/rust-1.75.0",
+        "0",
+        vec![DepEntry::Atom(
+            Dep::parse(">=dev-libs/openssl-3.0.0").unwrap(),
+        )],
+    ));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+
+    let selected: Vec<&str> = plan
+        .selected
+        .iter()
+        .map(|p| p.cpn.package.as_str())
+        .collect();
+    assert!(selected.contains(&"rust"), "rust selected: {selected:?}");
+    assert!(
+        selected.contains(&"openssl"),
+        "openssl (dep) pulled in: {selected:?}"
+    );
+    let order: Vec<&str> = plan
+        .install_order
+        .iter()
+        .map(|p| p.cpn.package.as_str())
+        .collect();
+    let oi = order.iter().position(|n| *n == "openssl");
+    let ri = order.iter().position(|n| *n == "rust");
+    assert!(
+        matches!((oi, ri), (Some(o), Some(r)) if o < r),
+        "openssl installs before rust: {order:?}"
+    );
+}
+
+#[test]
+fn solver_trait_names_the_root_in_the_conflict() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec {
+        cpn: Cpn::new("app-misc", "foo"),
+        slot: None,
+        op: Some(portage_atom::Operator::GreaterOrEqual),
+        version: Some(Version::parse("2.0").unwrap()),
+        glob: false,
+    };
+    let err = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("No candidates were found"), "{text}");
+    assert!(text.contains("app-misc/foo"), "{text}");
+}
+
+#[test]
+fn solver_trait_adds_installed_after_construction() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    SolverTrait::add_installed(
+        &mut provider,
+        InstalledPackage {
+            cpn: Cpn::new("dev-lang", "rust"),
+            version: Version::parse("1.75.0").unwrap(),
+            slot: Some(Interned::intern("0")),
+            policy: InstalledPolicy::Lock,
+            active_use: vec![],
+            iuse: vec![],
+            blockers: vec![],
+        },
+    );
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert_eq!(plan.selected.len(), 1);
+    assert_eq!(plan.selected[0].version, Version::parse("1.75.0").unwrap());
+}
+
+#[test]
+fn prefer_update_controls_favoring() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("dev-lang/rust-1.75.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lang/rust-1.76.0", "0", vec![]));
+    repo.add_pkg(pkg(
+        "app-misc/foo-1.0",
+        "0",
+        vec![DepEntry::Atom(Dep::parse("dev-lang/rust").unwrap())],
+    ));
+    let installed = InstalledPackage {
+        cpn: Cpn::new("dev-lang", "rust"),
+        version: Version::parse("1.75.0").unwrap(),
+        slot: Some(Interned::intern("0")),
+        policy: InstalledPolicy::Favor,
+        active_use: vec![],
+        iuse: vec![],
+        blockers: vec![],
+    };
+    for (prefer, expected) in [(false, "1.75.0"), (true, "1.76.0")] {
+        let mut provider = PortageDependencyProvider::new(&repo);
+        SolverTrait::add_installed(&mut provider, installed.clone());
+        SolverTrait::set_prefer_update(&mut provider, prefer);
+        let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "foo"), None);
+        let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+        let rust = plan
+            .selected
+            .iter()
+            .find(|p| p.cpn.package == "rust")
+            .unwrap();
+        assert_eq!(
+            rust.version,
+            Version::parse(expected).unwrap(),
+            "prefer_update={prefer}"
+        );
+    }
+
+    // An explicitly named target is never favored.
+    let mut provider = PortageDependencyProvider::new(&repo);
+    SolverTrait::add_installed(&mut provider, installed);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert_eq!(plan.selected[0].version, Version::parse("1.76.0").unwrap());
+}
