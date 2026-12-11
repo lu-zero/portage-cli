@@ -2002,3 +2002,25 @@ fn differential_host_owner_routing_follows_with_bdeps() {
         }
     }
 }
+
+#[test]
+fn differential_prefer_update_keeps_satisfied_build_deps() {
+    // A deep update walks build edges the host already satisfies, so their
+    // upgrades and USE changes are found; without it they are filtered out.
+    for prefer_update in [false, true] {
+        let scenario = Scenario::new("prefer_update keeps host-satisfied build deps")
+            .package(pkg("dev-build/b-1.0", "0"))
+            .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+            .host_installed("dev-build/b-1.0", "0")
+            .prefer_update(prefer_update)
+            .target(any("app-misc/a"));
+        scenario.run();
+        for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+            let built = keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b");
+            assert_eq!(
+                built, prefer_update,
+                "prefer_update={prefer_update}: b planned={prefer_update}: {plan:?}"
+            );
+        }
+    }
+}
