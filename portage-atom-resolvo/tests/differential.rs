@@ -1067,3 +1067,23 @@ fn differential_required_use_of_fixed_flags_never_constrains_the_solve() {
         "fixed REQUIRED_USE must not change the solution"
     );
 }
+
+#[test]
+fn differential_required_use_ceded_flags_are_reported() {
+    // x is ceded preferring off but REQUIRED_USE forces it on: reported as
+    // flipped. q is ceded but referenced nowhere: no decision, not reported.
+    let scenario = required_use_scenario(
+        "ceded flags reported",
+        RequiredUse::All(vec![ru_flag("x", false)]),
+        &[("x", false), ("q", true)],
+        &[],
+    );
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert_eq!(plan.ceded_flags.len(), 1, "{:?}", plan.ceded_flags);
+    let ceded = &plan.ceded_flags[0];
+    assert_eq!(ceded.cpn, cpn("app-misc/a"));
+    assert_eq!(ceded.flag.as_str(), "x");
+    assert!(ceded.value, "x was forced on");
+    assert!(ceded.flipped, "x differs from its preferred off");
+}

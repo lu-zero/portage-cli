@@ -13,7 +13,7 @@ use portage_atom::{
     Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDepKind, Version,
 };
 use portage_solver::{
-    DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
+    CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
     PackageRepository, Plan, RequiredUse, SelectedPackage, SolveError, Solver as SolverTrait,
     TargetSpec, UseConfig, UseFlagState,
 };
@@ -2013,6 +2013,32 @@ impl SolverTrait for PortageDependencyProvider {
                 )));
             }
         };
+        let chosen: HashSet<SolvableId> = solution.iter().copied().collect();
+        let mut ceded_flags: Vec<CededFlag> = self
+            .flag_decisions
+            .iter()
+            .filter_map(|(&(cpn, flag), decision)| {
+                let value = if chosen.contains(&decision.on) {
+                    true
+                } else if chosen.contains(&decision.off) {
+                    false
+                } else {
+                    return None;
+                };
+                Some(CededFlag {
+                    cpn,
+                    flag,
+                    value,
+                    flipped: value != decision.prefer,
+                })
+            })
+            .collect();
+        ceded_flags.sort_by(|a, b| {
+            a.cpn
+                .to_string()
+                .cmp(&b.cpn.to_string())
+                .then_with(|| a.flag.as_str().cmp(b.flag.as_str()))
+        });
         Ok(Plan {
             selected,
             graph,
@@ -2022,6 +2048,7 @@ impl SolverTrait for PortageDependencyProvider {
                 .iter()
                 .map(|&cpn| DroppedDep { cpn })
                 .collect(),
+            ceded_flags,
             ..Plan::default()
         })
     }
