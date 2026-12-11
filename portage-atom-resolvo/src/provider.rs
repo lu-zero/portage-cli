@@ -84,6 +84,12 @@ struct ConvertContext<'a> {
     slot_unions: &'a mut Vec<VersionSetUnionId>,
     /// Dependencies whose package has no candidate at all
     dropped_cpns: &'a mut Vec<Cpn>,
+    /// Blockers met so far, with the branch gates that must hold for them
+    gated_blockers: Vec<GatedBlocker>,
+    /// Version sets of the branches enclosing the current position
+    gates: Vec<VersionSetId>,
+    /// Depth inside `|| ( )`, whose selected alternative is not recorded
+    opaque_branch: usize,
 }
 
 /// A guard literal in a `REQUIRED_USE` context
@@ -203,6 +209,8 @@ pub struct PortageDependencyProvider {
     xof_counter: usize,
     /// Dependencies dropped because their package has no candidate at all
     dropped_cpns: Vec<Cpn>,
+    /// Blockers per owning solvable, each with its branch gates
+    branch_blockers: HashMap<SolvableId, Vec<GatedBlocker>>,
 }
 
 /// Where an installed solvable sits: its name and the slot facts of its version.
@@ -433,6 +441,7 @@ impl PortageDependencyProvider {
             slot_unions: Vec::new(),
             xof_counter: 0,
             dropped_cpns: Vec::new(),
+            branch_blockers: HashMap::new(),
         };
 
         // Installed solvables first: their names must be visible when the
@@ -470,6 +479,9 @@ impl PortageDependencyProvider {
             xof_counter: &mut self.xof_counter,
             slot_unions: &mut self.slot_unions,
             dropped_cpns: &mut self.dropped_cpns,
+            gated_blockers: Vec::new(),
+            gates: Vec::new(),
+            opaque_branch: 0,
         };
         for (_class, entries) in pkg_deps.iter_classes() {
             Self::convert_deps(entries, &mut ctx, &mut requirements, &mut constrains);
@@ -496,6 +508,8 @@ impl PortageDependencyProvider {
                 constrains,
             },
         );
+        self.branch_blockers
+            .insert(sid, std::mem::take(&mut ctx.gated_blockers));
     }
 
     /// Encode one version's `REQUIRED_USE` over the decision nodes.
@@ -838,7 +852,9 @@ impl PortageDependencyProvider {
                             fd.on_condition
                         };
                         let mut cond_reqs = Vec::new();
+                        ctx.gates.push(if *negate { fd.off_vs } else { fd.on_vs });
                         Self::convert_deps(children, ctx, &mut cond_reqs, constrains);
+                        ctx.gates.pop();
                         for mut req in cond_reqs {
                             req.condition = Some(cond_id);
                             requirements.push(req);
@@ -979,12 +995,14 @@ impl PortageDependencyProvider {
             // Convert the child entry's deps by recursing into convert_deps.
             let mut child_reqs = Vec::new();
             let mut child_constrains = Vec::new();
+            ctx.gates.push(vs_id);
             Self::convert_deps(
                 std::slice::from_ref(alt),
                 ctx,
                 &mut child_reqs,
                 &mut child_constrains,
             );
+            ctx.gates.pop();
 
             choices.push((sid, vs_id, child_reqs, child_constrains));
         }
@@ -1037,6 +1055,12 @@ impl PortageDependencyProvider {
         // Blockers never constrain the solve: they are advisory and reported
         // post-solve by `blocker_violations`, as pubgrub does.
         if dep.blocker.is_some() {
+            if ctx.opaque_branch == 0 {
+                ctx.gated_blockers.push(GatedBlocker {
+                    blocker: dep.clone(),
+                    gates: ctx.gates.clone(),
+                });
+            }
             return;
         }
         let (slot, subslot) = extract_slot(dep);
@@ -1154,14 +1178,12 @@ impl PortageDependencyProvider {
         let mut vs_ids = Vec::new();
 
         for alt in alternatives {
+            ctx.opaque_branch += 1;
             match alt {
+                // Blockers inside a group are branch-bound; only direct
+                // blocker atoms are checked post-solve.
+                DepEntry::Atom(dep) if dep.blocker.is_some() => {}
                 DepEntry::Atom(dep) => {
-                    // Blockers inside a group are branch-bound; only direct
-                    // blocker atoms are checked post-solve.
-                    if dep.blocker.is_some() {
-                        continue;
-                    }
-
                     let (slot, subslot) = extract_slot(dep);
                     let (op, version) = dep_op_version(dep);
                     let use_constraints = resolve_use_deps(dep, ctx.use_config);
@@ -1294,6 +1316,7 @@ impl PortageDependencyProvider {
                     vs_ids.push(vs_id);
                 }
             }
+            ctx.opaque_branch -= 1;
         }
 
         if vs_ids.len() == 1 {
@@ -1487,8 +1510,9 @@ impl PortageDependencyProvider {
     /// by a retained installed one against any package present after the plan.
     ///
     /// Weak blockers exclude the declaring package instance itself; strong ones
-    /// do not. Branch-bound blockers (inside a group or USE conditional) are not
-    /// modelled.
+    /// do not. A blocker inside a USE conditional or a `^^`/`??` branch is
+    /// checked only when the solution selected that branch; `||` branches are
+    /// not recorded, so their blockers stay unreported.
     pub fn blocker_violations(&self, solution: &[SolvableId]) -> Vec<Violation> {
         let selected: HashSet<(Cpn, Option<Interned<DefaultInterner>>)> = solution
             .iter()
@@ -1533,7 +1557,7 @@ impl PortageDependencyProvider {
                 version: &meta.cpv.version,
                 slot: meta.slot,
             };
-            for blocker in top_level_blockers(&meta.dependencies) {
+            for blocker in self.active_blockers(sid, solution) {
                 push_blocker(&mut violations, &mut seen, &owner, blocker, &present);
             }
         }
@@ -1548,6 +1572,40 @@ impl PortageDependencyProvider {
             }
         }
         violations
+    }
+
+    /// Blockers of `owner` whose branch gates the solution satisfies.
+    fn active_blockers(&self, owner: SolvableId, solution: &[SolvableId]) -> Vec<&Dep> {
+        let Some(gated) = self.branch_blockers.get(&owner) else {
+            return Vec::new();
+        };
+        gated
+            .iter()
+            .filter(|gb| {
+                gb.gates
+                    .iter()
+                    .all(|&vs| self.version_set_satisfied(vs, solution))
+            })
+            .map(|gb| &gb.blocker)
+            .collect()
+    }
+
+    /// Whether some solvable in `solution` matches `version_set`.
+    fn version_set_satisfied(&self, version_set: VersionSetId, solution: &[SolvableId]) -> bool {
+        let name = self.pool.version_set_name(version_set);
+        let constraint = self.pool.resolve_version_set(version_set);
+        solution.iter().any(|&sid| {
+            if self.pool.solvable_name(sid) != name {
+                return false;
+            }
+            let meta = self.pool.resolve_solvable(sid);
+            version_matches(
+                &meta.cpv.version,
+                &constraint.operator,
+                constraint.glob,
+                &constraint.version,
+            ) && slot_matches(meta, constraint)
+        })
     }
 
     /// The resolvo condition that holds when `flag` is enabled for `cpn`, if
@@ -2687,6 +2745,14 @@ fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
     true
 }
 
+/// A blocker met in a dependency tree, with the branches that must be
+/// selected for it to apply.
+struct GatedBlocker {
+    blocker: Dep,
+    /// Version sets of the enclosing USE / `^^` / `??` branches
+    gates: Vec<VersionSetId>,
+}
+
 /// A package present after the plan, as a blocker can match it.
 struct Present<'a> {
     cpn: Cpn,
@@ -2745,25 +2811,6 @@ fn blocker_matches(blocker: &Dep, present: &Present<'_>) -> bool {
             }
         }),
     }
-}
-
-/// Direct blocker atoms of a dependency tree; blockers nested in a group or a
-/// USE conditional are branch-bound and not modelled.
-fn top_level_blockers(deps: &PackageDeps) -> Vec<&Dep> {
-    fn walk<'a>(entries: &'a [DepEntry], out: &mut Vec<&'a Dep>) {
-        for entry in entries {
-            match entry {
-                DepEntry::Atom(dep) if dep.blocker.is_some() => out.push(dep),
-                DepEntry::AllOf(children) => walk(children, out),
-                _ => {}
-            }
-        }
-    }
-    let mut blockers = Vec::new();
-    for (_, entries) in deps.iter_classes() {
-        walk(entries, &mut blockers);
-    }
-    blockers
 }
 
 /// Record one blocker hit, deduplicated on `(owner, atom)`.

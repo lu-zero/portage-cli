@@ -715,6 +715,145 @@ fn differential_blockers() {
         .run();
 }
 
+/// Branch-bound blockers that only resolvo reports: pubgrub attaches them to
+/// a branch virtual, and `resolve_targets` strips virtuals before
+/// `check_blockers`, so its plan never carries them.
+fn assert_resolvo_blockers(scenario: &Scenario, expected: usize) {
+    let plan = scenario.resolvo().unwrap();
+    let violations = blocker_violations(&plan);
+    assert_eq!(violations.len(), expected, "{violations:?}");
+}
+
+#[test]
+fn differential_blockers_in_fixed_use_branches() {
+    for (on, expected) in [(true, 1), (false, 0)] {
+        Scenario::new("blocker under a fixed USE conditional")
+            .package(pkg("app-misc/a-1.0", "0").iuse(&["ssl"]).rdepend(vec![
+                DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![dep("!app-misc/b")],
+                },
+            ]))
+            .package(pkg("app-misc/b-1.0", "0"))
+            .use_flag("ssl", on)
+            .target(any("app-misc/a"))
+            .target(any("app-misc/b"))
+            .expect_blocker_violations(expected)
+            .run();
+    }
+}
+
+#[test]
+fn resolvo_blockers_in_ceded_use_branch() {
+    // Ceded with prefer off, but REQUIRED_USE forces it on: the blocker must
+    // fire, and the decision is read back from the plan (c is pulled only
+    // when ssl is on).
+    let forced_on = Scenario::new("blocker under a ceded flag the solver turns on")
+        .package(
+            pkg("app-misc/a-1.0", "0")
+                .iuse(&["ssl"])
+                .required_use(ru_flag("ssl", false))
+                .rdepend(vec![DepEntry::UseConditional {
+                    flag: "ssl".into(),
+                    negate: false,
+                    children: vec![dep("!app-misc/b"), dep("app-misc/c")],
+                }]),
+        )
+        .package(pkg("app-misc/b-1.0", "0"))
+        .package(pkg("app-misc/c-1.0", "0"))
+        .cede("ssl", false)
+        .target(any("app-misc/a"))
+        .target(any("app-misc/b"));
+    let plan = forced_on.resolvo().unwrap();
+    assert!(
+        keys(&plan).iter().any(|(name, _, _)| name == "app-misc/c"),
+        "the solver must have turned ssl on: {plan:?}"
+    );
+    assert_resolvo_blockers(&forced_on, 1);
+    forced_on.run();
+
+    let left_off = Scenario::new("blocker under a ceded flag left off")
+        .package(pkg("app-misc/a-1.0", "0").iuse(&["ssl"]).rdepend(vec![
+            DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: false,
+                children: vec![dep("!app-misc/b"), dep("app-misc/c")],
+            },
+        ]))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .package(pkg("app-misc/c-1.0", "0"))
+        .cede("ssl", false)
+        .target(any("app-misc/a"))
+        .target(any("app-misc/b"));
+    let plan = left_off.resolvo().unwrap();
+    assert!(
+        !keys(&plan).iter().any(|(name, _, _)| name == "app-misc/c"),
+        "ssl must have stayed off: {plan:?}"
+    );
+    assert_resolvo_blockers(&left_off, 0);
+    left_off.run();
+}
+
+#[test]
+fn resolvo_blockers_in_xor_branches() {
+    // The e branch is unsatisfiable, so exactly-one must select d.
+    let xor_deps = |blocked_branch: usize| {
+        let (mut d, mut e) = (vec![dep("dev-libs/d")], vec![dep("dev-libs/e")]);
+        if blocked_branch == 0 {
+            d.push(dep("!app-misc/y"));
+        } else {
+            e.push(dep("!app-misc/y"));
+        }
+        DepEntry::ExactlyOneOf(vec![DepEntry::AllOf(d), DepEntry::AllOf(e)])
+    };
+    let selected = Scenario::new("blocker in the selected ^^ branch")
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![xor_deps(0)]))
+        .package(pkg("dev-libs/d-1.0", "0"))
+        .package(pkg("dev-libs/e-1.0", "0").rdepend(vec![dep(">=dev-libs/d-2")]))
+        .package(pkg("app-misc/y-1.0", "0"))
+        .target(any("app-misc/a"))
+        .target(any("app-misc/y"));
+    assert_resolvo_blockers(&selected, 1);
+    selected.run();
+
+    let unselected = Scenario::new("blocker in an unselected ^^ branch")
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![xor_deps(1)]))
+        .package(pkg("dev-libs/d-1.0", "0"))
+        .package(pkg("dev-libs/e-1.0", "0").rdepend(vec![dep(">=dev-libs/d-2")]))
+        .package(pkg("app-misc/y-1.0", "0"))
+        .target(any("app-misc/a"))
+        .target(any("app-misc/y"));
+    assert_resolvo_blockers(&unselected, 0);
+    unselected.run();
+
+    // At-most-one has the empty branch available, so resolvo selects none and
+    // the branch blocker never fires. pubgrub ranks a real branch higher and
+    // selects d, but its branch blocker lives on the stripped virtual, so its
+    // plan reports none either.
+    let at_most = Scenario::new("blocker in a ?? branch")
+        .package(
+            pkg("app-misc/a-1.0", "0").rdepend(vec![DepEntry::AtMostOneOf(vec![
+                DepEntry::AllOf(vec![dep("dev-libs/d"), dep("!app-misc/y")]),
+                DepEntry::AllOf(vec![dep("dev-libs/e"), dep("!app-misc/y")]),
+            ])]),
+        )
+        .package(pkg("dev-libs/d-1.0", "0"))
+        .package(pkg("dev-libs/e-1.0", "0"))
+        .package(pkg("app-misc/y-1.0", "0"))
+        .target(any("app-misc/a"))
+        .target(any("app-misc/y"));
+    let resolvo = at_most.resolvo().unwrap();
+    assert_eq!(blocker_violations(&resolvo).len(), 0);
+    let pubgrub = at_most.pubgrub().unwrap();
+    assert_eq!(blocker_violations(&pubgrub).len(), 0);
+    assert_ne!(
+        keys(&pubgrub),
+        keys(&resolvo),
+        "?? selects a branch in pubgrub but the empty branch in resolvo"
+    );
+}
+
 #[test]
 fn differential_subslot_pins() {
     Scenario::new("explicit subslot pin selects its subslot")
