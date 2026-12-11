@@ -114,6 +114,8 @@ pub struct PortageDependencyProvider {
     materialized: Option<(InstalledKnobs, usize)>,
     /// Whether a kept installed package also lists DEPEND/BDEPEND
     with_bdeps: bool,
+    /// Expand every installed package as a rebuild (`--emptytree`)
+    rebuild_tree: bool,
     /// Prefer the newest slot over a favored installed one for `:*` deps
     prefer_newest_slot: bool,
     /// Unions over a CPN's slots, reordered once the installed set is known
@@ -136,6 +138,7 @@ struct InstalledLocation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct InstalledKnobs {
     with_bdeps: bool,
+    rebuild_tree: bool,
 }
 
 impl PortageDependencyProvider {
@@ -344,6 +347,7 @@ impl PortageDependencyProvider {
             installed_solvables: HashSet::new(),
             materialized: None,
             with_bdeps: false,
+            rebuild_tree: false,
             prefer_newest_slot: false,
             slot_unions: Vec::new(),
             xof_counter: 0,
@@ -1334,6 +1338,7 @@ impl PortageDependencyProvider {
     fn materialize_installed(&mut self) {
         let knobs = InstalledKnobs {
             with_bdeps: self.with_bdeps,
+            rebuild_tree: self.rebuild_tree,
         };
         if self.materialized == Some((knobs, self.installed_entries.len())) {
             return;
@@ -1361,7 +1366,24 @@ impl PortageDependencyProvider {
             cpn: package.cpn,
             version: package.version.clone(),
         };
-        let (name_id, deps, slot, subslot, repo_name) = match self.repo_solvable(&cpv) {
+        let repo = self.repo_solvable(&cpv);
+        let rebuild = self.rebuild_tree || matches!(package.policy, InstalledPolicy::Rebuild);
+
+        if rebuild {
+            // The repository solvable carries the full closure; an offered
+            // version needs no installed twin.
+            if repo.is_none() {
+                let deps = entry
+                    .facts
+                    .as_ref()
+                    .map(|f| f.deps.clone())
+                    .unwrap_or_default();
+                self.intern_installed(entry, deps, None);
+            }
+            return;
+        }
+
+        let (name_id, deps, slot, subslot, repo_name) = match repo {
             Some((name_id, sid)) => {
                 let meta = self.pool.resolve_solvable(sid);
                 (
@@ -1528,6 +1550,10 @@ impl SolverTrait for PortageDependencyProvider {
 
     fn set_prefer_update(&mut self, on: bool) {
         self.prefer_update = on;
+    }
+
+    fn set_rebuild_tree(&mut self, on: bool) {
+        self.rebuild_tree = on;
     }
 
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {

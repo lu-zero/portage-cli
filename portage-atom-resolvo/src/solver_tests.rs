@@ -2041,6 +2041,30 @@ fn prefer_update_same_version_keeps_the_installed_solvable() {
 }
 
 #[test]
+fn rebuild_expands_installed_build_deps() {
+    use portage_solver::Solver as SolverTrait;
+    let repo = app_with_build_tool();
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "app"), None);
+    for (policy, rebuild_tree) in [
+        (InstalledPolicy::Rebuild, false),
+        (InstalledPolicy::Favor, true),
+    ] {
+        let mut provider = PortageDependencyProvider::new(&repo);
+        SolverTrait::set_rebuild_tree(&mut provider, rebuild_tree);
+        SolverTrait::add_installed(
+            &mut provider,
+            trait_installed("app-misc/app-1.0", "0", policy),
+        );
+        let plan =
+            SolverTrait::resolve_targets(&mut provider, std::slice::from_ref(&target)).unwrap();
+        assert!(
+            selects(&plan, "tool"),
+            "policy={policy:?}, rebuild_tree={rebuild_tree}: {plan:?}"
+        );
+    }
+}
+
+#[test]
 fn locked_installed_solvable_lists_runtime_deps_only() {
     use portage_solver::Solver as SolverTrait;
     let mut repo = InMemoryRepository::new();
