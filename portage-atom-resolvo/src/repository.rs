@@ -38,7 +38,11 @@ impl Default for InMemoryRepository {
 
 impl PackageRepository for InMemoryRepository {
     fn all_packages(&self) -> Vec<Cpn> {
-        self.packages.keys().cloned().collect()
+        // Sorted: the provider's interning order must not depend on the
+        // HashMap's random iteration order.
+        let mut packages: Vec<Cpn> = self.packages.keys().cloned().collect();
+        packages.sort_by_key(|cpn| cpn.to_string());
+        packages
     }
 
     fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
