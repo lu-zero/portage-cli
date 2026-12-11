@@ -28,6 +28,15 @@ use crate::version_match::version_matches;
 /// Category of the bridge's synthetic solvables, kept out of real plans.
 pub(crate) const INTERNAL_CATEGORY: &str = "__internal__";
 
+/// A synthetic solvable's CPV, built from parts: a USE flag name (PMS allows
+/// `@`) must never be parsed as part of a package name.
+fn internal_cpv(name: String) -> Cpv {
+    Cpv {
+        cpn: Cpn::new(INTERNAL_CATEGORY, name),
+        version: Version::parse("1.0").expect("1.0 is a valid version"),
+    }
+}
+
 /// Internal data for a solver-decided USE flag
 ///
 /// Each solver-decided flag is modelled as a complementary pair of virtual
@@ -275,7 +284,7 @@ impl PortageDependencyProvider {
             cpn_slots.entry(on_cpn).or_default().push(on_name_id);
 
             let on_meta = Candidate {
-                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/USE_{flag}-1.0")).unwrap(),
+                cpv: internal_cpv(format!("USE_{flag}")),
                 slot: None,
                 subslot: None,
                 repo: None,
@@ -309,7 +318,7 @@ impl PortageDependencyProvider {
             cpn_slots.entry(off_cpn).or_default().push(off_name_id);
 
             let off_meta = Candidate {
-                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/NotUSE_{flag}-1.0")).unwrap(),
+                cpv: internal_cpv(format!("NotUSE_{flag}")),
                 slot: None,
                 subslot: None,
                 repo: None,
@@ -530,7 +539,7 @@ impl PortageDependencyProvider {
             ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
             let meta = Candidate {
-                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/xof_{group_id}_none-1.0")).unwrap(),
+                cpv: internal_cpv(format!("xof_{group_id}_none")),
                 slot: None,
                 subslot: None,
                 repo: None,
@@ -564,7 +573,7 @@ impl PortageDependencyProvider {
             ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
             let meta = Candidate {
-                cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/xof_{group_id}_{i}-1.0")).unwrap(),
+                cpv: internal_cpv(format!("xof_{group_id}_{i}")),
                 slot: None,
                 subslot: None,
                 repo: None,
@@ -888,8 +897,7 @@ impl PortageDependencyProvider {
                     ctx.cpn_slots.entry(cpn).or_default().push(name_id);
 
                     let meta = Candidate {
-                        cpv: Cpv::parse(&format!("{INTERNAL_CATEGORY}/allof_{allof_id}-1.0"))
-                            .unwrap(),
+                        cpv: internal_cpv(format!("allof_{allof_id}")),
                         slot: None,
                         subslot: None,
                         repo: None,

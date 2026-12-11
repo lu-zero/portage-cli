@@ -1817,3 +1817,28 @@ fn unoffered_installed_package_without_facts_is_injected() {
         .collect();
     assert!(cpvs.contains("dev-lib/bar-1.0"), "{cpvs:?}");
 }
+
+#[test]
+fn a_use_flag_with_an_at_sign_does_not_panic() {
+    // PMS allows '@' in USE flag names, which is not valid in a package name.
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(
+        pkg(
+            "app-misc/foo-1.0",
+            "0",
+            vec![DepEntry::UseConditional {
+                flag: "foo@bar".into(),
+                negate: false,
+                children: vec![DepEntry::Atom(Dep::parse("dev-libs/x").unwrap())],
+            }],
+        )
+        .use_config(&solver_decided(&["foo@bar"])),
+    );
+    repo.add_pkg(pkg("dev-libs/x-1.0", "0", vec![]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
+    let problem = Problem::new().requirements(vec![req]);
+    let mut solver = Solver::new(provider);
+    assert!(solver.solve(problem).is_ok());
+}
