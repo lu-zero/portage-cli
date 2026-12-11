@@ -110,6 +110,8 @@ pub struct PortageDependencyProvider {
     installed_entries: Vec<InstalledEntry>,
     /// Solvables representing an installed package (for the same-version tie-break)
     installed_solvables: HashSet<SolvableId>,
+    /// Installed solvables for a version the repository does not offer
+    installed_only_solvables: HashSet<SolvableId>,
     /// The knob state the installed solvables were materialized under, plus the
     /// number of entries; equal means [`Self::materialize_installed`] is a no-op.
     materialized: Option<(InstalledKnobs, usize)>,
@@ -346,6 +348,7 @@ impl PortageDependencyProvider {
             target_names: HashSet::new(),
             installed_entries: installed.entries.clone(),
             installed_solvables: HashSet::new(),
+            installed_only_solvables: HashSet::new(),
             materialized: None,
             with_bdeps: false,
             rebuild_tree: false,
@@ -1344,6 +1347,7 @@ impl PortageDependencyProvider {
         if self.materialized == Some((knobs, self.installed_entries.len())) {
             return;
         }
+        self.installed_only_solvables.clear();
         for sid in std::mem::take(&mut self.installed_solvables) {
             let name = self.pool.solvable_name(sid);
             if let Some(list) = self.candidates.get_mut(&name) {
@@ -1367,24 +1371,25 @@ impl PortageDependencyProvider {
             cpn: package.cpn,
             version: package.version.clone(),
         };
-        let repo = self.repo_solvable(&cpv);
+        let repo_offered = self.repo_solvable(&cpv);
         let rebuild = self.rebuild_tree || matches!(package.policy, InstalledPolicy::Rebuild);
 
         if rebuild {
             // The repository solvable carries the full closure; an offered
             // version needs no installed twin.
-            if repo.is_none() {
+            if repo_offered.is_none() {
                 let deps = entry
                     .facts
                     .as_ref()
                     .map(|f| f.deps.clone())
                     .unwrap_or_default();
-                self.intern_installed(entry, deps, None);
+                let sid = self.intern_installed(entry, deps, None);
+                self.installed_only_solvables.insert(sid);
             }
             return;
         }
 
-        let (name_id, deps, slot, subslot, repo_name) = match repo {
+        let (name_id, deps, slot, subslot, repo_name) = match repo_offered {
             Some((name_id, sid)) => {
                 let meta = self.pool.resolve_solvable(sid);
                 (
@@ -1410,6 +1415,7 @@ impl PortageDependencyProvider {
             }
         };
         let kept = kept_deps(&deps, self.with_bdeps);
+        let unoffered = repo_offered.is_none();
         let sid = self.intern_installed(
             entry,
             kept,
@@ -1420,6 +1426,9 @@ impl PortageDependencyProvider {
                 repo: repo_name,
             }),
         );
+        if unoffered {
+            self.installed_only_solvables.insert(sid);
+        }
         match package.policy {
             InstalledPolicy::Favor => {
                 self.favored.insert(name_id, sid);
@@ -1827,8 +1836,22 @@ impl resolvo::Interner for PortageDependencyProvider {
 impl resolvo::DependencyProvider for PortageDependencyProvider {
     async fn get_candidates(&self, name: NameId) -> Option<Candidates> {
         let solvables = self.candidates.get(&name)?;
+        // A version the repository no longer offers only exists to stay
+        // installed; when something is picked to build, the offered version
+        // wins even if it is older (pubgrub's `replaceable` rule).
+        let mut list = solvables.clone();
+        let falls_through =
+            self.prefer_update || self.rebuild_tree || self.target_names.contains(&name);
+        if falls_through && !self.locked.contains_key(&name) {
+            let has_offered = list
+                .iter()
+                .any(|sid| !self.installed_only_solvables.contains(sid));
+            if has_offered {
+                list.retain(|sid| !self.installed_only_solvables.contains(sid));
+            }
+        }
         Some(Candidates {
-            candidates: solvables.clone(),
+            candidates: list,
             favored: (!self.prefer_update && !self.target_names.contains(&name))
                 .then(|| self.favored.get(&name))
                 .flatten()

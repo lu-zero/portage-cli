@@ -26,7 +26,7 @@ struct Pkg {
     slot: Option<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     subslot: Option<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     iuse: Vec<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
-    deps: Vec<DepEntry>,
+    deps: PackageDeps,
 }
 
 fn pkg(cpv: &str, slot: &str) -> Pkg {
@@ -35,13 +35,23 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
         slot: Some(portage_atom::interner::Interned::intern(slot)),
         subslot: None,
         iuse: vec![],
-        deps: vec![],
+        deps: PackageDeps::default(),
     }
 }
 
 impl Pkg {
     fn deps(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps = deps;
+        self.deps.depend = deps;
+        self
+    }
+
+    fn rdepend(mut self, deps: Vec<DepEntry>) -> Self {
+        self.deps.rdepend = deps;
+        self
+    }
+
+    fn bdepend(mut self, deps: Vec<DepEntry>) -> Self {
+        self.deps.bdepend = deps;
         self
     }
 
@@ -59,6 +69,7 @@ struct Scenario {
     use_config: UseConfig,
     prefer_update: Option<bool>,
     prefer_newest_slot: Option<bool>,
+    rebuild_tree: Option<bool>,
     targets: Vec<TargetSpec>,
     divergence: Option<&'static str>,
 }
@@ -72,6 +83,7 @@ impl Scenario {
             use_config: UseConfig::new(),
             prefer_update: None,
             prefer_newest_slot: None,
+            rebuild_tree: None,
             targets: vec![],
             divergence: None,
         }
@@ -115,6 +127,11 @@ impl Scenario {
         self
     }
 
+    fn rebuild_tree(mut self, on: bool) -> Self {
+        self.rebuild_tree = Some(on);
+        self
+    }
+
     fn target(mut self, target: TargetSpec) -> Self {
         self.targets.push(target);
         self
@@ -135,11 +152,11 @@ impl Scenario {
                 pkg.subslot,
                 pkg.iuse.clone(),
                 PgDeps::new(
-                    pkg.deps.clone(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
+                    pkg.deps.depend.clone(),
+                    pkg.deps.rdepend.clone(),
+                    pkg.deps.bdepend.clone(),
+                    pkg.deps.pdepend.clone(),
+                    pkg.deps.idepend.clone(),
                 ),
             );
         }
@@ -158,10 +175,7 @@ impl Scenario {
                     repo: None,
                     iuse: pkg.iuse.clone(),
                     iuse_defaults: Default::default(),
-                    deps: PackageDeps {
-                        depend: pkg.deps.clone(),
-                        ..PackageDeps::default()
-                    },
+                    deps: pkg.deps.clone(),
                     required_use: None,
                 },
                 self.use_config.clone(),
@@ -180,6 +194,9 @@ impl Scenario {
         }
         if let Some(on) = self.prefer_newest_slot {
             provider.set_prefer_newest_slot(on);
+        }
+        if let Some(on) = self.rebuild_tree {
+            provider.set_rebuild_tree(on);
         }
         provider.resolve_targets(&self.targets)
     }
@@ -461,6 +478,50 @@ fn differential_blockers() {
         .target(any("app-misc/a"))
         .target(any("app-misc/b"))
         .expect_divergence("pubgrub reports a blocker violation, resolvo fails the solve; R7")
+        .run();
+}
+
+#[test]
+fn differential_unoffered_installed_dependency() {
+    for (prefer_update, expected) in [(false, "2.0"), (true, "1.0")] {
+        let scenario = Scenario::new("unoffered installed dependency")
+            .package(pkg("app-admin/pass-1.0", "0").rdepend(vec![dep("app-text/tree")]))
+            .package(pkg("app-text/tree-1.0", "0"))
+            .installed("app-text/tree-2.0", "0", InstalledPolicy::Favor)
+            .prefer_update(prefer_update)
+            .target(any("app-admin/pass"));
+        scenario.run();
+        let plan = scenario.resolvo().unwrap();
+        let tree = plan
+            .selected
+            .iter()
+            .find(|p| p.cpn.package == "tree")
+            .expect("tree is selected");
+        assert_eq!(
+            tree.version.to_string(),
+            expected,
+            "prefer_update={prefer_update}"
+        );
+    }
+}
+
+#[test]
+fn differential_unoffered_installed_root_target() {
+    Scenario::new("unoffered installed root target")
+        .package(pkg("app-text/tree-1.0", "0"))
+        .installed("app-text/tree-2.0", "0", InstalledPolicy::Favor)
+        .target(any("app-text/tree"))
+        .run();
+}
+
+#[test]
+fn differential_rebuild_tree_expands_build_deps() {
+    Scenario::new("rebuild tree expands build deps")
+        .package(pkg("dev-build/tool-1.0", "0"))
+        .package(pkg("app-misc/app-1.0", "0").bdepend(vec![dep("dev-build/tool")]))
+        .installed("app-misc/app-1.0", "0", InstalledPolicy::Rebuild)
+        .rebuild_tree(true)
+        .target(any("app-misc/app"))
         .run();
 }
 
