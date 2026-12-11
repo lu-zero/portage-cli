@@ -1497,8 +1497,19 @@ impl PortageDependencyProvider {
     /// favored or locked slot moves back to the front unless the caller asked
     /// for the newest slot, matching pubgrub's installed-branch preference.
     fn order_slot_unions(&mut self) {
-        for &union in &self.slot_unions {
+        for union in self.slot_unions.clone() {
             let mut sets = self.pool.resolve_version_set_union(union).to_vec();
+            let Some(first) = sets.first().copied() else {
+                continue;
+            };
+            let cpn = self.pool.resolve_version_set(first).cpn;
+            let names = self.cpn_slots.get(&cpn).cloned().unwrap_or_default();
+            // cpn_slots is ascending, so rank then reverse is newest first;
+            // starting from the rank keeps a repeated call idempotent.
+            sets.sort_by_key(|vs| {
+                let name = self.pool.version_set_name(*vs);
+                names.iter().position(|n| *n == name).unwrap_or(usize::MAX)
+            });
             sets.reverse();
             if !self.prefer_newest_slot {
                 sets.sort_by_key(|vs| {

@@ -58,6 +58,7 @@ struct Scenario {
     installed: Vec<InstalledPackage>,
     use_config: UseConfig,
     prefer_update: Option<bool>,
+    prefer_newest_slot: Option<bool>,
     targets: Vec<TargetSpec>,
     divergence: Option<&'static str>,
 }
@@ -70,6 +71,7 @@ impl Scenario {
             installed: vec![],
             use_config: UseConfig::new(),
             prefer_update: None,
+            prefer_newest_slot: None,
             targets: vec![],
             divergence: None,
         }
@@ -105,6 +107,11 @@ impl Scenario {
 
     fn prefer_update(mut self, on: bool) -> Self {
         self.prefer_update = Some(on);
+        self
+    }
+
+    fn prefer_newest_slot(mut self, on: bool) -> Self {
+        self.prefer_newest_slot = Some(on);
         self
     }
 
@@ -170,6 +177,9 @@ impl Scenario {
         }
         if let Some(on) = self.prefer_update {
             provider.set_prefer_update(on);
+        }
+        if let Some(on) = self.prefer_newest_slot {
+            provider.set_prefer_newest_slot(on);
         }
         provider.resolve_targets(&self.targets)
     }
@@ -337,8 +347,28 @@ fn differential_unslotted_dep_picks_a_slot() {
         .package(pkg("dev-lang/python-3.12.4", "3.12"))
         .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep("dev-lang/python")]))
         .target(any("app-misc/foo"))
-        .expect_divergence("resolvo keeps the first slotted name, pubgrub the newest slot; R5/R7")
         .run();
+}
+
+#[test]
+fn differential_prefer_newest_slot() {
+    for (knob, expected) in [(false, "3.11.9"), (true, "3.12.4")] {
+        let scenario = Scenario::new("prefer newest slot")
+            .package(pkg("dev-lang/python-3.11.9", "3.11"))
+            .package(pkg("dev-lang/python-3.12.4", "3.12"))
+            .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep("dev-lang/python")]))
+            .installed("dev-lang/python-3.11.9", "3.11", InstalledPolicy::Favor)
+            .prefer_newest_slot(knob)
+            .target(any("app-misc/foo"));
+        scenario.run();
+        let plan = scenario.resolvo().unwrap();
+        let python = plan
+            .selected
+            .iter()
+            .find(|p| p.cpn.package == "python")
+            .expect("python is selected");
+        assert_eq!(python.version.to_string(), expected, "knob={knob}");
+    }
 }
 
 #[test]
