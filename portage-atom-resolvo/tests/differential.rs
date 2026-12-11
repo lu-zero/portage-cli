@@ -229,6 +229,27 @@ impl Scenario {
         self
     }
 
+    /// Register a host package with its VDB USE and IUSE.
+    fn host_installed_use(
+        mut self,
+        cpv: &str,
+        slot: &str,
+        active_use: &[&str],
+        iuse: &[&str],
+    ) -> Self {
+        let cpv = Cpv::parse(cpv).unwrap();
+        self.host_installed.push(InstalledPackage {
+            cpn: cpv.cpn,
+            version: cpv.version,
+            slot: Some(portage_atom::interner::Interned::intern(slot)),
+            policy: InstalledPolicy::Favor,
+            active_use: active_use.iter().map(|f| (*f).into()).collect(),
+            iuse: iuse.iter().map(|f| (*f).into()).collect(),
+            blockers: vec![],
+        });
+        self
+    }
+
     /// Compare merge roots as well as package identities.
     fn compare_roots(mut self) -> Self {
         self.compare_roots = true;
@@ -1922,5 +1943,28 @@ fn differential_native_host_installed_satisfies_bdepend() {
             !keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b"),
             "a native host-satisfied BDEPEND must not be built"
         );
+    }
+}
+
+#[test]
+fn differential_host_use_dep_gates_satisfaction() {
+    // A host instance that lacks a flag the edge requires does not satisfy
+    // it: the package is rebuilt with the new USE. With the flag on, it is.
+    for (active, planned) in [(&[][..], true), (&["ssl"][..], false)] {
+        let scenario = Scenario::new("host USE dep gates BDEPEND satisfaction")
+            .package(pkg("dev-build/b-1.0", "0").iuse(&["ssl"]))
+            .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b[ssl]")]))
+            .host_installed_use("dev-build/b-1.0", "0", active, &["ssl"])
+            .cross(true)
+            .with_bdeps(true)
+            .target(any("app-misc/a"));
+        scenario.run();
+        for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+            let built = keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b");
+            assert_eq!(
+                built, planned,
+                "host ssl={active:?}: b planned={planned}: {plan:?}"
+            );
+        }
     }
 }

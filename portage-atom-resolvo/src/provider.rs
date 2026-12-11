@@ -2769,13 +2769,28 @@ fn route_root(
 ///
 /// The host instance must be present at the dep's slot, accept the version
 /// range, and satisfy every atom USE-dependency (PMS 8.3).
-fn host_satisfied(dep: &Dep, _parent_use: &UseConfig, host_installed: &[InstalledPackage]) -> bool {
+fn host_satisfied(dep: &Dep, parent_use: &UseConfig, host_installed: &[InstalledPackage]) -> bool {
     let (slot, _) = extract_slot(dep);
     let (op, version) = dep_op_version(dep);
     host_installed.iter().any(|entry| {
         entry.cpn == dep.cpn
             && slot.is_none_or(|s| entry.slot == Some(s))
             && version_matches(&entry.version, &op, dep.glob, &version)
+            && dep
+                .use_deps
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .all(|ud| {
+                    let target_enabled = if entry.iuse.contains(&ud.flag) {
+                        entry.active_use.contains(&ud.flag)
+                    } else {
+                        // Outside the host's IUSE only the atom's (+)/(-) default applies.
+                        matches!(ud.default, Some(UseDefault::Enabled))
+                    };
+                    let parent_enabled = matches!(parent_use.get(ud.flag), UseFlagState::Enabled);
+                    eval_violated_use_dep(ud.kind, target_enabled, parent_enabled).is_none()
+                })
     })
 }
 
