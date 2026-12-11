@@ -16,8 +16,8 @@ use portage_atom_resolvo::{
     UseConfig, VersionFacts,
 };
 use portage_solver::{
-    DepClass, InstalledPackage, InstalledPolicy, Plan, SelectedPackage, SolveError, Solver,
-    TargetSpec,
+    DepClass, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage, SolveError,
+    Solver, TargetSpec,
 };
 
 /// One package version in a scenario.
@@ -27,6 +27,7 @@ struct Pkg {
     subslot: Option<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     iuse: Vec<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     deps: PackageDeps,
+    required_use: Option<RequiredUse>,
 }
 
 fn pkg(cpv: &str, slot: &str) -> Pkg {
@@ -36,6 +37,7 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
         subslot: None,
         iuse: vec![],
         deps: PackageDeps::default(),
+        required_use: None,
     }
 }
 
@@ -57,6 +59,11 @@ impl Pkg {
 
     fn iuse(mut self, flags: &[&str]) -> Self {
         self.iuse = flags.iter().map(|f| (*f).into()).collect();
+        self
+    }
+
+    fn required_use(mut self, ru: RequiredUse) -> Self {
+        self.required_use = Some(ru);
         self
     }
 }
@@ -117,6 +124,11 @@ impl Scenario {
         self
     }
 
+    fn cede(mut self, flag: &str, prefer: bool) -> Self {
+        self.use_config.solver_decide(flag.into(), prefer);
+        self
+    }
+
     fn prefer_update(mut self, on: bool) -> Self {
         self.prefer_update = Some(on);
         self
@@ -146,19 +158,29 @@ impl Scenario {
         let mut repo = PgRepo::new();
         repo.set_use_config(self.use_config.clone());
         for pkg in &self.packages {
-            repo.add_version_with_iuse(
-                pkg.cpv.clone(),
-                pkg.slot,
-                pkg.subslot,
-                pkg.iuse.clone(),
-                PgDeps::new(
-                    pkg.deps.depend.clone(),
-                    pkg.deps.rdepend.clone(),
-                    pkg.deps.bdepend.clone(),
-                    pkg.deps.pdepend.clone(),
-                    pkg.deps.idepend.clone(),
-                ),
+            let deps = PgDeps::new(
+                pkg.deps.depend.clone(),
+                pkg.deps.rdepend.clone(),
+                pkg.deps.bdepend.clone(),
+                pkg.deps.pdepend.clone(),
+                pkg.deps.idepend.clone(),
             );
+            match &pkg.required_use {
+                Some(ru) => repo.add_version_with_required_use(
+                    pkg.cpv.clone(),
+                    pkg.slot,
+                    pkg.iuse.clone(),
+                    deps,
+                    ru.clone(),
+                ),
+                None => repo.add_version_with_iuse(
+                    pkg.cpv.clone(),
+                    pkg.slot,
+                    pkg.subslot,
+                    pkg.iuse.clone(),
+                    deps,
+                ),
+            }
         }
         let mut provider = PgProvider::new(repo);
         self.configure(&mut provider)
@@ -176,7 +198,7 @@ impl Scenario {
                     iuse: pkg.iuse.clone(),
                     iuse_defaults: Default::default(),
                     deps: pkg.deps.clone(),
-                    required_use: None,
+                    required_use: pkg.required_use.clone(),
                 },
                 self.use_config.clone(),
             );
@@ -614,4 +636,434 @@ fn differential_unsat() {
         .package(pkg("app-misc/foo-1.0", "0"))
         .target(target("app-misc/foo", Operator::GreaterOrEqual, "2.0"))
         .run();
+}
+
+// ---- REQUIRED_USE over ceded flags ----
+//
+// The scenarios mirror pubgrub's `required_use_*` tests: `app-misc/a` declares
+// the four flags and pulls `dev-libs/p<flag>` when a flag is on. The harness
+// gives both backends one global UseConfig, so flags are ceded globally.
+
+fn ru_flag(name: &str, negated: bool) -> RequiredUse {
+    RequiredUse::Flag {
+        name: name.into(),
+        negated,
+    }
+}
+
+fn ru_cond(name: &str, negated: bool, entries: Vec<RequiredUse>) -> RequiredUse {
+    RequiredUse::UseConditional {
+        flag: name.into(),
+        negated,
+        entries,
+    }
+}
+
+fn markers(plan: &Plan) -> BTreeSet<String> {
+    plan.selected
+        .iter()
+        .filter(|p| p.cpn.category.as_str() == "dev-libs" && p.cpn.package.starts_with('p'))
+        .map(|p| p.cpn.package.to_string())
+        .collect()
+}
+
+fn required_use_scenario(
+    name: &'static str,
+    ru: RequiredUse,
+    prefer: &[(&str, bool)],
+    fixed: &[(&str, bool)],
+) -> Scenario {
+    let mut scenario = Scenario::new(name);
+    for f in ["w", "x", "y", "z"] {
+        scenario = scenario.package(pkg(&format!("dev-libs/p{f}-1.0"), "0"));
+    }
+    scenario = scenario.package(
+        pkg("app-misc/a-1.0", "0")
+            .iuse(&["w", "x", "y", "z"])
+            .rdepend(
+                DepEntry::parse(
+                    "w? ( dev-libs/pw ) x? ( dev-libs/px ) y? ( dev-libs/py ) z? ( dev-libs/pz )",
+                )
+                .unwrap(),
+            )
+            .required_use(ru),
+    );
+    for (flag, p) in prefer {
+        scenario = scenario.cede(flag, *p);
+    }
+    for (flag, on) in fixed {
+        scenario = scenario.use_flag(flag, *on);
+    }
+    scenario.target(any("app-misc/a"))
+}
+
+fn run_required_use(
+    name: &'static str,
+    ru: RequiredUse,
+    prefer: &[(&str, bool)],
+    fixed: &[(&str, bool)],
+) -> BTreeSet<String> {
+    let scenario = required_use_scenario(name, ru, prefer, fixed);
+    scenario.run();
+    markers(&scenario.resolvo().unwrap())
+}
+
+#[test]
+fn differential_required_use_exactly_one_picks_one() {
+    let got = run_required_use(
+        "^^ picks one",
+        RequiredUse::ExactlyOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", false), ("y", false)],
+        &[],
+    );
+    assert_eq!(got.len(), 1, "exactly one marker, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_any_of_enables_at_least_one() {
+    let got = run_required_use(
+        "|| enables at least one",
+        RequiredUse::AnyOf(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", false), ("y", false)],
+        &[],
+    );
+    assert!(!got.is_empty(), "at least one marker, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_at_most_one_caps_preferences() {
+    // Both flags prefer on, so flipping either one is equally good: a genuine
+    // tie, and the backends keep different flags.
+    let scenario = required_use_scenario(
+        "?? caps preferences",
+        RequiredUse::AtMostOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", true), ("y", true)],
+        &[],
+    )
+    .expect_divergence(
+        "both flags prefer on; ?? leaves a tie and each backend keeps a different one",
+    );
+    scenario.run();
+    let got = markers(&scenario.resolvo().unwrap());
+    assert!(got.len() <= 1, "at most one marker, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_conditional_forces_consequent() {
+    let got = run_required_use(
+        "guard forces consequent",
+        ru_cond("x", false, vec![ru_flag("y", false)]),
+        &[("x", true), ("y", false)],
+        &[],
+    );
+    assert!(got.contains("px"), "x on, got {got:?}");
+    assert!(got.contains("py"), "y forced on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_exactly_one_with_fixed_on_disables_rest() {
+    let got = run_required_use(
+        "^^ with a fixed-on flag",
+        RequiredUse::ExactlyOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("y", true)],
+        &[("x", true)],
+    );
+    assert!(got.contains("px"), "x fixed on, got {got:?}");
+    assert!(!got.contains("py"), "y must be off, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_preference_kept_when_unconstrained() {
+    let got = run_required_use(
+        "|| keeps preference",
+        RequiredUse::AnyOf(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", true), ("y", false)],
+        &[],
+    );
+    assert!(got.contains("px"), "x preferred on, got {got:?}");
+    assert!(
+        !got.contains("py"),
+        "y keeps its preferred off, got {got:?}"
+    );
+}
+
+#[test]
+fn differential_required_use_exactly_one_keeps_preferred_not_first() {
+    let got = run_required_use(
+        "^^ keeps the preferred, not the first",
+        RequiredUse::ExactlyOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+        &[("x", false), ("y", true)],
+        &[],
+    );
+    assert!(got.contains("py"), "preferred y kept, got {got:?}");
+    assert!(!got.contains("px"), "x not gratuitously on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_any_of_keeps_preferred_no_extra() {
+    let got = run_required_use(
+        "|| keeps preferred, no extra",
+        RequiredUse::AnyOf(vec![
+            ru_flag("x", false),
+            ru_flag("y", false),
+            ru_flag("z", false),
+        ]),
+        &[("x", false), ("y", false), ("z", true)],
+        &[],
+    );
+    assert!(got.contains("pz"), "preferred z kept, got {got:?}");
+    assert!(
+        !got.contains("px") && !got.contains("py"),
+        "no extra flips, got {got:?}"
+    );
+}
+
+#[test]
+fn differential_required_use_nested_exactly_one_under_guard() {
+    let got = run_required_use(
+        "^^ under a guard",
+        ru_cond(
+            "x",
+            false,
+            vec![RequiredUse::ExactlyOne(vec![
+                ru_flag("y", false),
+                ru_flag("z", false),
+            ])],
+        ),
+        &[("x", true), ("y", false), ("z", false)],
+        &[],
+    );
+    assert!(got.contains("px"), "x kept on, got {got:?}");
+    let yz = got.iter().filter(|n| *n == "py" || *n == "pz").count();
+    assert_eq!(yz, 1, "exactly one of y/z, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_nested_group_inert_when_guard_off() {
+    let got = run_required_use(
+        "nested group, guard off",
+        ru_cond(
+            "x",
+            false,
+            vec![RequiredUse::ExactlyOne(vec![
+                ru_flag("y", false),
+                ru_flag("z", false),
+            ])],
+        ),
+        &[("x", false), ("y", false), ("z", false)],
+        &[],
+    );
+    assert!(got.is_empty(), "guard off forces nothing, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_nested_conditional_fixed_inner_guard() {
+    let got = run_required_use(
+        "nested guard, fixed inner",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond("y", false, vec![ru_flag("z", false)])],
+        ),
+        &[("x", true), ("z", false)],
+        &[("y", true)],
+    );
+    assert!(
+        got.contains("px") && got.contains("py"),
+        "x,y on, got {got:?}"
+    );
+    assert!(got.contains("pz"), "z forced on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_doubly_ceded_chain_forces_consequent() {
+    let got = run_required_use(
+        "double chain forces z",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond("y", false, vec![ru_flag("z", false)])],
+        ),
+        &[("x", true), ("y", true), ("z", false)],
+        &[],
+    );
+    assert!(
+        got.contains("px") && got.contains("py"),
+        "guards kept, got {got:?}"
+    );
+    assert!(got.contains("pz"), "z forced on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_doubly_ceded_chain_inactive_guard_no_flip() {
+    let got = run_required_use(
+        "double chain, inactive guard",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond("y", false, vec![ru_flag("z", false)])],
+        ),
+        &[("x", true), ("y", false), ("z", false)],
+        &[],
+    );
+    assert!(got.contains("px"), "x kept on, got {got:?}");
+    assert!(
+        !got.contains("py") && !got.contains("pz"),
+        "no flips, got {got:?}"
+    );
+}
+
+#[test]
+fn differential_required_use_chain_negated_inner_guard() {
+    let got = run_required_use(
+        "negated inner guard",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond("y", true, vec![ru_flag("z", false)])],
+        ),
+        &[("x", true), ("y", false), ("z", false)],
+        &[],
+    );
+    assert!(got.contains("px"), "x kept on, got {got:?}");
+    assert!(!got.contains("py"), "y not gratuitously on, got {got:?}");
+    assert!(got.contains("pz"), "z forced on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_triple_ceded_chain() {
+    let got = run_required_use(
+        "triple chain",
+        ru_cond(
+            "w",
+            false,
+            vec![ru_cond(
+                "x",
+                false,
+                vec![ru_cond("y", false, vec![ru_flag("z", false)])],
+            )],
+        ),
+        &[("w", true), ("x", true), ("y", true), ("z", false)],
+        &[],
+    );
+    assert!(
+        got.contains("pw") && got.contains("px") && got.contains("py"),
+        "guards kept, got {got:?}"
+    );
+    assert!(got.contains("pz"), "z forced on, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_chain_fixed_false_body_escapes_guard() {
+    let got = run_required_use(
+        "fixed false body escapes",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond("y", false, vec![ru_flag("z", false)])],
+        ),
+        &[("x", true), ("y", true)],
+        &[("z", false)],
+    );
+    assert!(!got.contains("pz"), "z is fixed off, got {got:?}");
+    let guards = got.iter().filter(|n| *n == "px" || *n == "py").count();
+    assert_eq!(guards, 1, "exactly one guard escapes, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_any_of_under_ceded_chain() {
+    let got = run_required_use(
+        "|| under a ceded chain",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond(
+                "y",
+                false,
+                vec![RequiredUse::AnyOf(vec![
+                    ru_flag("w", false),
+                    ru_flag("z", false),
+                ])],
+            )],
+        ),
+        &[("w", false), ("x", true), ("y", true), ("z", false)],
+        &[],
+    );
+    assert!(
+        got.contains("px") && got.contains("py"),
+        "guards kept, got {got:?}"
+    );
+    let wz = got.iter().filter(|n| *n == "pw" || *n == "pz").count();
+    assert!(wz >= 1, "at least one of w/z, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_at_most_one_under_ceded_chain() {
+    let got = run_required_use(
+        "?? under a ceded chain",
+        ru_cond(
+            "x",
+            false,
+            vec![ru_cond(
+                "y",
+                false,
+                vec![RequiredUse::AtMostOne(vec![
+                    ru_flag("w", false),
+                    ru_flag("z", false),
+                ])],
+            )],
+        ),
+        &[("w", true), ("x", true), ("y", true), ("z", true)],
+        &[],
+    );
+    assert!(
+        got.contains("px") && got.contains("py"),
+        "guards kept, got {got:?}"
+    );
+    let wz = got.iter().filter(|n| *n == "pw" || *n == "pz").count();
+    assert!(wz <= 1, "at most one of w/z, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_nested_at_most_one_under_guard() {
+    let got = run_required_use(
+        "?? under a guard",
+        ru_cond(
+            "x",
+            false,
+            vec![RequiredUse::AtMostOne(vec![
+                ru_flag("y", false),
+                ru_flag("z", false),
+            ])],
+        ),
+        &[("x", true), ("y", true), ("z", true)],
+        &[],
+    );
+    assert!(got.contains("px"), "x kept on, got {got:?}");
+    let yz = got.iter().filter(|n| *n == "py" || *n == "pz").count();
+    assert!(yz <= 1, "at most one of y/z, got {got:?}");
+}
+
+#[test]
+fn differential_required_use_of_fixed_flags_never_constrains_the_solve() {
+    // ^^ ( x y ) with both flags fixed off is unsatisfiable, but with nothing
+    // ceded the fact is not encoded: the plan matches the same repo without it.
+    let build = |with_ru: bool| {
+        let mut scenario = Scenario::new("fixed REQUIRED_USE");
+        if with_ru {
+            scenario = scenario.package(pkg("app-misc/a-1.0", "0").iuse(&["x", "y"]).required_use(
+                RequiredUse::ExactlyOne(vec![ru_flag("x", false), ru_flag("y", false)]),
+            ));
+        } else {
+            scenario = scenario.package(pkg("app-misc/a-1.0", "0").iuse(&["x", "y"]));
+        }
+        scenario = scenario.target(any("app-misc/a"));
+        scenario.run();
+        keys(&scenario.resolvo().unwrap())
+    };
+    assert_eq!(
+        build(true),
+        build(false),
+        "fixed REQUIRED_USE must not change the solution"
+    );
 }

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Operator, Version};
-use portage_solver::{DepClass, InstalledPackage, PackageDeps, UseConfig, VersionFacts};
+use portage_solver::{
+    DepClass, InstalledPackage, PackageDeps, RequiredUse, UseConfig, VersionFacts,
+};
 use resolvo::{
     ConditionId, DenseIndex, NameId, SolvableId, StringId, VersionSetId, VersionSetUnionId,
 };
@@ -70,6 +72,8 @@ pub(crate) struct Candidate {
     pub dependencies: PackageDeps,
     /// The caller's resolved USE policy for this version
     pub desired_use: UseConfig,
+    /// `REQUIRED_USE`, encoded only for flags the caller ceded
+    pub required_use: Option<RequiredUse>,
 }
 
 /// Version constraint derived from a [`portage_atom::DepEntry`]
@@ -408,6 +412,7 @@ mod tests {
             repo: None,
             dependencies: PackageDeps::default(),
             desired_use: UseConfig::default(),
+            required_use: None,
         };
         let sid = pool.intern_solvable(name_id, meta);
         assert_eq!(pool.solvable_name(sid), name_id);

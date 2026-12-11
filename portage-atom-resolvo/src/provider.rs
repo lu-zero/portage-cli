@@ -14,8 +14,8 @@ use portage_atom::{
 };
 use portage_solver::{
     DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
-    PackageRepository, Plan, SelectedPackage, SolveError, Solver as SolverTrait, TargetSpec,
-    UseConfig, UseFlagState,
+    PackageRepository, Plan, RequiredUse, SelectedPackage, SolveError, Solver as SolverTrait,
+    TargetSpec, UseConfig, UseFlagState,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
@@ -50,6 +50,10 @@ struct FlagDecision {
     off: SolvableId,
     /// Version-1 solvable (flag on)
     on: SolvableId,
+    /// Version set matching only the off solvable
+    off_vs: VersionSetId,
+    /// Version set matching only the on solvable
+    on_vs: VersionSetId,
     /// Condition true when the flag is off
     off_condition: ConditionId,
     /// Condition true when the flag is on
@@ -71,7 +75,8 @@ struct ConvertContext<'a> {
     /// The package whose dependency tree is being converted
     cpn: Cpn,
     use_config: &'a UseConfig,
-    encountered_flags: HashSet<Interned<DefaultInterner>>,
+    /// Flags whose decision node this solvable references, in encounter order
+    encountered_flags: Vec<Interned<DefaultInterner>>,
     candidates: &'a mut HashMap<NameId, Vec<SolvableId>>,
     dep_map: &'a mut HashMap<SolvableId, KnownDependencies>,
     xof_counter: &'a mut usize,
@@ -79,6 +84,37 @@ struct ConvertContext<'a> {
     slot_unions: &'a mut Vec<VersionSetUnionId>,
     /// Dependencies whose package has no candidate at all
     dropped_cpns: &'a mut Vec<Cpn>,
+}
+
+/// A guard literal in a `REQUIRED_USE` context
+///
+/// `active` is the condition that makes the guard true; the version sets name
+/// its active and inactive values so a clause can be escaped when the body is
+/// unsatisfiable.
+struct GuardLit {
+    active_solvable: SolvableId,
+    inactive_vs: VersionSetId,
+}
+
+/// One `REQUIRED_USE` operand after partial evaluation against the USE policy
+enum RuOperand {
+    /// A flag fixed by policy; the payload respects the operand's `!`
+    Fixed(bool),
+    /// A ceded flag: the version sets that satisfy and falsify the operand,
+    /// and whether `sat` is the caller's preferred value
+    Free {
+        sat: VersionSetId,
+        unsat: VersionSetId,
+        preferred: bool,
+    },
+}
+
+/// The group constructors `REQUIRED_USE` shares
+#[derive(Clone, Copy)]
+enum RuGroup {
+    Any,
+    Exactly,
+    AtMost,
 }
 
 /// Dependency provider bridging portage-atom types to the resolvo solver
@@ -214,6 +250,7 @@ impl PortageDependencyProvider {
                         repo: facts.repo,
                         dependencies: facts.deps,
                         desired_use: desired_use.clone(),
+                        required_use: facts.required_use,
                     },
                 );
                 candidates.entry(name_id).or_default().push(sid);
@@ -250,7 +287,17 @@ impl PortageDependencyProvider {
             HashMap::new();
         let mut decision_names: HashMap<NameId, (Cpn, Interned<DefaultInterner>)> = HashMap::new();
 
-        for (&(cpn, flag), &prefer) in &solver_flags {
+        // Sorted: resolution must not depend on HashMap iteration order.
+        let mut solver_flags: Vec<((Cpn, Interned<DefaultInterner>), bool)> =
+            solver_flags.into_iter().collect();
+        solver_flags.sort_by(|a, b| {
+            a.0.0
+                .to_string()
+                .cmp(&b.0.0.to_string())
+                .then_with(|| a.0.1.as_str().cmp(b.0.1.as_str()))
+        });
+
+        for ((cpn, flag), prefer) in solver_flags {
             let decision_cpn = Cpn::new(
                 INTERNAL_CATEGORY,
                 format!("USE_{}_{}", cpn.to_string().replace('/', "_"), flag),
@@ -274,6 +321,7 @@ impl PortageDependencyProvider {
                         repo: None,
                         dependencies: PackageDeps::default(),
                         desired_use: UseConfig::default(),
+                        required_use: None,
                     },
                 );
                 candidates.entry(name_id).or_default().push(sid);
@@ -324,6 +372,8 @@ impl PortageDependencyProvider {
                 FlagDecision {
                     off,
                     on,
+                    off_vs,
+                    on_vs,
                     off_condition,
                     on_condition,
                     choice: choice_vs,
@@ -376,6 +426,7 @@ impl PortageDependencyProvider {
         let mut constrains = Vec::new();
         let candidate = self.pool.resolve_solvable(sid);
         let desired_use = candidate.desired_use.clone();
+        let required_use = candidate.required_use.clone();
         let cpn = candidate.cpv.cpn;
 
         let mut ctx = ConvertContext {
@@ -386,7 +437,7 @@ impl PortageDependencyProvider {
             flag_decisions: &self.flag_decisions,
             cpn,
             use_config: &desired_use,
-            encountered_flags: HashSet::new(),
+            encountered_flags: Vec::new(),
             candidates: &mut self.candidates,
             dep_map: &mut self.dependencies,
             xof_counter: &mut self.xof_counter,
@@ -395,6 +446,9 @@ impl PortageDependencyProvider {
         };
         for (_class, entries) in pkg_deps.iter_classes() {
             Self::convert_deps(entries, &mut ctx, &mut requirements, &mut constrains);
+        }
+        if let Some(ru) = &required_use {
+            Self::convert_required_use(ru, &mut ctx, &mut requirements);
         }
 
         // Inject choice requirements for each solver-decided flag
@@ -415,6 +469,312 @@ impl PortageDependencyProvider {
                 constrains,
             },
         );
+    }
+
+    /// Encode one version's `REQUIRED_USE` over the decision nodes.
+    ///
+    /// Fixed flags are partially evaluated; ceded flags are constrained. A
+    /// group operand that is not a bare flag is left unencoded (as in pubgrub),
+    /// so the caller's Level-A check still reports it.
+    fn convert_required_use(
+        expr: &RequiredUse,
+        ctx: &mut ConvertContext<'_>,
+        requirements: &mut Vec<ConditionalRequirement>,
+    ) {
+        let mut guards = Vec::new();
+        Self::ru_clause(expr, ctx, &mut guards, requirements);
+    }
+
+    /// One `REQUIRED_USE` clause, with `guards` the enclosing ceded
+    /// conditionals' active literals.
+    fn ru_clause(
+        expr: &RequiredUse,
+        ctx: &mut ConvertContext<'_>,
+        guards: &mut Vec<GuardLit>,
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        match expr {
+            RequiredUse::All(children) => {
+                for child in children {
+                    Self::ru_clause(child, ctx, guards, out);
+                }
+            }
+            RequiredUse::Flag { name, negated } => match Self::ru_operand(ctx, *name, *negated) {
+                RuOperand::Free { sat, .. } => {
+                    Self::ru_require(ctx, guards, Requirement::Single(sat), out);
+                }
+                RuOperand::Fixed(true) => {}
+                RuOperand::Fixed(false) => Self::ru_escape(ctx, guards, out),
+            },
+            RequiredUse::AnyOf(children) => {
+                Self::ru_group(children, RuGroup::Any, ctx, guards, out);
+            }
+            RequiredUse::ExactlyOne(children) => {
+                Self::ru_group(children, RuGroup::Exactly, ctx, guards, out);
+            }
+            RequiredUse::AtMostOne(children) => {
+                Self::ru_group(children, RuGroup::AtMost, ctx, guards, out);
+            }
+            RequiredUse::UseConditional {
+                flag,
+                negated,
+                entries,
+            } => {
+                let ceded = matches!(
+                    ctx.use_config.get(*flag),
+                    UseFlagState::SolverDecided { .. }
+                );
+                let ids = ctx.flag_decisions.get(&(ctx.cpn, *flag)).map(|fd| {
+                    if *negated {
+                        (fd.off, fd.on_vs)
+                    } else {
+                        (fd.on, fd.off_vs)
+                    }
+                });
+                match ids {
+                    Some((active_solvable, inactive_vs)) if ceded => {
+                        if !ctx.encountered_flags.contains(flag) {
+                            ctx.encountered_flags.push(*flag);
+                        }
+                        guards.push(GuardLit {
+                            active_solvable,
+                            inactive_vs,
+                        });
+                        for entry in entries {
+                            Self::ru_clause(entry, ctx, guards, out);
+                        }
+                        guards.pop();
+                    }
+                    _ => {
+                        let on = matches!(ctx.use_config.get(*flag), UseFlagState::Enabled);
+                        if on != *negated {
+                            for entry in entries {
+                                Self::ru_clause(entry, ctx, guards, out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Classify a bare-flag operand against this package's USE policy.
+    fn ru_operand(
+        ctx: &mut ConvertContext<'_>,
+        name: Interned<DefaultInterner>,
+        negated: bool,
+    ) -> RuOperand {
+        if matches!(ctx.use_config.get(name), UseFlagState::SolverDecided { .. }) {
+            let ids = ctx.flag_decisions.get(&(ctx.cpn, name)).map(|fd| {
+                let (sat, unsat) = if negated {
+                    (fd.off_vs, fd.on_vs)
+                } else {
+                    (fd.on_vs, fd.off_vs)
+                };
+                let preferred = if negated { !fd.prefer } else { fd.prefer };
+                (sat, unsat, preferred)
+            });
+            if let Some((sat, unsat, preferred)) = ids {
+                if !ctx.encountered_flags.contains(&name) {
+                    ctx.encountered_flags.push(name);
+                }
+                return RuOperand::Free {
+                    sat,
+                    unsat,
+                    preferred,
+                };
+            }
+        }
+        let on = matches!(ctx.use_config.get(name), UseFlagState::Enabled);
+        RuOperand::Fixed(on != negated)
+    }
+
+    /// Require `requirement` when every guard is active.
+    ///
+    /// The clause is attached to the last guard's active solvable, so that
+    /// guard is decided before the body: the solver tries to satisfy the body
+    /// rather than flip a guard. This is the orientation pubgrub's encoder uses.
+    fn ru_require(
+        ctx: &mut ConvertContext<'_>,
+        guards: &[GuardLit],
+        requirement: Requirement,
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        let Some(last) = guards.last() else {
+            out.push(ConditionalRequirement {
+                condition: None,
+                requirement,
+            });
+            return;
+        };
+        let mut sets: Vec<VersionSetId> = guards[..guards.len() - 1]
+            .iter()
+            .map(|g| g.inactive_vs)
+            .collect();
+        match requirement {
+            Requirement::Single(vs) => sets.push(vs),
+            Requirement::Union(union) => sets.extend(ctx.pool.resolve_version_set_union(union)),
+        }
+        let requirement = if sets.len() == 1 {
+            Requirement::Single(sets[0])
+        } else {
+            Requirement::Union(ctx.pool.intern_version_set_union(sets))
+        };
+        let deps = ctx
+            .dep_map
+            .entry(last.active_solvable)
+            .or_insert_with(|| KnownDependencies {
+                requirements: Vec::new(),
+                constrains: Vec::new(),
+            });
+        deps.requirements.push(ConditionalRequirement {
+            condition: None,
+            requirement,
+        });
+    }
+
+    /// Force some guard inactive: the body is unsatisfiable when all are active.
+    ///
+    /// At top level nothing is emitted: a fixed flag we cannot change is the
+    /// caller's Level-A check.
+    fn ru_escape(
+        ctx: &mut ConvertContext<'_>,
+        guards: &[GuardLit],
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        if guards.is_empty() {
+            return;
+        }
+        let sets: Vec<VersionSetId> = guards.iter().map(|g| g.inactive_vs).collect();
+        let requirement = if sets.len() == 1 {
+            Requirement::Single(sets[0])
+        } else {
+            Requirement::Union(ctx.pool.intern_version_set_union(sets))
+        };
+        out.push(ConditionalRequirement {
+            condition: None,
+            requirement,
+        });
+    }
+
+    /// Encode a `||` / `^^` / `??` group of bare flags.
+    fn ru_group(
+        children: &[RequiredUse],
+        kind: RuGroup,
+        ctx: &mut ConvertContext<'_>,
+        guards: &[GuardLit],
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        let Some(ops) = children
+            .iter()
+            .map(|c| match c {
+                RequiredUse::Flag { name, negated } => Some(Self::ru_operand(ctx, *name, *negated)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let fixed_sat = ops
+            .iter()
+            .filter(|o| matches!(o, RuOperand::Fixed(true)))
+            .count();
+        let free: Vec<&RuOperand> = ops
+            .iter()
+            .filter(|o| matches!(o, RuOperand::Free { .. }))
+            .collect();
+
+        match kind {
+            RuGroup::Any => {
+                if fixed_sat >= 1 {
+                    return;
+                }
+                if free.is_empty() {
+                    Self::ru_escape(ctx, guards, out);
+                } else {
+                    Self::ru_at_least_one(ctx, &free, guards, out);
+                }
+            }
+            RuGroup::AtMost => {
+                if fixed_sat >= 2 {
+                    Self::ru_escape(ctx, guards, out);
+                } else if fixed_sat == 1 {
+                    Self::ru_force_off(ctx, &free, guards, out);
+                } else {
+                    Self::ru_at_most_pairs(ctx, &free, guards, out);
+                }
+            }
+            RuGroup::Exactly => {
+                if fixed_sat >= 2 {
+                    Self::ru_escape(ctx, guards, out);
+                } else if fixed_sat == 1 {
+                    Self::ru_force_off(ctx, &free, guards, out);
+                } else if free.is_empty() {
+                    Self::ru_escape(ctx, guards, out);
+                } else {
+                    Self::ru_at_least_one(ctx, &free, guards, out);
+                    Self::ru_at_most_pairs(ctx, &free, guards, out);
+                }
+            }
+        }
+    }
+
+    /// At least one ceded operand holds; preferred values are tried first.
+    fn ru_at_least_one(
+        ctx: &mut ConvertContext<'_>,
+        free: &[&RuOperand],
+        guards: &[GuardLit],
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        let mut lits: Vec<(VersionSetId, bool)> = free
+            .iter()
+            .filter_map(|o| match o {
+                RuOperand::Free { sat, preferred, .. } => Some((*sat, *preferred)),
+                RuOperand::Fixed(_) => None,
+            })
+            .collect();
+        // Stable: preference-satisfied literals first, so the solver can meet
+        // the clause without flipping a configured flag.
+        lits.sort_by_key(|(_, preferred)| !preferred);
+        let sets: Vec<VersionSetId> = lits.into_iter().map(|(vs, _)| vs).collect();
+        let requirement = if sets.len() == 1 {
+            Requirement::Single(sets[0])
+        } else {
+            Requirement::Union(ctx.pool.intern_version_set_union(sets))
+        };
+        Self::ru_require(ctx, guards, requirement, out);
+    }
+
+    /// At most one ceded operand holds, as a pairwise exclusion per pair.
+    fn ru_at_most_pairs(
+        ctx: &mut ConvertContext<'_>,
+        free: &[&RuOperand],
+        guards: &[GuardLit],
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        for (i, a) in free.iter().enumerate() {
+            for b in free.iter().skip(i + 1) {
+                if let (RuOperand::Free { unsat: a, .. }, RuOperand::Free { unsat: b, .. }) = (a, b)
+                {
+                    let union = ctx.pool.intern_version_set_union(vec![*a, *b]);
+                    Self::ru_require(ctx, guards, Requirement::Union(union), out);
+                }
+            }
+        }
+    }
+
+    /// Force every ceded operand off (a fixed operand already holds).
+    fn ru_force_off(
+        ctx: &mut ConvertContext<'_>,
+        free: &[&RuOperand],
+        guards: &[GuardLit],
+        out: &mut Vec<ConditionalRequirement>,
+    ) {
+        for operand in free {
+            if let RuOperand::Free { unsat, .. } = operand {
+                Self::ru_require(ctx, guards, Requirement::Single(*unsat), out);
+            }
+        }
     }
 
     /// Recursively convert a slice of [`DepEntry`]s into resolvo requirements
@@ -440,7 +800,9 @@ impl PortageDependencyProvider {
                         && let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag))
                     {
                         // Solver-decided flag — attach the appropriate condition.
-                        ctx.encountered_flags.insert(*flag);
+                        if !ctx.encountered_flags.contains(flag) {
+                            ctx.encountered_flags.push(*flag);
+                        }
                         let cond_id = if *negate {
                             fd.off_condition
                         } else {
@@ -534,6 +896,7 @@ impl PortageDependencyProvider {
                 repo: None,
                 dependencies: PackageDeps::default(),
                 desired_use: UseConfig::default(),
+                required_use: None,
             };
             let sid = ctx.pool.intern_solvable(name_id, meta);
             ctx.candidates.entry(name_id).or_default().push(sid);
@@ -568,6 +931,7 @@ impl PortageDependencyProvider {
                 repo: None,
                 dependencies: PackageDeps::default(),
                 desired_use: UseConfig::default(),
+                required_use: None,
             };
             let sid = ctx.pool.intern_solvable(name_id, meta);
             ctx.candidates.entry(name_id).or_default().push(sid);
@@ -847,7 +1211,9 @@ impl PortageDependencyProvider {
                         && let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag))
                     {
                         // Solver-decided flag inside || ( ).
-                        ctx.encountered_flags.insert(*flag);
+                        if !ctx.encountered_flags.contains(flag) {
+                            ctx.encountered_flags.push(*flag);
+                        }
                         let cond_id = if *negate {
                             fd.off_condition
                         } else {
@@ -893,6 +1259,7 @@ impl PortageDependencyProvider {
                         repo: None,
                         dependencies: PackageDeps::default(),
                         desired_use: UseConfig::default(),
+                        required_use: None,
                     };
                     let sid = ctx.pool.intern_solvable(name_id, meta);
                     ctx.candidates.entry(name_id).or_default().push(sid);
@@ -1489,6 +1856,7 @@ impl PortageDependencyProvider {
                 repo: location.repo,
                 dependencies: deps.clone(),
                 desired_use,
+                required_use: None,
             },
         );
         self.candidates.entry(name_id).or_default().push(sid);
