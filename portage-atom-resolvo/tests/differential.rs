@@ -482,6 +482,24 @@ fn differential_blockers() {
 }
 
 #[test]
+fn differential_kept_installed_runtime_only() {
+    for prefer_update in [false, true] {
+        Scenario::new("kept installed lists runtime deps only")
+            .package(pkg("dev-build/tool-1.0", "0"))
+            .package(pkg("dev-libs/runtime-1.0", "0"))
+            .package(
+                pkg("app-misc/app-1.0", "0")
+                    .rdepend(vec![dep("dev-libs/runtime")])
+                    .bdepend(vec![dep("dev-build/tool")]),
+            )
+            .installed("app-misc/app-1.0", "0", InstalledPolicy::Favor)
+            .prefer_update(prefer_update)
+            .target(any("app-misc/app"))
+            .run();
+    }
+}
+
+#[test]
 fn differential_unoffered_installed_dependency() {
     for (prefer_update, expected) in [(false, "2.0"), (true, "1.0")] {
         let scenario = Scenario::new("unoffered installed dependency")
