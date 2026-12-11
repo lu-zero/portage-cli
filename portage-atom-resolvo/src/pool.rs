@@ -283,6 +283,11 @@ impl PortagePool {
         &self.version_set_unions[id.to_index()]
     }
 
+    /// Replace the version sets in a union, keeping its id
+    pub(crate) fn set_version_set_union(&mut self, id: VersionSetUnionId, sets: Vec<VersionSetId>) {
+        self.version_set_unions[id.to_index()] = sets;
+    }
+
     // --- ConditionId ---
 
     /// Intern a condition

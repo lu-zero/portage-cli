@@ -1629,16 +1629,15 @@ fn locked_does_not_affect_other_slots() {
 
 #[test]
 fn installed_deps_are_resolved() {
-    // Installed foo (not in repo) depends on bar (in repo) → both selected.
+    // Installed foo (not in repo) has a runtime dep on bar (in repo) → both selected.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
 
     let mut installed = InstalledSet::new();
-    installed.add_favored(pkg(
-        "app-misc/foo-1.0",
-        "0",
-        vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-    ));
+    installed.add_favored(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        ..PackageDeps::default()
+    }));
 
     let mut provider = PortageDependencyProvider::with_installed(&repo, &installed);
     let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
@@ -1970,4 +1969,111 @@ fn prefer_update_controls_favoring() {
     let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
     let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
     assert_eq!(plan.selected[0].version, Version::parse("1.76.0").unwrap());
+}
+
+// ── R5: installed-package semantics through the Solver trait ─────
+
+fn trait_installed(cpv: &str, slot: &str, policy: InstalledPolicy) -> InstalledPackage {
+    let cpv = Cpv::parse(cpv).unwrap();
+    InstalledPackage {
+        cpn: cpv.cpn,
+        version: cpv.version,
+        slot: Some(Interned::intern(slot)),
+        policy,
+        active_use: vec![],
+        iuse: vec![],
+        blockers: vec![],
+    }
+}
+
+fn app_with_build_tool() -> InMemoryRepository {
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("dev-build/tool-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/app-1.0", "0", vec![]).deps(PackageDeps {
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())],
+        ..PackageDeps::default()
+    }));
+    repo
+}
+
+fn selects(plan: &portage_solver::Plan, package: &str) -> bool {
+    plan.selected.iter().any(|p| p.cpn.package == package)
+}
+
+#[test]
+fn with_bdeps_after_add_installed_includes_build_deps() {
+    use portage_solver::Solver as SolverTrait;
+    let repo = app_with_build_tool();
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "app"), None);
+    for with_bdeps in [false, true] {
+        let mut provider = PortageDependencyProvider::new(&repo);
+        SolverTrait::add_installed(
+            &mut provider,
+            trait_installed("app-misc/app-1.0", "0", InstalledPolicy::Favor),
+        );
+        SolverTrait::set_with_bdeps(&mut provider, with_bdeps);
+        let plan =
+            SolverTrait::resolve_targets(&mut provider, std::slice::from_ref(&target)).unwrap();
+        assert_eq!(
+            selects(&plan, "tool"),
+            with_bdeps,
+            "with_bdeps={with_bdeps}: {plan:?}"
+        );
+    }
+}
+
+#[test]
+fn prefer_update_same_version_keeps_the_installed_solvable() {
+    use portage_solver::Solver as SolverTrait;
+    let repo = app_with_build_tool();
+    let mut provider = PortageDependencyProvider::new(&repo);
+    SolverTrait::add_installed(
+        &mut provider,
+        trait_installed("app-misc/app-1.0", "0", InstalledPolicy::Favor),
+    );
+    SolverTrait::set_prefer_update(&mut provider, true);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "app"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert!(
+        !selects(&plan, "tool"),
+        "the installed version is already newest, so its build deps stay off: {plan:?}"
+    );
+}
+
+#[test]
+fn locked_installed_solvable_lists_runtime_deps_only() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("dev-build/tool-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/runtime-1.0", "0", vec![]));
+    repo.add_pkg(pkg("app-misc/app-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/runtime").unwrap())],
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())],
+        ..PackageDeps::default()
+    }));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    SolverTrait::add_installed(
+        &mut provider,
+        trait_installed("app-misc/app-1.0", "0", InstalledPolicy::Lock),
+    );
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "app"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert!(selects(&plan, "runtime"), "{plan:?}");
+    assert!(!selects(&plan, "tool"), "{plan:?}");
+}
+
+#[test]
+fn resolving_twice_does_not_intern_installed_twice() {
+    use portage_solver::Solver as SolverTrait;
+    let repo = app_with_build_tool();
+    let mut provider = PortageDependencyProvider::new(&repo);
+    SolverTrait::add_installed(
+        &mut provider,
+        trait_installed("app-misc/app-1.0", "0", InstalledPolicy::Favor),
+    );
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "app"), None);
+    SolverTrait::resolve_targets(&mut provider, std::slice::from_ref(&target)).unwrap();
+    let solvables = provider.pool.solvables.len();
+    SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert_eq!(provider.pool.solvables.len(), solvables);
 }

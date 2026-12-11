@@ -15,7 +15,6 @@ use portage_atom::{
 use portage_solver::{
     DepClass, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps, PackageRepository, Plan,
     SelectedPackage, SolveError, Solver as SolverTrait, TargetSpec, UseConfig, UseFlagState,
-    VersionFacts,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
@@ -23,7 +22,9 @@ use resolvo::{
     StringId, VersionSetId, VersionSetUnionId,
 };
 
-use crate::pool::{Candidate, DepEdge, InstalledSet, PackageName, PortagePool, VersionConstraint};
+use crate::pool::{
+    Candidate, DepEdge, InstalledEntry, InstalledSet, PackageName, PortagePool, VersionConstraint,
+};
 use crate::version_match::version_matches;
 
 /// Category of the bridge's synthetic solvables, kept out of real plans.
@@ -68,6 +69,10 @@ struct ConvertContext<'a> {
     candidates: &'a mut HashMap<NameId, Vec<SolvableId>>,
     dep_map: &'a mut HashMap<SolvableId, KnownDependencies>,
     xof_counter: &'a mut usize,
+    /// Unions built over a CPN's slots, reordered at resolve time
+    slot_unions: &'a mut Vec<VersionSetUnionId>,
+    /// Dependencies whose package has no candidate at all
+    dropped_cpns: &'a mut Vec<Cpn>,
 }
 
 /// Dependency provider bridging portage-atom types to the resolvo solver
@@ -100,6 +105,37 @@ pub struct PortageDependencyProvider {
     prefer_update: bool,
     /// Names named by the current target set; they are never favored
     target_names: HashSet<NameId>,
+    /// Installed packages registered by the caller, materialized on demand
+    installed_entries: Vec<InstalledEntry>,
+    /// Solvables representing an installed package (for the same-version tie-break)
+    installed_solvables: HashSet<SolvableId>,
+    /// The knob state the installed solvables were materialized under, plus the
+    /// number of entries; equal means [`Self::materialize_installed`] is a no-op.
+    materialized: Option<(InstalledKnobs, usize)>,
+    /// Whether a kept installed package also lists DEPEND/BDEPEND
+    with_bdeps: bool,
+    /// Prefer the newest slot over a favored installed one for `:*` deps
+    prefer_newest_slot: bool,
+    /// Unions over a CPN's slots, reordered once the installed set is known
+    slot_unions: Vec<VersionSetUnionId>,
+    /// Next synthetic group id, shared with late dependency conversion
+    xof_counter: usize,
+    /// Dependencies dropped because their package has no candidate at all
+    dropped_cpns: Vec<Cpn>,
+}
+
+/// Where an installed solvable sits: its name and the slot facts of its version.
+struct InstalledLocation {
+    name_id: NameId,
+    slot: Option<Interned<DefaultInterner>>,
+    subslot: Option<Interned<DefaultInterner>>,
+    repo: Option<Interned<DefaultInterner>>,
+}
+
+/// Knobs that change the dependency set of a kept installed solvable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InstalledKnobs {
+    with_bdeps: bool,
 }
 
 impl PortageDependencyProvider {
@@ -125,21 +161,10 @@ impl PortageDependencyProvider {
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
         let mut dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
         let mut cpn_slots: HashMap<Cpn, Vec<NameId>> = HashMap::new();
-        let mut blocker_types: HashMap<VersionSetId, Blocker> = HashMap::new();
-        let mut rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
-        let mut favored: HashMap<NameId, SolvableId> = HashMap::new();
-        let mut locked: HashMap<NameId, SolvableId> = HashMap::new();
-
-        // Build an index of installed packages by CPV.
-        let mut installed_index: HashMap<(Cpn, Version), InstalledPolicy> = HashMap::new();
-        for entry in &installed.entries {
-            let package = &entry.package;
-            installed_index.insert((package.cpn, package.version.clone()), package.policy);
-        }
-
+        let blocker_types: HashMap<VersionSetId, Blocker> = HashMap::new();
+        let rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
         // Phase 1: intern all real solvables.
         let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
-        let mut found_installed: HashSet<(Cpn, Version)> = HashSet::new();
 
         let mut solver_flags: HashSet<Interned<DefaultInterner>> = HashSet::new();
         for cpn in repo.all_packages() {
@@ -172,20 +197,6 @@ impl PortageDependencyProvider {
                 );
                 candidates.entry(name_id).or_default().push(sid);
                 solvable_meta.push((sid, pkg_deps));
-
-                // Check if this solvable matches an installed package.
-                if let Some(&policy) = installed_index.get(&(cpv.cpn, cpv.version.clone())) {
-                    found_installed.insert((cpv.cpn, cpv.version));
-                    match policy {
-                        InstalledPolicy::Favor => {
-                            favored.insert(name_id, sid);
-                        }
-                        InstalledPolicy::Lock => {
-                            locked.insert(name_id, sid);
-                        }
-                        InstalledPolicy::Rebuild => {}
-                    }
-                }
             }
         }
 
@@ -208,66 +219,6 @@ impl PortageDependencyProvider {
                 }
             }
             *names = ordered;
-        }
-
-        // Inject installed packages not found in the repository.
-        for entry in &installed.entries {
-            let package = &entry.package;
-            if found_installed.contains(&(package.cpn, package.version.clone())) {
-                continue;
-            }
-            let facts = entry.facts.clone().unwrap_or_else(|| VersionFacts {
-                slot: package.slot,
-                subslot: None,
-                repo: None,
-                iuse: package.iuse.clone(),
-                iuse_defaults: Default::default(),
-                deps: PackageDeps::default(),
-                required_use: None,
-            });
-            let mut desired_use = UseConfig::new();
-            for flag in &package.active_use {
-                desired_use.enable(*flag);
-            }
-            solver_flags.extend(desired_use.solver_decided_flags());
-            let pkg_name = PackageName {
-                cpn: package.cpn,
-                slot: package.slot,
-            };
-            let name_id = pool.intern_name(pkg_name);
-
-            let slot_list = cpn_slots.entry(package.cpn).or_default();
-            if !slot_list.contains(&name_id) {
-                slot_list.push(name_id);
-            }
-
-            let pkg_deps = facts.deps.clone();
-            let sid = pool.intern_solvable(
-                name_id,
-                Candidate {
-                    cpv: Cpv {
-                        cpn: package.cpn,
-                        version: package.version.clone(),
-                    },
-                    slot: package.slot,
-                    subslot: facts.subslot,
-                    repo: facts.repo,
-                    dependencies: facts.deps.clone(),
-                    desired_use: desired_use.clone(),
-                },
-            );
-            candidates.entry(name_id).or_default().push(sid);
-            solvable_meta.push((sid, pkg_deps));
-
-            match package.policy {
-                InstalledPolicy::Favor => {
-                    favored.insert(name_id, sid);
-                }
-                InstalledPolicy::Lock => {
-                    locked.insert(name_id, sid);
-                }
-                InstalledPolicy::Rebuild => {}
-            }
         }
 
         // Phase 1.5: create virtual solvables for solver-decided USE flags.
@@ -377,50 +328,7 @@ impl PortageDependencyProvider {
             );
         }
 
-        // Phase 2: convert dependency trees into resolvo requirements.
-        let mut xof_counter: usize = 0;
-        for (sid, pkg_deps) in solvable_meta {
-            let mut requirements = Vec::new();
-            let mut constrains = Vec::new();
-            let desired_use = pool.resolve_solvable(sid).desired_use.clone();
-
-            let mut ctx = ConvertContext {
-                pool: &mut pool,
-                cpn_slots: &mut cpn_slots,
-                blocker_types: &mut blocker_types,
-                rebuild_triggers: &mut rebuild_triggers,
-                flag_virtuals: &flag_virtuals,
-                use_config: &desired_use,
-                encountered_flags: HashSet::new(),
-                candidates: &mut candidates,
-                dep_map: &mut dep_map,
-                xof_counter: &mut xof_counter,
-            };
-            for (_class, entries) in pkg_deps.iter_classes() {
-                Self::convert_deps(entries, &mut ctx, &mut requirements, &mut constrains);
-            }
-
-            // Inject choice requirements for each solver-decided flag
-            // referenced by this solvable's dependency tree.
-            for flag in &ctx.encountered_flags {
-                if let Some(fv) = ctx.flag_virtuals.get(flag) {
-                    requirements.push(ConditionalRequirement {
-                        condition: None,
-                        requirement: Requirement::Union(fv.choice_union),
-                    });
-                }
-            }
-
-            ctx.dep_map.insert(
-                sid,
-                KnownDependencies {
-                    requirements,
-                    constrains,
-                },
-            );
-        }
-
-        Self {
+        let mut provider = Self {
             pool,
             candidates,
             dependencies: dep_map,
@@ -428,11 +336,75 @@ impl PortageDependencyProvider {
             blocker_types,
             rebuild_triggers,
             flag_virtuals,
-            favored,
-            locked,
+            favored: HashMap::new(),
+            locked: HashMap::new(),
             prefer_update: false,
             target_names: HashSet::new(),
+            installed_entries: installed.entries.clone(),
+            installed_solvables: HashSet::new(),
+            materialized: None,
+            with_bdeps: false,
+            prefer_newest_slot: false,
+            slot_unions: Vec::new(),
+            xof_counter: 0,
+            dropped_cpns: Vec::new(),
+        };
+
+        // Installed solvables first: their names must be visible when the
+        // repository's dependency trees are converted.
+        provider.materialize_installed();
+
+        // Phase 2: convert dependency trees into resolvo requirements.
+        for (sid, pkg_deps) in solvable_meta {
+            provider.convert_solvable(sid, pkg_deps);
         }
+
+        provider.order_slot_unions();
+        provider
+    }
+
+    /// Convert one solvable's dependency tree into requirements and constrains.
+    fn convert_solvable(&mut self, sid: SolvableId, pkg_deps: PackageDeps) {
+        let mut requirements = Vec::new();
+        let mut constrains = Vec::new();
+        let desired_use = self.pool.resolve_solvable(sid).desired_use.clone();
+
+        let mut ctx = ConvertContext {
+            pool: &mut self.pool,
+            cpn_slots: &mut self.cpn_slots,
+            blocker_types: &mut self.blocker_types,
+            rebuild_triggers: &mut self.rebuild_triggers,
+            flag_virtuals: &self.flag_virtuals,
+            use_config: &desired_use,
+            encountered_flags: HashSet::new(),
+            candidates: &mut self.candidates,
+            dep_map: &mut self.dependencies,
+            xof_counter: &mut self.xof_counter,
+            slot_unions: &mut self.slot_unions,
+            dropped_cpns: &mut self.dropped_cpns,
+        };
+        for (_class, entries) in pkg_deps.iter_classes() {
+            Self::convert_deps(entries, &mut ctx, &mut requirements, &mut constrains);
+        }
+
+        // Inject choice requirements for each solver-decided flag
+        // referenced by this solvable's dependency tree.
+        for flag in &ctx.encountered_flags {
+            if let Some(fv) = ctx.flag_virtuals.get(flag) {
+                requirements.push(ConditionalRequirement {
+                    condition: None,
+                    requirement: Requirement::Union(fv.choice_union),
+                });
+            }
+        }
+
+        ctx.dep_map.insert(
+            sid,
+            KnownDependencies {
+                requirements,
+                constrains,
+            },
+        );
     }
 
     /// Recursively convert a slice of [`DepEntry`]s into resolvo requirements
@@ -778,6 +750,7 @@ impl PortageDependencyProvider {
                         });
                     } else {
                         let union_id = ctx.pool.intern_version_set_union(vs_ids);
+                        ctx.slot_unions.push(union_id);
                         requirements.push(ConditionalRequirement {
                             condition: None,
                             requirement: Requirement::Union(union_id),
@@ -785,9 +758,9 @@ impl PortageDependencyProvider {
                     }
                 }
                 None => {
-                    // Package not in the repository — skip the requirement.
-                    // The solver cannot satisfy a dep on a missing package,
-                    // so we drop it (matching the pubgrub provider's approach).
+                    // Package not in the repository: record the dropped dep
+                    // and keep solving, as pubgrub does.
+                    ctx.dropped_cpns.push(dep.cpn);
                 }
             }
         }
@@ -833,9 +806,9 @@ impl PortageDependencyProvider {
                         };
                         vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                     } else {
-                        // Unslotted — add one VS per known slot.
+                        // Unslotted — add one VS per known slot, newest first.
                         if let Some(names) = ctx.cpn_slots.get(&dep.cpn) {
-                            for &name_id in names {
+                            for &name_id in names.iter().rev() {
                                 let constraint = VersionConstraint {
                                     cpn: dep.cpn,
                                     operator: op,
@@ -850,7 +823,7 @@ impl PortageDependencyProvider {
                                 vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                             }
                         } else {
-                            // Package not in the repository — skip.
+                            ctx.dropped_cpns.push(dep.cpn);
                         }
                     }
                 }
@@ -1077,6 +1050,7 @@ impl PortageDependencyProvider {
                     })
                     .collect();
                 let union_id = self.pool.intern_version_set_union(vs_ids);
+                self.slot_unions.push(union_id);
                 ConditionalRequirement {
                     condition: None,
                     requirement: Requirement::Union(union_id),
@@ -1329,18 +1303,20 @@ impl PortageDependencyProvider {
 }
 
 impl PortageDependencyProvider {
-    /// Apply an installed package after construction: mark the matching
-    /// solvable favored/locked, or inject an unoffered one with empty deps.
-    fn add_installed_package(&mut self, package: InstalledPackage) {
-        let cpv = Cpv {
-            cpn: package.cpn,
-            version: package.version.clone(),
-        };
-        let existing = self
-            .cpn_slots
-            .get(&package.cpn)
-            .into_iter()
-            .flatten()
+    /// Record an installed package. Its solvables are built at the next solve
+    /// because `set_with_bdeps`/`set_rebuild_tree` may still change the dep set.
+    fn record_installed(&mut self, package: InstalledPackage) {
+        self.installed_entries.push(InstalledEntry {
+            package,
+            facts: None,
+        });
+    }
+
+    /// The repository solvable for an exact CPV, if the repository offers it.
+    fn repo_solvable(&self, cpv: &Cpv) -> Option<(NameId, SolvableId)> {
+        self.cpn_slots
+            .get(&cpv.cpn)?
+            .iter()
             .flat_map(|name| {
                 self.candidates
                     .get(name)
@@ -1348,44 +1324,79 @@ impl PortageDependencyProvider {
                     .flatten()
                     .map(move |sid| (*name, *sid))
             })
-            .find(|(_, sid)| self.pool.resolve_solvable(*sid).cpv == cpv);
-        let (name_id, sid) = match existing {
-            Some(found) => found,
-            None => {
-                let mut desired_use = UseConfig::new();
-                for flag in &package.active_use {
-                    desired_use.enable(*flag);
-                }
-                let name_id = self.pool.intern_name(PackageName {
-                    cpn: package.cpn,
-                    slot: package.slot,
-                });
-                let slot_list = self.cpn_slots.entry(package.cpn).or_default();
-                if !slot_list.contains(&name_id) {
-                    slot_list.push(name_id);
-                }
-                let sid = self.pool.intern_solvable(
+            .find(|(_, sid)| self.pool.resolve_solvable(*sid).cpv == *cpv)
+    }
+
+    /// Materialize the installed solvables for the current knobs.
+    ///
+    /// Rebuilds from scratch when the knobs or the recorded entries changed, so
+    /// a second resolve with the same state interns nothing new.
+    fn materialize_installed(&mut self) {
+        let knobs = InstalledKnobs {
+            with_bdeps: self.with_bdeps,
+        };
+        if self.materialized == Some((knobs, self.installed_entries.len())) {
+            return;
+        }
+        for sid in std::mem::take(&mut self.installed_solvables) {
+            let name = self.pool.solvable_name(sid);
+            if let Some(list) = self.candidates.get_mut(&name) {
+                list.retain(|&s| s != sid);
+            }
+        }
+        self.favored.clear();
+        self.locked.clear();
+        let entries = self.installed_entries.clone();
+        for entry in &entries {
+            self.materialize_entry(entry);
+        }
+        self.materialized = Some((knobs, self.installed_entries.len()));
+    }
+
+    /// Build the installed solvable for one recorded package, if the model
+    /// keeps one.
+    fn materialize_entry(&mut self, entry: &InstalledEntry) {
+        let package = &entry.package;
+        let cpv = Cpv {
+            cpn: package.cpn,
+            version: package.version.clone(),
+        };
+        let (name_id, deps, slot, subslot, repo_name) = match self.repo_solvable(&cpv) {
+            Some((name_id, sid)) => {
+                let meta = self.pool.resolve_solvable(sid);
+                (
                     name_id,
-                    Candidate {
-                        cpv,
+                    meta.dependencies.clone(),
+                    meta.slot,
+                    meta.subslot,
+                    meta.repo,
+                )
+            }
+            None => {
+                let facts = entry.facts.as_ref();
+                (
+                    self.pool.intern_name(PackageName {
+                        cpn: package.cpn,
                         slot: package.slot,
-                        subslot: None,
-                        repo: None,
-                        dependencies: PackageDeps::default(),
-                        desired_use,
-                    },
-                );
-                self.candidates.entry(name_id).or_default().push(sid);
-                self.dependencies.insert(
-                    sid,
-                    KnownDependencies {
-                        requirements: Vec::new(),
-                        constrains: Vec::new(),
-                    },
-                );
-                (name_id, sid)
+                    }),
+                    facts.map(|f| f.deps.clone()).unwrap_or_default(),
+                    package.slot,
+                    facts.and_then(|f| f.subslot),
+                    facts.and_then(|f| f.repo),
+                )
             }
         };
+        let kept = kept_deps(&deps, self.with_bdeps);
+        let sid = self.intern_installed(
+            entry,
+            kept,
+            Some(InstalledLocation {
+                name_id,
+                slot,
+                subslot,
+                repo: repo_name,
+            }),
+        );
         match package.policy {
             InstalledPolicy::Favor => {
                 self.favored.insert(name_id, sid);
@@ -1397,13 +1408,84 @@ impl PortageDependencyProvider {
         }
     }
 
-    /// Newest first, so the solver prefers newer versions.
+    /// Intern an installed solvable for `entry` with `deps`, convert its
+    /// dependency tree, and register it as an installed candidate.
+    fn intern_installed(
+        &mut self,
+        entry: &InstalledEntry,
+        deps: PackageDeps,
+        location: Option<InstalledLocation>,
+    ) -> SolvableId {
+        let package = &entry.package;
+        let location = location.unwrap_or_else(|| InstalledLocation {
+            name_id: self.pool.intern_name(PackageName {
+                cpn: package.cpn,
+                slot: package.slot,
+            }),
+            slot: package.slot,
+            subslot: None,
+            repo: None,
+        });
+        let name_id = location.name_id;
+        let slot_list = self.cpn_slots.entry(package.cpn).or_default();
+        if !slot_list.contains(&name_id) {
+            slot_list.push(name_id);
+        }
+        let mut desired_use = UseConfig::new();
+        for flag in &package.active_use {
+            desired_use.enable(*flag);
+        }
+        let sid = self.pool.intern_solvable(
+            name_id,
+            Candidate {
+                cpv: Cpv {
+                    cpn: package.cpn,
+                    version: package.version.clone(),
+                },
+                slot: location.slot,
+                subslot: location.subslot,
+                repo: location.repo,
+                dependencies: deps.clone(),
+                desired_use,
+            },
+        );
+        self.candidates.entry(name_id).or_default().push(sid);
+        self.installed_solvables.insert(sid);
+        self.convert_solvable(sid, deps);
+        sid
+    }
+
+    /// Newest first; at the same version the installed solvable wins so a
+    /// kept package keeps its runtime-only dependency set.
     fn sort_solvables(&self, solvables: &mut [SolvableId]) {
         solvables.sort_by(|a, b| {
             let va = &self.pool.resolve_solvable(*a).cpv.version;
             let vb = &self.pool.resolve_solvable(*b).cpv.version;
-            vb.cmp(va)
+            vb.cmp(va).then_with(|| {
+                let ia = self.installed_solvables.contains(a);
+                let ib = self.installed_solvables.contains(b);
+                ib.cmp(&ia)
+            })
         });
+    }
+
+    /// Order each recorded slot union newest slot first.
+    ///
+    /// `slots_for` is ascending, so reversing puts the newest slot first. A
+    /// favored or locked slot moves back to the front unless the caller asked
+    /// for the newest slot, matching pubgrub's installed-branch preference.
+    fn order_slot_unions(&mut self) {
+        for &union in &self.slot_unions {
+            let mut sets = self.pool.resolve_version_set_union(union).to_vec();
+            sets.reverse();
+            if !self.prefer_newest_slot {
+                sets.sort_by_key(|vs| {
+                    let name = self.pool.version_set_name(*vs);
+                    !(self.favored.contains_key(&name) || self.locked.contains_key(&name))
+                });
+            }
+            self.pool.set_version_set_union(union, sets);
+        }
     }
 
     /// The plan entry for a solved solvable, unless it is a synthetic one.
@@ -1433,7 +1515,15 @@ impl PortageDependencyProvider {
 
 impl SolverTrait for PortageDependencyProvider {
     fn add_installed(&mut self, pkg: InstalledPackage) {
-        self.add_installed_package(pkg);
+        self.record_installed(pkg);
+    }
+
+    fn set_with_bdeps(&mut self, on: bool) {
+        self.with_bdeps = on;
+    }
+
+    fn set_prefer_newest_slot(&mut self, on: bool) {
+        self.prefer_newest_slot = on;
     }
 
     fn set_prefer_update(&mut self, on: bool) {
@@ -1441,6 +1531,8 @@ impl SolverTrait for PortageDependencyProvider {
     }
 
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {
+        self.materialize_installed();
+        self.order_slot_unions();
         let requirements: Vec<ConditionalRequirement> = targets
             .iter()
             .map(|target| self.intern_target(target))
@@ -1471,6 +1563,13 @@ impl SolverTrait for PortageDependencyProvider {
             .iter()
             .filter_map(|&sid| self.selected(sid))
             .collect();
+        debug_assert!(
+            {
+                let mut seen = HashSet::new();
+                selected.iter().all(|p| seen.insert((p.cpn, p.slot)))
+            },
+            "one solvable per name means no two selected packages share (cpn, slot)"
+        );
         let graph: Vec<portage_solver::DepEdge> = self
             .dependency_graph(&solution)
             .into_iter()
@@ -1747,6 +1846,29 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
 }
 
 // --- helpers ---
+
+/// The dependency classes a kept installed package still lists
+///
+/// Runtime classes always; DEPEND/BDEPEND only under `--with-bdeps`, matching
+/// pubgrub's `kept_build_deps` (which `prefer_update` also opens, a knob with
+/// its own meaning in pubgrub's `--deep` handling).
+fn kept_deps(deps: &PackageDeps, with_bdeps: bool) -> PackageDeps {
+    PackageDeps {
+        depend: if with_bdeps {
+            deps.depend.clone()
+        } else {
+            Vec::new()
+        },
+        rdepend: deps.rdepend.clone(),
+        bdepend: if with_bdeps {
+            deps.bdepend.clone()
+        } else {
+            Vec::new()
+        },
+        pdepend: deps.pdepend.clone(),
+        idepend: deps.idepend.clone(),
+    }
+}
 
 /// Extract the slot and sub-slot from a [`Dep`]'s slot dependency
 ///
