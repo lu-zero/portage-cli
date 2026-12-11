@@ -2101,3 +2101,23 @@ fn resolving_twice_does_not_intern_installed_twice() {
     SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
     assert_eq!(provider.pool.solvables.len(), solvables);
 }
+
+#[test]
+fn missing_hard_dep_is_reported_and_solving_continues() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/missing").unwrap())],
+        ..PackageDeps::default()
+    }));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "foo"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert!(
+        plan.dropped_deps
+            .iter()
+            .any(|d| d.cpn == Cpn::new("dev-libs", "missing")),
+        "{:?}",
+        plan.dropped_deps
+    );
+}

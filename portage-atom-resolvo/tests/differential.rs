@@ -465,6 +465,41 @@ fn differential_blockers() {
 }
 
 #[test]
+fn differential_dropped_hard_dep() {
+    let scenario = Scenario::new("missing hard dep")
+        .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep("dev-libs/missing")]))
+        .target(any("app-misc/foo"));
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            plan.dropped_deps
+                .iter()
+                .any(|d| d.cpn == cpn("dev-libs/missing")),
+            "{:?}",
+            plan.dropped_deps
+        );
+    }
+}
+
+#[test]
+fn differential_or_branch_unknown_is_dropped() {
+    let scenario = Scenario::new("|| with an unknown branch")
+        .package(pkg("dev-libs/b-1.0", "0"))
+        .package(pkg("app-misc/foo-1.0", "0").deps(vec![DepEntry::AnyOf(vec![
+            dep("dev-libs/a"),
+            dep("dev-libs/b"),
+        ])]))
+        .target(any("app-misc/foo"));
+    let plan = scenario.resolvo().unwrap();
+    assert!(plan.selected.iter().any(|p| p.cpn.package == "b"));
+    assert!(
+        plan.dropped_deps.iter().any(|d| d.cpn == cpn("dev-libs/a")),
+        "{:?}",
+        plan.dropped_deps
+    );
+}
+
+#[test]
 fn differential_unsat() {
     Scenario::new("missing target version")
         .package(pkg("app-misc/foo-1.0", "0"))

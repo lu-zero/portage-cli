@@ -13,8 +13,9 @@ use portage_atom::{
     Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDepKind, Version,
 };
 use portage_solver::{
-    DepClass, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps, PackageRepository, Plan,
-    SelectedPackage, SolveError, Solver as SolverTrait, TargetSpec, UseConfig, UseFlagState,
+    DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
+    PackageRepository, Plan, SelectedPackage, SolveError, Solver as SolverTrait, TargetSpec,
+    UseConfig, UseFlagState,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
@@ -1629,6 +1630,11 @@ impl SolverTrait for PortageDependencyProvider {
             selected,
             graph,
             install_order,
+            dropped_deps: self
+                .dropped_cpns
+                .iter()
+                .map(|&cpn| DroppedDep { cpn })
+                .collect(),
             ..Plan::default()
         })
     }
