@@ -544,6 +544,36 @@ fn differential_rebuild_tree_expands_build_deps() {
 }
 
 #[test]
+fn differential_installed_favor_rebuild_tree() {
+    let scenario = Scenario::new("installed Favor under rebuild_tree")
+        .package(pkg("dev-build/tool-1.0", "0"))
+        .package(pkg("dev-libs/runtime-1.0", "0"))
+        .package(
+            pkg("app-misc/app-1.0", "0")
+                .rdepend(vec![dep("dev-libs/runtime")])
+                .bdepend(vec![dep("dev-build/tool")]),
+        )
+        .installed("app-misc/app-1.0", "0", InstalledPolicy::Favor)
+        .rebuild_tree(true)
+        .target(any("app-misc/app"))
+        .expect_divergence(
+            "pubgrub keeps the installed version (runtime deps only) under rebuild_tree; resolvo rebuilds the full closure",
+        );
+    scenario.run();
+    let selects = |plan: &Plan, name: &str| plan.selected.iter().any(|p| p.cpn.package == name);
+    let pubgrub = scenario.pubgrub().unwrap();
+    let resolvo = scenario.resolvo().unwrap();
+    assert!(
+        !selects(&pubgrub, "tool"),
+        "pubgrub keeps the installed twin"
+    );
+    assert!(
+        selects(&resolvo, "tool"),
+        "resolvo expands the rebuild closure"
+    );
+}
+
+#[test]
 fn differential_dropped_hard_dep() {
     let scenario = Scenario::new("missing hard dep")
         .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep("dev-libs/missing")]))
