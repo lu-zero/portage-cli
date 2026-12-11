@@ -1282,3 +1282,43 @@ fn use_dep_upgrade_to_for_installed_target() {
         "upgrade_to names the newer version"
     );
 }
+
+#[test]
+fn differential_kept_twin_does_not_reference_decision_nodes() {
+    // ssl is ceded globally, but the kept installed twin is reduced with its
+    // built USE (off), so it must not pull the decision node or its dep.
+    let scenario = Scenario::new("kept twin ignores ceded flags")
+        .package(pkg("dev-libs/b-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").iuse(&["ssl"]).rdepend(vec![
+            DepEntry::UseConditional {
+                flag: "ssl".into(),
+                negate: false,
+                children: vec![dep("dev-libs/b")],
+            },
+        ]))
+        .installed_full(InstalledPackage {
+            cpn: cpn("app-misc/a"),
+            version: Version::parse("1.0").unwrap(),
+            slot: Some("0".into()),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec!["ssl".into()],
+            blockers: vec![],
+        })
+        .cede("ssl", true)
+        .target(any("app-misc/a"))
+        .expect_divergence(
+            "pubgrub cedes ssl on the kept Favor package; resolvo's kept twin is fixed by active_use",
+        );
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert!(
+        plan.ceded_flags.is_empty(),
+        "a kept twin must not reference decision nodes: {:?}",
+        plan.ceded_flags
+    );
+    assert!(
+        !plan.selected.iter().any(|p| p.cpn.package == "b"),
+        "a kept twin must not pull a ceded-flag dep"
+    );
+}
