@@ -1968,3 +1968,37 @@ fn differential_host_use_dep_gates_satisfaction() {
         }
     }
 }
+
+#[test]
+fn differential_host_owner_routing_follows_with_bdeps() {
+    // A package built for the host routes its own deps to the host only
+    // under --with-bdeps; otherwise pubgrub falls back to the broot-filtered
+    // path and stamps them on the target sysroot.
+    for with_bdeps in [false, true] {
+        let scenario = Scenario::new("host-owner routing follows with_bdeps")
+            .package(pkg("dev-build/b-1.0", "0").rdepend(vec![dep("sys-libs/c")]))
+            .package(pkg("sys-libs/c-1.0", "0"))
+            .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+            .cross(true)
+            .with_bdeps(with_bdeps)
+            .target(any("app-misc/a"))
+            .compare_roots();
+        scenario.run();
+        let expected = if with_bdeps {
+            portage_solver::MergeRoot::Host
+        } else {
+            portage_solver::MergeRoot::Target
+        };
+        for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+            let root = keys_with_root(&plan)
+                .into_iter()
+                .find(|(cpn, _, _, _)| cpn == "sys-libs/c")
+                .map(|(_, _, _, root)| root);
+            assert_eq!(
+                root,
+                Some(expected),
+                "with_bdeps={with_bdeps}: c root: {plan:?}"
+            );
+        }
+    }
+}
