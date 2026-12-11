@@ -92,6 +92,10 @@ struct ConvertContext<'a> {
     gates: Vec<VersionSetId>,
     /// Depth inside `|| ( )`, whose selected alternative is not recorded
     opaque_branch: usize,
+    /// Host (BROOT) packages that satisfy an edge without being built
+    host_installed: &'a [InstalledPackage],
+    /// Whether the current class's edges are host-filtered
+    host_filter: bool,
 }
 
 /// A guard literal in a `REQUIRED_USE` context
@@ -217,12 +221,6 @@ pub struct PortageDependencyProvider {
     host_solvables: Vec<SolvableId>,
     /// Host-root names already mirrored
     host_mirrored: HashSet<NameId>,
-    /// Solvable standing for a caller-registered host package
-    host_provided: HashSet<SolvableId>,
-    /// The favored host-provided solvable per host name
-    host_favored: HashMap<NameId, SolvableId>,
-    /// Host packages already materialized
-    host_materialized: usize,
     /// The mode the dependency trees were last converted under
     conversion: Option<ConversionMode>,
     /// Unions over a CPN's slots, reordered once the installed set is known
@@ -248,6 +246,10 @@ struct InstalledLocation {
 struct ConversionMode {
     cross: bool,
     rdeps: bool,
+    with_bdeps: bool,
+    prefer_update: bool,
+    rebuild_tree: bool,
+    hosts: usize,
 }
 
 /// Knobs that change the dependency set of a kept installed solvable.
@@ -478,12 +480,13 @@ impl PortageDependencyProvider {
             real_solvables,
             host_solvables: Vec::new(),
             host_mirrored: HashSet::new(),
-            host_provided: HashSet::new(),
-            host_favored: HashMap::new(),
-            host_materialized: 0,
             conversion: Some(ConversionMode {
                 cross: false,
                 rdeps: false,
+                with_bdeps: false,
+                prefer_update: false,
+                rebuild_tree: false,
+                hosts: 0,
             }),
             slot_unions: Vec::new(),
             xof_counter: 0,
@@ -514,6 +517,9 @@ impl PortageDependencyProvider {
         let owner = self.pool.name_root(self.pool.solvable_name(sid));
         let kept = self.installed_solvables.contains(&sid);
         let (cross, rdeps) = (self.cross_active, self.root_deps_rdeps);
+        let (with_bdeps, rebuild_tree, prefer_update) =
+            (self.with_bdeps, self.rebuild_tree, self.prefer_update);
+        let host_installed = self.host_installed.as_slice();
 
         let mut ctx = ConvertContext {
             pool: &mut self.pool,
@@ -532,13 +538,19 @@ impl PortageDependencyProvider {
             gated_blockers: Vec::new(),
             gates: Vec::new(),
             opaque_branch: 0,
+            host_installed,
+            host_filter: false,
         };
         for (class, entries) in pkg_deps.iter_classes() {
-            let routed = route_root(cross, rdeps, owner, class, kept);
-            let Some(dep_root) = routed else {
+            let Some(route) = route_root(cross, rdeps, owner, class, kept, with_bdeps) else {
                 continue;
             };
-            ctx.dep_root = dep_root;
+            ctx.dep_root = route.root;
+            ctx.host_filter = match route.host_filter {
+                HostFilter::None => false,
+                HostFilter::Always => !rebuild_tree,
+                HostFilter::UnlessDeep => !rebuild_tree && !prefer_update,
+            };
             Self::convert_deps(entries, &mut ctx, &mut requirements);
         }
         if let Some(ru) = &required_use {
@@ -884,6 +896,12 @@ impl PortageDependencyProvider {
         for entry in entries {
             match entry {
                 DepEntry::Atom(dep) => {
+                    if ctx.host_filter
+                        && dep.blocker.is_none()
+                        && host_satisfied(dep, ctx.use_config, ctx.host_installed)
+                    {
+                        continue;
+                    }
                     Self::convert_atom(dep, ctx, requirements);
                 }
                 DepEntry::UseConditional {
@@ -906,7 +924,9 @@ impl PortageDependencyProvider {
                         };
                         let mut cond_reqs = Vec::new();
                         ctx.gates.push(if *negate { fd.off_vs } else { fd.on_vs });
+                        let host_filter = std::mem::replace(&mut ctx.host_filter, false);
                         Self::convert_deps(children, ctx, &mut cond_reqs);
+                        ctx.host_filter = host_filter;
                         ctx.gates.pop();
                         for mut req in cond_reqs {
                             req.condition = Some(cond_id);
@@ -917,7 +937,9 @@ impl PortageDependencyProvider {
                         let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
+                            let host_filter = std::mem::replace(&mut ctx.host_filter, false);
                             Self::convert_deps(children, ctx, requirements);
+                            ctx.host_filter = host_filter;
                         }
                     }
                 }
@@ -1069,6 +1091,15 @@ impl PortageDependencyProvider {
         ctx: &mut ConvertContext<'_>,
         requirements: &mut Vec<ConditionalRequirement>,
     ) {
+        // A branch the host already satisfies makes the whole group satisfied.
+        if ctx.host_filter
+            && alternatives
+                .iter()
+                .any(|alt| entry_host_satisfied(alt, ctx.use_config, ctx.host_installed))
+        {
+            return;
+        }
+        let host_filter = std::mem::replace(&mut ctx.host_filter, false);
         let mut vs_ids = Vec::new();
 
         for alt in alternatives {
@@ -1224,6 +1255,7 @@ impl PortageDependencyProvider {
                 requirement: Requirement::Union(union_id),
             });
         }
+        ctx.host_filter = host_filter;
     }
 
     /// Intern a root requirement for use in [`resolvo::Problem`]
@@ -1428,9 +1460,6 @@ impl PortageDependencyProvider {
 
         let mut present: Vec<Present<'_>> = Vec::with_capacity(solution.len() + retained.len());
         for &sid in solution {
-            if self.host_provided.contains(&sid) {
-                continue;
-            }
             let meta = self.pool.resolve_solvable(sid);
             present.push(Present {
                 cpn: meta.cpv.cpn,
@@ -1762,7 +1791,6 @@ impl PortageDependencyProvider {
     fn refresh_cross(&mut self) {
         if self.cross_active {
             self.mirror_host_names();
-            self.materialize_host_installed();
         }
         self.convert_all();
     }
@@ -1812,64 +1840,15 @@ impl PortageDependencyProvider {
         }
     }
 
-    /// Materialize the caller-registered host packages as favored solvables
-    ///
-    /// A host package is present on BROOT, not part of the plan: when the solver
-    /// selects it the plan output drops it. It is a preference, not a lock, so a
-    /// version range it cannot satisfy still builds the package.
-    fn materialize_host_installed(&mut self) {
-        while self.host_materialized < self.host_installed.len() {
-            let pkg = self.host_installed[self.host_materialized].clone();
-            self.host_materialized += 1;
-            let name_id = self.pool.intern_name_at(
-                PackageName {
-                    cpn: pkg.cpn,
-                    slot: pkg.slot,
-                },
-                MergeRoot::Host,
-            );
-            let slot_list = self
-                .cpn_slots
-                .entry((pkg.cpn, MergeRoot::Host))
-                .or_default();
-            if !slot_list.contains(&name_id) {
-                slot_list.push(name_id);
-            }
-            let mut desired_use = UseConfig::new();
-            for flag in &pkg.active_use {
-                desired_use.enable(*flag);
-            }
-            for flag in &pkg.iuse {
-                if !pkg.active_use.contains(flag) {
-                    desired_use.disable(*flag);
-                }
-            }
-            let sid = self.pool.intern_solvable(
-                name_id,
-                Candidate {
-                    cpv: Cpv {
-                        cpn: pkg.cpn,
-                        version: pkg.version.clone(),
-                    },
-                    slot: pkg.slot,
-                    subslot: None,
-                    repo: None,
-                    dependencies: PackageDeps::default(),
-                    desired_use,
-                    required_use: None,
-                },
-            );
-            self.candidates.entry(name_id).or_default().push(sid);
-            self.host_provided.insert(sid);
-            self.host_favored.insert(name_id, sid);
-        }
-    }
-
     /// Reconvert every reachable solvable when the cross mode changed
     fn convert_all(&mut self) {
         let mode = ConversionMode {
             cross: self.cross_active,
             rdeps: self.cross_active && self.root_deps_rdeps,
+            with_bdeps: self.with_bdeps,
+            prefer_update: self.prefer_update,
+            rebuild_tree: self.rebuild_tree,
+            hosts: self.host_installed.len(),
         };
         if self.conversion == Some(mode) {
             return;
@@ -2070,9 +2049,6 @@ impl PortageDependencyProvider {
 
     /// The plan entry for a solved solvable, unless it is a synthetic one.
     fn selected(&self, sid: SolvableId) -> Option<SelectedPackage> {
-        if self.host_provided.contains(&sid) {
-            return None;
-        }
         let meta = self.pool.resolve_solvable(sid);
         if meta.cpv.cpn.category == INTERNAL_CATEGORY {
             return None;
@@ -2656,11 +2632,7 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
                 .get(key)
                 .map(|d| if d.prefer { d.on } else { d.off }),
             None => (!self.prefer_update && !self.target_names.contains(&name))
-                .then(|| {
-                    self.host_favored
-                        .get(&name)
-                        .or_else(|| self.favored.get(&name))
-                })
+                .then(|| self.favored.get(&name))
                 .flatten()
                 .copied(),
         };
@@ -2714,31 +2686,121 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
 
 // --- helpers ---
 
+/// Where a dependency class resolves, and whether host satisfaction filters it
+#[derive(Clone, Copy)]
+struct Route {
+    root: MergeRoot,
+    host_filter: HostFilter,
+}
+
+/// How a class's edges are filtered against the packages present on the host
+#[derive(Clone, Copy)]
+enum HostFilter {
+    /// Not filtered
+    None,
+    /// Filtered unless a deep update keeps satisfied build edges
+    UnlessDeep,
+    /// Always filtered
+    Always,
+}
+
 /// Which merge root a dependency class of `owner` resolves against
 ///
-/// Cross builds route runtime classes to the target sysroot and build classes
-/// to the host; `--root-deps=rdeps` drops a target package's `DEPEND`. A kept
-/// installed package lists runtime deps only, so its build classes stay on the
-/// target. Native solves have a single root.
+/// Mirrors pubgrub's `compute_dependencies`: cross builds route runtime
+/// classes to the target sysroot and build classes to the host, while a host
+/// owner only fans out to the host under `--with-bdeps`. Without it (and in a
+/// native solve) the broot-filtered path applies: runtime deps stay on the
+/// target and build deps are dropped when the host already satisfies them.
 fn route_root(
     cross: bool,
     rdeps: bool,
     owner: MergeRoot,
     class: DepClass,
     kept: bool,
-) -> Option<MergeRoot> {
-    if !cross {
-        return Some(MergeRoot::Target);
+    with_bdeps: bool,
+) -> Option<Route> {
+    if cross && owner == MergeRoot::Target {
+        return match class {
+            DepClass::Depend => (!rdeps).then_some(Route {
+                root: MergeRoot::Target,
+                host_filter: HostFilter::None,
+            }),
+            DepClass::Rdepend | DepClass::Pdepend => Some(Route {
+                root: MergeRoot::Target,
+                host_filter: HostFilter::None,
+            }),
+            DepClass::Bdepend if kept => None,
+            DepClass::Bdepend | DepClass::Idepend => Some(Route {
+                root: MergeRoot::Host,
+                host_filter: HostFilter::Always,
+            }),
+        };
     }
-    if owner == MergeRoot::Host {
-        return Some(MergeRoot::Host);
+    if cross && owner == MergeRoot::Host && with_bdeps {
+        return Some(Route {
+            root: MergeRoot::Host,
+            host_filter: match class {
+                DepClass::Bdepend | DepClass::Idepend => HostFilter::Always,
+                _ => HostFilter::None,
+            },
+        });
     }
     match class {
-        DepClass::Depend => (!rdeps).then_some(MergeRoot::Target),
-        DepClass::Rdepend | DepClass::Pdepend => Some(MergeRoot::Target),
-        DepClass::Idepend => Some(MergeRoot::Host),
-        DepClass::Bdepend if kept => None,
-        DepClass::Bdepend => Some(MergeRoot::Host),
+        DepClass::Rdepend | DepClass::Pdepend => Some(Route {
+            root: MergeRoot::Target,
+            host_filter: HostFilter::None,
+        }),
+        DepClass::Depend | DepClass::Bdepend => Some(Route {
+            root: MergeRoot::Target,
+            host_filter: HostFilter::UnlessDeep,
+        }),
+        DepClass::Idepend => Some(Route {
+            root: MergeRoot::Target,
+            host_filter: if kept {
+                HostFilter::None
+            } else {
+                HostFilter::UnlessDeep
+            },
+        }),
+    }
+}
+
+/// Whether the host already satisfies `dep`, so its edge can be dropped
+///
+/// The host instance must be present at the dep's slot, accept the version
+/// range, and satisfy every atom USE-dependency (PMS 8.3).
+fn host_satisfied(dep: &Dep, _parent_use: &UseConfig, host_installed: &[InstalledPackage]) -> bool {
+    let (slot, _) = extract_slot(dep);
+    let (op, version) = dep_op_version(dep);
+    host_installed.iter().any(|entry| {
+        entry.cpn == dep.cpn
+            && slot.is_none_or(|s| entry.slot == Some(s))
+            && version_matches(&entry.version, &op, dep.glob, &version)
+    })
+}
+
+/// Whether the host already satisfies a whole dependency entry
+///
+/// A USE conditional is a solver decision, never "already on the host"; a
+/// `||` group is satisfied when any branch is, as pubgrub's choice virtual.
+fn entry_host_satisfied(
+    entry: &DepEntry,
+    parent_use: &UseConfig,
+    host_installed: &[InstalledPackage],
+) -> bool {
+    match entry {
+        DepEntry::Atom(dep) => {
+            dep.blocker.is_none() && host_satisfied(dep, parent_use, host_installed)
+        }
+        DepEntry::AllOf(children) => children
+            .iter()
+            .all(|child| entry_host_satisfied(child, parent_use, host_installed)),
+        DepEntry::AnyOf(children) => children
+            .iter()
+            .any(|child| entry_host_satisfied(child, parent_use, host_installed)),
+        DepEntry::UseConditional { .. } | DepEntry::ExactlyOneOf(_) | DepEntry::AtMostOneOf(_) => {
+            false
+        }
     }
 }
 

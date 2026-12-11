@@ -1906,3 +1906,21 @@ fn differential_cross_target_build_pulls_unsatisfied_bdepend_even_if_target_alre
         );
     }
 }
+
+#[test]
+fn differential_native_host_installed_satisfies_bdepend() {
+    // Native (single root): BROOT is the same machine, so an installed host
+    // package satisfies a BDEPEND edge just as it does in a cross build.
+    let scenario = Scenario::new("native host-satisfied BDEPEND is not built")
+        .package(pkg("dev-build/b-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+        .host_installed("dev-build/b-1.0", "0")
+        .target(any("app-misc/a"));
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(
+            !keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b"),
+            "a native host-satisfied BDEPEND must not be built"
+        );
+    }
+}
