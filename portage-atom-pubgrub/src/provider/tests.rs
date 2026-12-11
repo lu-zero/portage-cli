@@ -1099,6 +1099,89 @@ fn or_group_prefers_installed_alternative() {
     );
 }
 
+/// Resolve `app-misc/consumer`, whose DEPEND is `depend`, against a repo holding `present`.
+fn resolve_or_group(
+    depend: &str,
+    present: &[&str],
+) -> (
+    PortageDependencyProvider,
+    SelectedDependencies<PortagePackage, Version>,
+) {
+    let mut repo = InMemoryRepository::new();
+    for cpv in present {
+        repo.add_version(
+            portage_atom::Cpv::parse(cpv).unwrap(),
+            Some(Interned::intern("0")),
+            None,
+            empty_deps(),
+        );
+    }
+    repo.add_version(
+        portage_atom::Cpv::parse("app-misc/consumer-1.0").unwrap(),
+        Some(Interned::intern("0")),
+        None,
+        PackageDeps {
+            depend: (DepEntry::parse(depend).unwrap()).into(),
+            ..empty_deps()
+        },
+    );
+    repo.set_use_config(UseConfig::new());
+    let mut provider = PortageDependencyProvider::new(repo);
+    let consumer = PortagePackage::slotted(
+        Cpn::parse("app-misc/consumer").unwrap(),
+        Interned::intern("0"),
+    );
+    let solution = provider
+        .resolve_targets(vec![(consumer, PortageVersionSet::any())])
+        .unwrap();
+    (provider, solution)
+}
+
+fn selects(solution: &SelectedDependencies<PortagePackage, Version>, cpn: &str) -> bool {
+    solution
+        .get(&PortagePackage::slotted(
+            Cpn::parse(cpn).unwrap(),
+            Interned::intern("0"),
+        ))
+        .is_some()
+}
+
+// net-analyzer/nsca's `|| ( net-analyzer/icinga net-analyzer/nagios )` after icinga left the
+// tree: the unknown branch must not win the group as an empty branch.
+#[test]
+fn or_group_skips_an_unknown_first_branch() {
+    let (provider, solution) =
+        resolve_or_group("|| ( dev-libs/gone dev-libs/here )", &["dev-libs/here-1.0"]);
+    assert!(selects(&solution, "dev-libs/here"));
+    let dropped = provider
+        .dropped_deps()
+        .iter()
+        .find(|d| d.package.cpn().package.as_str() == "gone")
+        .expect("the unknown branch is still reported");
+    assert!(!dropped.alternatives.is_empty());
+}
+
+#[test]
+fn or_group_skips_an_all_of_branch_with_an_unknown_member() {
+    let (_, solution) = resolve_or_group(
+        "|| ( ( dev-libs/gone dev-libs/partner ) dev-libs/here )",
+        &["dev-libs/partner-1.0", "dev-libs/here-1.0"],
+    );
+    assert!(selects(&solution, "dev-libs/here"));
+    assert!(!selects(&solution, "dev-libs/partner"));
+}
+
+#[test]
+fn or_group_with_every_branch_unknown_is_dropped_not_fatal() {
+    let (provider, _) = resolve_or_group("|| ( dev-libs/gone dev-libs/lost )", &[]);
+    assert!(
+        provider
+            .dropped_deps()
+            .iter()
+            .any(|d| d.package.cpn().package.as_str() == "gone" && d.alternatives.is_empty())
+    );
+}
+
 #[test]
 fn complete_or_groups_do_not_create_dropped_dependencies() {
     let mut repo = InMemoryRepository::new();

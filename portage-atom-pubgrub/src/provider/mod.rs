@@ -775,10 +775,12 @@ impl PortageDependencyProvider {
         let mut dropped_parents = Vec::new();
         if needs_filtering {
             for (parent, data) in packages.iter_mut() {
+                let mut broken_branches: HashSet<Version> = HashSet::default();
                 for (parent_ver, vd) in data.versions.iter_mut() {
                     for class in &mut vd.by_class {
                         for (pkg, vs, _) in class.extract_if(.., |(pkg, _, _)| !known.contains(pkg))
                         {
+                            broken_branches.insert(parent_ver.clone());
                             let alternatives = or_alternatives
                                 .get(&pkg)
                                 .map(|alts| {
@@ -793,6 +795,13 @@ impl PortageDependencyProvider {
                             });
                         }
                     }
+                }
+                // A `||` branch that lost a dependency can't be satisfied, so it must not win the
+                // group as an empty branch. Keep it only when no intact branch is left.
+                if matches!(parent, PortagePackage::Choice { .. })
+                    && data.versions.keys().any(|v| !broken_branches.contains(v))
+                {
+                    data.versions.retain(|v| !broken_branches.contains(v));
                 }
             }
         }

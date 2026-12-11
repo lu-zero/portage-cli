@@ -38,6 +38,10 @@ impl<V> VersionMap<V> {
         }
     }
 
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Version) -> bool) {
+        self.0.retain(|(v, _)| keep(v));
+    }
+
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (&Version, &V)> {
         self.0.iter().map(|(v, d)| (v, d))
     }
