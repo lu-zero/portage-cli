@@ -22,6 +22,7 @@ resolvo = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+portage-atom-pubgrub = { workspace = true }
 
 [[bench]]
 name = "parsing"
