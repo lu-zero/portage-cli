@@ -16,7 +16,7 @@ use portage_atom::{
 use portage_solver::{
     CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
     PackageRepository, Plan, RequiredUse, SelectedPackage, SolveError, Solver as SolverTrait,
-    TargetSpec, UseConfig, UseFlagRequirement, UseFlagState,
+    TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, Violation,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, Dependencies,
@@ -70,7 +70,6 @@ struct FlagDecision {
 struct ConvertContext<'a> {
     pool: &'a mut PortagePool,
     cpn_slots: &'a mut HashMap<Cpn, Vec<NameId>>,
-    blocker_types: &'a mut HashMap<VersionSetId, Blocker>,
     rebuild_triggers: &'a mut HashSet<VersionSetId>,
     flag_decisions: &'a HashMap<(Cpn, Interned<DefaultInterner>), FlagDecision>,
     /// The package whose dependency tree is being converted
@@ -167,9 +166,6 @@ pub struct PortageDependencyProvider {
     dependencies: HashMap<SolvableId, KnownDependencies>,
     /// Map from unversioned CPN to all slotted NameIds known for that CPN
     cpn_slots: HashMap<Cpn, Vec<NameId>>,
-    /// Blocker type for each version set that came from a blocker dep
-    /// Only populated for `constrains` entries; absent means not a blocker.
-    blocker_types: HashMap<VersionSetId, Blocker>,
     /// Version sets that carry a `:=` slot operator (rebuild trigger)
     /// When the dependency's slot or sub-slot changes, the dependent
     /// package must be rebuilt.
@@ -247,7 +243,6 @@ impl PortageDependencyProvider {
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
         let dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
         let mut cpn_slots: HashMap<Cpn, Vec<NameId>> = HashMap::new();
-        let blocker_types: HashMap<VersionSetId, Blocker> = HashMap::new();
         let rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
         // Phase 1: intern all real solvables.
         let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
@@ -377,7 +372,6 @@ impl PortageDependencyProvider {
                         subslot: None,
                         repo: None,
                         use_constraints: vec![],
-                        inverted: false,
                     },
                 )
             };
@@ -396,7 +390,6 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo: None,
                     use_constraints: vec![],
-                    inverted: false,
                 },
             );
             let off_condition = pool.intern_condition(Condition::Requirement(off_vs));
@@ -423,7 +416,6 @@ impl PortageDependencyProvider {
             candidates,
             dependencies: dep_map,
             cpn_slots,
-            blocker_types,
             rebuild_triggers,
             flag_decisions,
             decision_names,
@@ -468,7 +460,6 @@ impl PortageDependencyProvider {
         let mut ctx = ConvertContext {
             pool: &mut self.pool,
             cpn_slots: &mut self.cpn_slots,
-            blocker_types: &mut self.blocker_types,
             rebuild_triggers: &mut self.rebuild_triggers,
             flag_decisions: &self.flag_decisions,
             cpn,
@@ -826,7 +817,7 @@ impl PortageDependencyProvider {
         for entry in entries {
             match entry {
                 DepEntry::Atom(dep) => {
-                    Self::convert_atom(dep, ctx, requirements, constrains);
+                    Self::convert_atom(dep, ctx, requirements);
                 }
                 DepEntry::UseConditional {
                     flag,
@@ -948,7 +939,6 @@ impl PortageDependencyProvider {
                 subslot: None,
                 repo: None,
                 use_constraints: vec![],
-                inverted: false,
             };
             let vs_id = ctx.pool.intern_version_set(name_id, constraint);
 
@@ -983,7 +973,6 @@ impl PortageDependencyProvider {
                 subslot: None,
                 repo: None,
                 use_constraints: vec![],
-                inverted: false,
             };
             let vs_id = ctx.pool.intern_version_set(name_id, constraint);
 
@@ -1044,23 +1033,17 @@ impl PortageDependencyProvider {
         dep: &Dep,
         ctx: &mut ConvertContext<'_>,
         requirements: &mut Vec<ConditionalRequirement>,
-        constrains: &mut Vec<VersionSetId>,
     ) {
+        // Blockers never constrain the solve: they are advisory and reported
+        // post-solve by `blocker_violations`, as pubgrub does.
+        if dep.blocker.is_some() {
+            return;
+        }
         let (slot, subslot) = extract_slot(dep);
         let repo = dep.repo;
         let use_constraints = resolve_use_deps(dep, ctx.use_config);
-        let blocker = dep.blocker;
-        let is_blocker = blocker.is_some();
         let is_rebuild_trigger = has_slot_equal_op(dep);
         let (op, version) = dep_op_version(dep);
-
-        // Helper: push a version set as a blocker constrain, recording its type.
-        let mut push_blocker = |vs_id: VersionSetId| {
-            constrains.push(vs_id);
-            if let Some(b) = blocker {
-                ctx.blocker_types.insert(vs_id, b);
-            }
-        };
 
         // Helper: record a version set as a rebuild trigger (`:=`).
         let mut mark_trigger = |vs_id: VersionSetId| {
@@ -1085,19 +1068,13 @@ impl PortageDependencyProvider {
                 subslot,
                 repo,
                 use_constraints,
-                inverted: is_blocker,
             };
             let vs_id = ctx.pool.intern_version_set(name_id, constraint);
             mark_trigger(vs_id);
-
-            if is_blocker {
-                push_blocker(vs_id);
-            } else {
-                requirements.push(ConditionalRequirement {
-                    condition: None,
-                    requirement: Requirement::Single(vs_id),
-                });
-            }
+            requirements.push(ConditionalRequirement {
+                condition: None,
+                requirement: Requirement::Single(vs_id),
+            });
         } else {
             // Unslotted dep — union over all known slots.
             let slot_names = ctx.cpn_slots.get(&dep.cpn);
@@ -1114,19 +1091,13 @@ impl PortageDependencyProvider {
                         subslot: None,
                         repo,
                         use_constraints,
-                        inverted: is_blocker,
                     };
                     let vs_id = ctx.pool.intern_version_set(name_id, constraint);
                     mark_trigger(vs_id);
-
-                    if is_blocker {
-                        push_blocker(vs_id);
-                    } else {
-                        requirements.push(ConditionalRequirement {
-                            condition: None,
-                            requirement: Requirement::Single(vs_id),
-                        });
-                    }
+                    requirements.push(ConditionalRequirement {
+                        condition: None,
+                        requirement: Requirement::Single(vs_id),
+                    });
                 }
                 Some(names) => {
                     let vs_ids: Vec<VersionSetId> = names
@@ -1141,7 +1112,6 @@ impl PortageDependencyProvider {
                                 subslot: None,
                                 repo,
                                 use_constraints: use_constraints.clone(),
-                                inverted: is_blocker,
                             };
                             ctx.pool.intern_version_set(name_id, constraint)
                         })
@@ -1151,11 +1121,7 @@ impl PortageDependencyProvider {
                         mark_trigger(vs_id);
                     }
 
-                    if is_blocker {
-                        for vs_id in vs_ids {
-                            push_blocker(vs_id);
-                        }
-                    } else if vs_ids.len() == 1 {
+                    if vs_ids.len() == 1 {
                         requirements.push(ConditionalRequirement {
                             condition: None,
                             requirement: Requirement::Single(vs_ids[0]),
@@ -1190,8 +1156,9 @@ impl PortageDependencyProvider {
         for alt in alternatives {
             match alt {
                 DepEntry::Atom(dep) => {
+                    // Blockers inside a group are branch-bound; only direct
+                    // blocker atoms are checked post-solve.
                     if dep.blocker.is_some() {
-                        Self::convert_atom(dep, ctx, &mut Vec::new(), constrains);
                         continue;
                     }
 
@@ -1214,7 +1181,6 @@ impl PortageDependencyProvider {
                             subslot,
                             repo: dep.repo,
                             use_constraints,
-                            inverted: false,
                         };
                         vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                     } else {
@@ -1230,7 +1196,6 @@ impl PortageDependencyProvider {
                                     subslot: None,
                                     repo: dep.repo,
                                     use_constraints: use_constraints.clone(),
-                                    inverted: false,
                                 };
                                 vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                             }
@@ -1311,7 +1276,6 @@ impl PortageDependencyProvider {
                         subslot: None,
                         repo: None,
                         use_constraints: vec![],
-                        inverted: false,
                     };
                     let vs_id = ctx.pool.intern_version_set(name_id, constraint);
 
@@ -1417,7 +1381,6 @@ impl PortageDependencyProvider {
                 subslot,
                 repo,
                 use_constraints,
-                inverted: false,
             };
             let vs_id = self.pool.intern_version_set(name_id, constraint);
             return ConditionalRequirement {
@@ -1438,7 +1401,6 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo,
                     use_constraints,
-                    inverted: false,
                 };
                 let vs_id = self.pool.intern_version_set(names[0], constraint);
                 ConditionalRequirement {
@@ -1459,7 +1421,6 @@ impl PortageDependencyProvider {
                             subslot: None,
                             repo,
                             use_constraints: use_constraints.clone(),
-                            inverted: false,
                         };
                         self.pool.intern_version_set(name_id, constraint)
                     })
@@ -1482,7 +1443,6 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo,
                     use_constraints,
-                    inverted: false,
                 };
                 let vs_id = self.pool.intern_version_set(name_id, constraint);
                 ConditionalRequirement {
@@ -1516,19 +1476,78 @@ impl PortageDependencyProvider {
         &self.pool.resolve_solvable(solvable).cpv
     }
 
-    /// Look up the blocker type (weak or strong) for a version-set that
-    /// was generated from a blocker dependency.
-    ///
-    /// Returns `None` for version-sets that are not blockers.
-    pub fn blocker_type(&self, vs_id: VersionSetId) -> Option<Blocker> {
-        self.blocker_types.get(&vs_id).copied()
-    }
-
     /// Check whether a version-set carries a `:=` slot operator,
     /// meaning the dependent package must be rebuilt when the
     /// dependency's slot or sub-slot changes.
     pub fn is_rebuild_trigger(&self, vs_id: VersionSetId) -> bool {
         self.rebuild_triggers.contains(&vs_id)
+    }
+
+    /// Post-solve blocker check: a blocker declared by a selected package or
+    /// by a retained installed one against any package present after the plan.
+    ///
+    /// Weak blockers exclude the declaring package instance itself; strong ones
+    /// do not. Branch-bound blockers (inside a group or USE conditional) are not
+    /// modelled.
+    pub fn blocker_violations(&self, solution: &[SolvableId]) -> Vec<Violation> {
+        let selected: HashSet<(Cpn, Option<Interned<DefaultInterner>>)> = solution
+            .iter()
+            .map(|&sid| {
+                let meta = self.pool.resolve_solvable(sid);
+                (meta.cpv.cpn, meta.slot)
+            })
+            .collect();
+        let retained: Vec<&InstalledEntry> = self
+            .installed_entries
+            .iter()
+            .filter(|entry| !selected.contains(&(entry.package.cpn, entry.package.slot)))
+            .collect();
+
+        let mut present: Vec<Present<'_>> = Vec::with_capacity(solution.len() + retained.len());
+        for &sid in solution {
+            let meta = self.pool.resolve_solvable(sid);
+            present.push(Present {
+                cpn: meta.cpv.cpn,
+                version: &meta.cpv.version,
+                slot: meta.slot,
+                desired_use: Some(&meta.desired_use),
+                active_use: &[],
+            });
+        }
+        for entry in &retained {
+            present.push(Present {
+                cpn: entry.package.cpn,
+                version: &entry.package.version,
+                slot: entry.package.slot,
+                desired_use: None,
+                active_use: &entry.package.active_use,
+            });
+        }
+
+        let mut violations = Vec::new();
+        let mut seen = HashSet::new();
+        for &sid in solution {
+            let meta = self.pool.resolve_solvable(sid);
+            let owner = Owner {
+                cpn: meta.cpv.cpn,
+                version: &meta.cpv.version,
+                slot: meta.slot,
+            };
+            for blocker in top_level_blockers(&meta.dependencies) {
+                push_blocker(&mut violations, &mut seen, &owner, blocker, &present);
+            }
+        }
+        for entry in &retained {
+            let owner = Owner {
+                cpn: entry.package.cpn,
+                version: &entry.package.version,
+                slot: entry.package.slot,
+            };
+            for blocker in &entry.package.blockers {
+                push_blocker(&mut violations, &mut seen, &owner, blocker, &present);
+            }
+        }
+        violations
     }
 
     /// The resolvo condition that holds when `flag` is enabled for `cpn`, if
@@ -2287,10 +2306,12 @@ impl SolverTrait for PortageDependencyProvider {
             .filter(|&sid| self.selected(sid).is_some())
             .collect();
         let use_flag_requirements = self.compute_use_flag_requirements(&real_selected, &decided);
+        let violations = self.blocker_violations(&solution);
         Ok(Plan {
             selected,
             graph,
             install_order,
+            violations,
             dropped_deps: self
                 .dropped_cpns
                 .iter()
@@ -2298,7 +2319,6 @@ impl SolverTrait for PortageDependencyProvider {
                 .collect(),
             ceded_flags,
             use_flag_requirements,
-            ..Plan::default()
         })
     }
 }
@@ -2543,22 +2563,12 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
             .copied()
             .filter(|&sid| {
                 let meta = self.pool.resolve_solvable(sid);
-                let mut matches = version_matches(
+                let matches = version_matches(
                     &meta.cpv.version,
                     &constraint.operator,
                     constraint.glob,
                     &constraint.version,
                 ) && slot_matches(meta, constraint);
-
-                // Blocker constrains store the *blocked* operator with
-                // `inverted = true`.  Flipping the match here means resolvo's
-                // own `inverse` flag (used for constrains) ends up forbidding
-                // candidates that *match* the blocker — exactly what we want.
-                // See [`VersionConstraint`] for the full explanation.
-                if constraint.inverted {
-                    matches = !matches;
-                }
-
                 if inverse { !matches } else { matches }
             })
             .collect()
@@ -2675,6 +2685,118 @@ fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
         return false;
     }
     true
+}
+
+/// A package present after the plan, as a blocker can match it.
+struct Present<'a> {
+    cpn: Cpn,
+    version: &'a Version,
+    slot: Option<Interned<DefaultInterner>>,
+    desired_use: Option<&'a UseConfig>,
+    active_use: &'a [Interned<DefaultInterner>],
+}
+
+impl Present<'_> {
+    /// Whether `flag` is enabled here: the solved policy for a selected
+    /// package, the VDB's recorded set for a retained installed one.
+    fn flag_enabled(&self, flag: Interned<DefaultInterner>) -> bool {
+        match self.desired_use {
+            Some(use_config) => matches!(use_config.get(flag), UseFlagState::Enabled),
+            None => self.active_use.contains(&flag),
+        }
+    }
+}
+
+/// The package declaring a blocker.
+struct Owner<'a> {
+    cpn: Cpn,
+    version: &'a Version,
+    slot: Option<Interned<DefaultInterner>>,
+}
+
+/// Whether `blocker` matches a package present after the plan.
+///
+/// PMS 8.3.2 compares the package identity, the version, the slot and
+/// `[flag]`/`[-flag]` USE deps; a sub-slot or repo pin on a blocker is ignored,
+/// as in pubgrub.
+fn blocker_matches(blocker: &Dep, present: &Present<'_>) -> bool {
+    if blocker.cpn != present.cpn {
+        return false;
+    }
+    let (op, version) = dep_op_version(blocker);
+    if !version_matches(present.version, &op, blocker.glob, &version) {
+        return false;
+    }
+    if let Some(SlotDep::Slot {
+        slot: Some(slot), ..
+    }) = &blocker.slot_dep
+        && present.slot != Some(slot.slot)
+    {
+        return false;
+    }
+    match &blocker.use_deps {
+        None => true,
+        Some(use_deps) => use_deps.iter().all(|ud| {
+            let enabled = present.flag_enabled(ud.flag);
+            match ud.kind {
+                UseDepKind::Enabled => enabled,
+                UseDepKind::Disabled => !enabled,
+                _ => true,
+            }
+        }),
+    }
+}
+
+/// Direct blocker atoms of a dependency tree; blockers nested in a group or a
+/// USE conditional are branch-bound and not modelled.
+fn top_level_blockers(deps: &PackageDeps) -> Vec<&Dep> {
+    fn walk<'a>(entries: &'a [DepEntry], out: &mut Vec<&'a Dep>) {
+        for entry in entries {
+            match entry {
+                DepEntry::Atom(dep) if dep.blocker.is_some() => out.push(dep),
+                DepEntry::AllOf(children) => walk(children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut blockers = Vec::new();
+    for (_, entries) in deps.iter_classes() {
+        walk(entries, &mut blockers);
+    }
+    blockers
+}
+
+/// Record one blocker hit, deduplicated on `(owner, atom)`.
+fn push_blocker(
+    violations: &mut Vec<Violation>,
+    seen: &mut HashSet<(String, String)>,
+    owner: &Owner<'_>,
+    blocker: &Dep,
+    present: &[Present<'_>],
+) {
+    let strong = blocker.blocker == Some(Blocker::Strong);
+    let hit = present.iter().any(|candidate| {
+        let is_self = !strong
+            && candidate.cpn == owner.cpn
+            && candidate.version == owner.version
+            && candidate.slot == owner.slot;
+        !is_self && blocker_matches(blocker, candidate)
+    });
+    if !hit {
+        return;
+    }
+    let pkg = match owner.slot {
+        Some(slot) => format!("{}:{}-{}", owner.cpn, slot, owner.version),
+        None => format!("{}-{}", owner.cpn, owner.version),
+    };
+    let atom = blocker.to_string();
+    if seen.insert((pkg.clone(), atom.clone())) {
+        violations.push(Violation::Blocker {
+            pkg,
+            blocker: atom,
+            strength: if strong { "strong(!!)" } else { "weak(!)" },
+        });
+    }
 }
 
 /// Check whether a dependency atom matches a concrete package version

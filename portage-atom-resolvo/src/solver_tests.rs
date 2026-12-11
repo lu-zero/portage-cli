@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::interner::Interned;
-use portage_atom::{Blocker, Cpn, Cpv, Dep, DepEntry, Version};
+use portage_atom::{Cpn, Cpv, Dep, DepEntry, Version};
 use resolvo::{DenseIndex, Problem, Solver, VersionSetId};
 
 use crate::{
@@ -368,7 +368,7 @@ fn solve_slot_star_matches_any_slot() {
 }
 
 #[test]
-fn blocker_types_recorded() {
+fn blocker_violations_are_advisory() {
     let mut repo = InMemoryRepository::new();
 
     // app-misc/foo-1.0 has a weak blocker on bar and a strong blocker on baz.
@@ -385,37 +385,36 @@ fn blocker_types_recorded() {
 
     let mut provider = PortageDependencyProvider::new(&repo);
 
-    let req = provider.intern_requirement(&Dep::parse("app-misc/foo").unwrap());
-    let problem = Problem::new().requirements(vec![req]);
+    let reqs = ["app-misc/foo", "dev-lib/bar", "dev-lib/baz"]
+        .into_iter()
+        .map(|atom| provider.intern_requirement(&Dep::parse(atom).unwrap()))
+        .collect();
+    let problem = Problem::new().requirements(reqs);
 
     let mut solver = Solver::new(provider);
     let solution = solver.solve(problem).unwrap();
 
-    // foo should be installed; bar and baz should be excluded by blockers.
-    assert_eq!(solution.len(), 1);
-    let cpv = solver.provider().package_cpv(solution[0]);
-    assert_eq!(cpv.to_string(), "app-misc/foo-1.0");
+    // Everything requested is installed: a blocker never fails the solve.
+    assert_eq!(solution.len(), 3);
 
-    // Verify the blocker types were recorded correctly.
-    let pool = solver.provider().pool();
-    let vs_count = pool.version_set_count();
-    let mut found_weak = false;
-    let mut found_strong = false;
-    for i in 0..vs_count {
-        let vs_id = VersionSetId::from_index(i);
-        if let Some(blocker) = solver.provider().blocker_type(vs_id) {
-            let constraint = pool.resolve_version_set(vs_id);
-            if constraint.cpn.package == "bar" {
-                assert_eq!(blocker, Blocker::Weak);
-                found_weak = true;
-            } else if constraint.cpn.package == "baz" {
-                assert_eq!(blocker, Blocker::Strong);
-                found_strong = true;
-            }
-        }
-    }
-    assert!(found_weak, "weak blocker for bar not found");
-    assert!(found_strong, "strong blocker for baz not found");
+    let violations = solver.provider().blocker_violations(&solution);
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert!(
+        violations.iter().any(|v| matches!(
+            v,
+            portage_solver::Violation::Blocker { strength: "weak(!)", blocker, .. }
+                if blocker.contains("dev-lib/bar")
+        )),
+        "{violations:?}"
+    );
+    assert!(
+        violations.iter().any(|v| matches!(
+            v,
+            portage_solver::Violation::Blocker { strength: "strong(!!)", blocker, .. }
+                if blocker.contains("dev-lib/baz")
+        )),
+        "{violations:?}"
+    );
 }
 
 #[test]
@@ -752,13 +751,9 @@ fn solve_solver_decided_flag_is_decided_per_package() {
 
 #[test]
 fn solve_solver_decided_flag_forced_on_by_conflict() {
-    // foo has ssl? ( openssl ) and !ssl? ( libressl ).
-    // openssl and libressl mutually exclude each other.
-    // bar requires openssl independently.
-    // ssl is solver_decided.
-    //
-    // Since bar forces openssl into the solution, and libressl
-    // (from !ssl?) would conflict, the solver must choose ssl=on.
+    // foo has ssl? ( >=openssl-3 ) and !ssl? ( <openssl-3 ); bar requires
+    // >=openssl-3 independently. Slot 0 holds one openssl version, so the
+    // !ssl branch cannot be satisfied and the solver must choose ssl=on.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(
         pkg(
@@ -768,31 +763,23 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
                 DepEntry::UseConditional {
                     flag: "ssl".into(),
                     negate: false,
-                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+                    children: vec![DepEntry::Atom(Dep::parse(">=dev-lib/openssl-3").unwrap())],
                 },
                 DepEntry::UseConditional {
                     flag: "ssl".into(),
                     negate: true,
-                    children: vec![DepEntry::Atom(Dep::parse("dev-lib/libressl").unwrap())],
+                    children: vec![DepEntry::Atom(Dep::parse("<dev-lib/openssl-3").unwrap())],
                 },
             ],
         )
         .use_config(&solver_decided(&["ssl"])),
     );
-    repo.add_pkg(pkg(
-        "dev-lib/openssl-3.0.0",
-        "0",
-        vec![DepEntry::Atom(Dep::parse("!!dev-lib/libressl").unwrap())],
-    ));
-    repo.add_pkg(pkg(
-        "dev-lib/libressl-3.9.0",
-        "0",
-        vec![DepEntry::Atom(Dep::parse("!!dev-lib/openssl").unwrap())],
-    ));
+    repo.add_pkg(pkg("dev-lib/openssl-2.0.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-lib/openssl-3.0.0", "0", vec![]));
     repo.add_pkg(pkg(
         "app-misc/bar-1.0",
         "0",
-        vec![DepEntry::Atom(Dep::parse("dev-lib/openssl").unwrap())],
+        vec![DepEntry::Atom(Dep::parse(">=dev-lib/openssl-3").unwrap())],
     ));
 
     let mut provider = PortageDependencyProvider::new(&repo);
@@ -817,8 +804,8 @@ fn solve_solver_decided_flag_forced_on_by_conflict() {
         cpvs
     );
     assert!(
-        !cpvs.contains("dev-lib/libressl-3.9.0"),
-        "libressl conflicts with openssl: {:?}",
+        !cpvs.contains("dev-lib/openssl-2.0.0"),
+        "one openssl version per slot: {:?}",
         cpvs
     );
     // The on solvable should be selected (flag forced on).

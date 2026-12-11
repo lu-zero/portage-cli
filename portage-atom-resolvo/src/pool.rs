@@ -78,25 +78,9 @@ pub(crate) struct Candidate {
 
 /// Version constraint derived from a [`portage_atom::DepEntry`]
 ///
-/// For normal (non-blocker) dependencies the constraint is used directly:
 /// `filter_candidates` returns candidates whose version **matches**
-/// `(operator, version)`.
-///
-/// For blocker dependencies (`!atom` / `!!atom`) the constraint is stored
-/// with [`inverted`](Self::inverted) `= true`.  resolvo processes
-/// `constrains` entries by calling `filter_candidates(…, inverse=true)` and
-/// **forbidding** the returned candidates.  With `inverted = true` the
-/// match result is flipped *before* resolvo's own `inverse` flag is
-/// applied, so the net effect is:
-///
-/// > A candidate is forbidden when it **matches** the original operator.
-///
-/// This allows every PMS operator — including `=`, `~`, and `=*` whose
-/// complements cannot be expressed as a single range — to work correctly
-/// for blockers.
-///
-/// See [`crate::PortageDependencyProvider`]'s `filter_candidates` for the
-/// evaluation logic.
+/// `(operator, version)` and whose slot/sub-slot/repo/USE facts satisfy the
+/// constraint.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VersionConstraint {
     /// Category/package the constraint applies to
@@ -115,16 +99,10 @@ pub struct VersionConstraint {
     pub repo: Option<Interned<DefaultInterner>>,
     /// USE constraints `[flag]`/`[-flag]` as `(flag, enabled)` pairs
     pub use_constraints: Vec<(Interned<DefaultInterner>, bool)>,
-    /// When `true`, the match result is flipped before resolvo applies its own
-    /// `inverse` flag — used to express blockers (see the type docs).
-    pub inverted: bool,
 }
 
 impl std::fmt::Display for VersionConstraint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.inverted {
-            write!(f, "!")?;
-        }
         write!(f, "{}{}-{}", self.operator, self.cpn, self.version)?;
         if self.glob {
             write!(f, "*")?;
@@ -438,7 +416,6 @@ mod tests {
             subslot: None,
             repo: None,
             use_constraints: vec![],
-            inverted: false,
         };
         let id1 = pool.intern_version_set(name_id, c.clone());
         let id2 = pool.intern_version_set(name_id, c);

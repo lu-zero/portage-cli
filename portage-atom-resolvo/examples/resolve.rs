@@ -310,30 +310,23 @@ fn solve_and_print(repo: &InMemoryRepository) {
                 println!("    {p}");
             }
 
-            // Show recorded blocker types.
-            let pool = provider.pool();
-            let mut blockers = Vec::new();
-            for i in 0..pool.version_set_count() {
-                let vs_id = VersionSetId::from_index(i);
-                if let Some(blocker) = provider.blocker_type(vs_id) {
-                    let constraint = pool.resolve_version_set(vs_id);
-                    let kind = match blocker {
-                        portage_atom::Blocker::Weak => "weak (!)",
-                        portage_atom::Blocker::Strong => "strong (!!)",
-                    };
-                    blockers.push(format!("    {kind:<14} {constraint}"));
-                }
-            }
+            // Show post-solve blocker violations.
+            let mut blockers: Vec<String> = provider
+                .blocker_violations(&solution)
+                .iter()
+                .map(|v| format!("    {v}"))
+                .collect();
             if !blockers.is_empty() {
                 blockers.sort();
                 blockers.dedup();
-                println!("  Active blockers:");
+                println!("  Blockers:");
                 for b in &blockers {
                     println!("{b}");
                 }
             }
 
             // Show rebuild triggers (:=).
+            let pool = provider.pool();
             let mut triggers = Vec::new();
             for i in 0..pool.version_set_count() {
                 let vs_id = VersionSetId::from_index(i);

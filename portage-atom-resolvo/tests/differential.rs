@@ -19,7 +19,7 @@ use portage_atom_resolvo::{
 };
 use portage_solver::{
     DepClass, IUseDefault, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage,
-    SolveError, Solver, TargetSpec,
+    SolveError, Solver, TargetSpec, Violation,
 };
 
 /// One package version in a scenario.
@@ -96,6 +96,7 @@ struct Scenario {
     rebuild_tree: Option<bool>,
     targets: Vec<TargetSpec>,
     divergence: Option<&'static str>,
+    blocker_violations: Option<usize>,
 }
 
 impl Scenario {
@@ -110,6 +111,7 @@ impl Scenario {
             rebuild_tree: None,
             targets: vec![],
             divergence: None,
+            blocker_violations: None,
         }
     }
 
@@ -173,6 +175,12 @@ impl Scenario {
 
     fn expect_divergence(mut self, reason: &'static str) -> Self {
         self.divergence = Some(reason);
+        self
+    }
+
+    /// Both plans must report exactly `count` blocker violations.
+    fn expect_blocker_violations(mut self, count: usize) -> Self {
+        self.blocker_violations = Some(count);
         self
     }
 
@@ -345,6 +353,22 @@ impl Scenario {
                 }
                 assert_topological(a, "pubgrub");
                 assert_topological(b, "resolvo");
+                if let Some(count) = self.blocker_violations {
+                    let (ba, bb) = (blocker_violations(a), blocker_violations(b));
+                    assert_eq!(
+                        ba.len(),
+                        count,
+                        "pubgrub violations: {ba:?}\n{}",
+                        side_by_side()
+                    );
+                    assert_eq!(
+                        bb.len(),
+                        count,
+                        "resolvo violations: {bb:?}\n{}",
+                        side_by_side()
+                    );
+                    assert_eq!(ba, bb, "{}", side_by_side());
+                }
             }
             (Err(_), Err(_)) => {
                 assert!(self.divergence.is_none(), "{}", side_by_side());
@@ -368,6 +392,24 @@ fn key(pkg: &SelectedPackage) -> (String, String, String) {
 
 fn keys(plan: &Plan) -> BTreeSet<(String, String, String)> {
     plan.selected.iter().map(key).collect()
+}
+
+/// The plan's blocker violations as `(owner, atom, strength)`, sorted.
+fn blocker_violations(plan: &Plan) -> Vec<(String, String, &'static str)> {
+    let mut out: Vec<_> = plan
+        .violations
+        .iter()
+        .filter_map(|v| match v {
+            Violation::Blocker {
+                pkg,
+                blocker,
+                strength,
+            } => Some((pkg.clone(), blocker.clone(), *strength)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The install order must place every non-PDEPEND dependency before its dependent.
@@ -590,19 +632,86 @@ fn differential_installed_lock() {
 
 #[test]
 fn differential_blockers() {
-    Scenario::new("weak blocker")
+    Scenario::new("weak blocker between two targets")
         .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!app-misc/b")]))
         .package(pkg("app-misc/b-1.0", "0"))
         .target(any("app-misc/a"))
         .target(any("app-misc/b"))
-        .expect_divergence("pubgrub reports a blocker violation, resolvo fails the solve; R7")
+        .expect_blocker_violations(1)
         .run();
-    Scenario::new("strong blocker")
+    Scenario::new("strong blocker between two targets")
         .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!!app-misc/b")]))
         .package(pkg("app-misc/b-1.0", "0"))
         .target(any("app-misc/a"))
         .target(any("app-misc/b"))
-        .expect_divergence("pubgrub reports a blocker violation, resolvo fails the solve; R7")
+        .expect_blocker_violations(1)
+        .run();
+    Scenario::new("blocker with no victim")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!app-misc/b")]))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(0)
+        .run();
+    Scenario::new("version-constrained blocker not matched")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!<app-misc/b-2")]))
+        .package(pkg("app-misc/b-2.0", "0"))
+        .target(any("app-misc/a"))
+        .target(any("app-misc/b"))
+        .expect_blocker_violations(0)
+        .run();
+    Scenario::new("version-constrained blocker matched")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!<app-misc/b-3")]))
+        .package(pkg("app-misc/b-2.0", "0"))
+        .target(any("app-misc/a"))
+        .target(any("app-misc/b"))
+        .expect_blocker_violations(1)
+        .run();
+    Scenario::new("weak blocker excludes its own owner")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!app-misc/a")]))
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(0)
+        .run();
+    Scenario::new("strong blocker hits its own owner")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!!app-misc/a")]))
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(1)
+        .run();
+    Scenario::new("blocker against a retained installed package")
+        .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("!app-misc/b")]))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .installed("app-misc/b-1.0", "0", InstalledPolicy::Favor)
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(1)
+        .run();
+    Scenario::new("installed package's blocker against the plan")
+        .package(pkg("app-misc/a-1.0", "0"))
+        .installed_full(InstalledPackage {
+            cpn: cpn("app-misc/b"),
+            version: Version::parse("1.0").unwrap(),
+            slot: Some(portage_atom::interner::Interned::intern("0")),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+            blockers: vec![portage_atom::Dep::parse("!app-misc/a").unwrap()],
+        })
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(1)
+        .run();
+    Scenario::new("installed owner kept in the plan is not checked")
+        .package(pkg("app-misc/a-1.0", "0"))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .installed_full(InstalledPackage {
+            cpn: cpn("app-misc/b"),
+            version: Version::parse("1.0").unwrap(),
+            slot: Some(portage_atom::interner::Interned::intern("0")),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec![],
+            blockers: vec![portage_atom::Dep::parse("!app-misc/a").unwrap()],
+        })
+        .target(any("app-misc/a"))
+        .target(any("app-misc/b"))
+        .expect_blocker_violations(0)
         .run();
 }
 
