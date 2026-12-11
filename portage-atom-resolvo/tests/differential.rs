@@ -796,65 +796,6 @@ fn resolvo_blockers_in_ceded_use_branch() {
 }
 
 #[test]
-fn resolvo_blockers_in_xor_branches() {
-    // The e branch is unsatisfiable, so exactly-one must select d.
-    let xor_deps = |blocked_branch: usize| {
-        let (mut d, mut e) = (vec![dep("dev-libs/d")], vec![dep("dev-libs/e")]);
-        if blocked_branch == 0 {
-            d.push(dep("!app-misc/y"));
-        } else {
-            e.push(dep("!app-misc/y"));
-        }
-        DepEntry::ExactlyOneOf(vec![DepEntry::AllOf(d), DepEntry::AllOf(e)])
-    };
-    let selected = Scenario::new("blocker in the selected ^^ branch")
-        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![xor_deps(0)]))
-        .package(pkg("dev-libs/d-1.0", "0"))
-        .package(pkg("dev-libs/e-1.0", "0").rdepend(vec![dep(">=dev-libs/d-2")]))
-        .package(pkg("app-misc/y-1.0", "0"))
-        .target(any("app-misc/a"))
-        .target(any("app-misc/y"));
-    assert_resolvo_blockers(&selected, 1);
-    selected.run();
-
-    let unselected = Scenario::new("blocker in an unselected ^^ branch")
-        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![xor_deps(1)]))
-        .package(pkg("dev-libs/d-1.0", "0"))
-        .package(pkg("dev-libs/e-1.0", "0").rdepend(vec![dep(">=dev-libs/d-2")]))
-        .package(pkg("app-misc/y-1.0", "0"))
-        .target(any("app-misc/a"))
-        .target(any("app-misc/y"));
-    assert_resolvo_blockers(&unselected, 0);
-    unselected.run();
-
-    // At-most-one has the empty branch available, so resolvo selects none and
-    // the branch blocker never fires. pubgrub ranks a real branch higher and
-    // selects d, but its branch blocker lives on the stripped virtual, so its
-    // plan reports none either.
-    let at_most = Scenario::new("blocker in a ?? branch")
-        .package(
-            pkg("app-misc/a-1.0", "0").rdepend(vec![DepEntry::AtMostOneOf(vec![
-                DepEntry::AllOf(vec![dep("dev-libs/d"), dep("!app-misc/y")]),
-                DepEntry::AllOf(vec![dep("dev-libs/e"), dep("!app-misc/y")]),
-            ])]),
-        )
-        .package(pkg("dev-libs/d-1.0", "0"))
-        .package(pkg("dev-libs/e-1.0", "0"))
-        .package(pkg("app-misc/y-1.0", "0"))
-        .target(any("app-misc/a"))
-        .target(any("app-misc/y"));
-    let resolvo = at_most.resolvo().unwrap();
-    assert_eq!(blocker_violations(&resolvo).len(), 0);
-    let pubgrub = at_most.pubgrub().unwrap();
-    assert_eq!(blocker_violations(&pubgrub).len(), 0);
-    assert_ne!(
-        keys(&pubgrub),
-        keys(&resolvo),
-        "?? selects a branch in pubgrub but the empty branch in resolvo"
-    );
-}
-
-#[test]
 fn differential_subslot_pins() {
     Scenario::new("explicit subslot pin selects its subslot")
         .package(pkg("dev-util/hip-7.2.0", "0").subslot("7.2"))

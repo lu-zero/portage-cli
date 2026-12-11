@@ -457,10 +457,9 @@ impl PortageDependencyProvider {
         provider
     }
 
-    /// Convert one solvable's dependency tree into requirements and constrains.
+    /// Convert one solvable's dependency tree into requirements.
     fn convert_solvable(&mut self, sid: SolvableId, pkg_deps: PackageDeps) {
         let mut requirements = Vec::new();
-        let mut constrains = Vec::new();
         let candidate = self.pool.resolve_solvable(sid);
         let desired_use = candidate.desired_use.clone();
         let required_use = candidate.required_use.clone();
@@ -484,7 +483,7 @@ impl PortageDependencyProvider {
             opaque_branch: 0,
         };
         for (_class, entries) in pkg_deps.iter_classes() {
-            Self::convert_deps(entries, &mut ctx, &mut requirements, &mut constrains);
+            Self::convert_deps(entries, &mut ctx, &mut requirements);
         }
         if let Some(ru) = &required_use {
             Self::convert_required_use(ru, &mut ctx, &mut requirements);
@@ -505,7 +504,7 @@ impl PortageDependencyProvider {
             sid,
             KnownDependencies {
                 requirements,
-                constrains,
+                constrains: Vec::new(),
             },
         );
         self.branch_blockers
@@ -820,13 +819,11 @@ impl PortageDependencyProvider {
         }
     }
 
-    /// Recursively convert a slice of [`DepEntry`]s into resolvo requirements
-    /// and constrains.
+    /// Recursively convert a slice of [`DepEntry`]s into resolvo requirements.
     fn convert_deps(
         entries: &[DepEntry],
         ctx: &mut ConvertContext<'_>,
         requirements: &mut Vec<ConditionalRequirement>,
-        constrains: &mut Vec<VersionSetId>,
     ) {
         for entry in entries {
             match entry {
@@ -853,7 +850,7 @@ impl PortageDependencyProvider {
                         };
                         let mut cond_reqs = Vec::new();
                         ctx.gates.push(if *negate { fd.off_vs } else { fd.on_vs });
-                        Self::convert_deps(children, ctx, &mut cond_reqs, constrains);
+                        Self::convert_deps(children, ctx, &mut cond_reqs);
                         ctx.gates.pop();
                         for mut req in cond_reqs {
                             req.condition = Some(cond_id);
@@ -864,184 +861,26 @@ impl PortageDependencyProvider {
                         let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
-                            Self::convert_deps(children, ctx, requirements, constrains);
+                            Self::convert_deps(children, ctx, requirements);
                         }
                     }
                 }
                 DepEntry::AnyOf(alternatives) => {
-                    Self::convert_any_of(alternatives, ctx, requirements, constrains);
+                    Self::convert_any_of(alternatives, ctx, requirements);
                 }
-                DepEntry::ExactlyOneOf(alternatives) => {
-                    Self::convert_one_of_group(alternatives, false, ctx, requirements, constrains);
-                }
-                DepEntry::AtMostOneOf(alternatives) => {
-                    Self::convert_one_of_group(alternatives, true, ctx, requirements, constrains);
+                // `^^`/`??` are only valid in REQUIRED_USE (PMS 8.1); in a
+                // dependency spec fall back to the plain `||` reading.
+                DepEntry::ExactlyOneOf(alternatives) | DepEntry::AtMostOneOf(alternatives) => {
+                    Self::convert_any_of(alternatives, ctx, requirements);
                 }
                 DepEntry::AllOf(children) => {
-                    Self::convert_deps(children, ctx, requirements, constrains);
+                    Self::convert_deps(children, ctx, requirements);
                 }
             }
         }
     }
 
-    /// Convert a `^^ ( )` or `?? ( )` group into virtual choice solvables
-    /// with pairwise mutual exclusion.
-    ///
-    /// Each immediate child of the group becomes a *virtual choice solvable*.
-    /// The solver must select exactly one choice (for `^^`) or at most one
-    /// (for `??`).  This is enforced by:
-    ///
-    /// 1. Each choice solvable blocks every other choice via `constrains`.
-    /// 2. The dependent package requires `Union(all choices)` — the solver
-    ///    picks one.
-    ///
-    /// For `??`, an additional "none" choice with no requirements is added
-    /// (listed first in the union to bias the solver toward no selection)
-    /// so the solver can satisfy the union without installing any real
-    /// alternative.
-    ///
-    /// Each child's requirements are produced by recursively calling
-    /// [`convert_deps`] on a single-element slice, so `Atom`,
-    /// `UseConditional`, nested `|| ( )`, and even nested `^^ ( )` /
-    /// `?? ( )` are all handled.  Blockers inside children become
-    /// constrains on the virtual solvable.
-    fn convert_one_of_group(
-        alternatives: &[DepEntry],
-        allow_none: bool,
-        ctx: &mut ConvertContext<'_>,
-        requirements: &mut Vec<ConditionalRequirement>,
-        _parent_constrains: &mut Vec<VersionSetId>,
-    ) {
-        let group_id = *ctx.xof_counter;
-        *ctx.xof_counter += 1;
-
-        let version_zero = Version::parse("0").unwrap();
-
-        // (solvable_id, version_set_id, child_requirements, child_constrains)
-        let mut choices: Vec<(
-            SolvableId,
-            VersionSetId,
-            Vec<ConditionalRequirement>,
-            Vec<VersionSetId>,
-        )> = Vec::new();
-
-        // For ??, create a "none" virtual first to bias the solver toward
-        // not selecting any alternative (same pattern as NotUSE_ listed
-        // first for solver-decided flags).
-        if allow_none {
-            let cpn = Cpn::new(INTERNAL_CATEGORY, format!("xof_{group_id}_none"));
-            let pkg_name = PackageName { cpn, slot: None };
-            let name_id = ctx.pool.intern_name(pkg_name);
-            ctx.cpn_slots.entry(cpn).or_default().push(name_id);
-
-            let meta = Candidate {
-                cpv: internal_cpv(format!("xof_{group_id}_none")),
-                slot: None,
-                subslot: None,
-                repo: None,
-                dependencies: PackageDeps::default(),
-                desired_use: UseConfig::default(),
-                required_use: None,
-            };
-            let sid = ctx.pool.intern_solvable(name_id, meta);
-            ctx.candidates.entry(name_id).or_default().push(sid);
-
-            let constraint = VersionConstraint {
-                cpn,
-                operator: Operator::GreaterOrEqual,
-                version: version_zero.clone(),
-                glob: false,
-                slot: None,
-                subslot: None,
-                repo: None,
-                use_constraints: vec![],
-            };
-            let vs_id = ctx.pool.intern_version_set(name_id, constraint);
-
-            choices.push((sid, vs_id, Vec::new(), Vec::new()));
-        }
-
-        // Create one virtual choice solvable per real alternative.
-        for (i, alt) in alternatives.iter().enumerate() {
-            let cpn = Cpn::new(INTERNAL_CATEGORY, format!("xof_{group_id}_{i}"));
-            let pkg_name = PackageName { cpn, slot: None };
-            let name_id = ctx.pool.intern_name(pkg_name);
-            ctx.cpn_slots.entry(cpn).or_default().push(name_id);
-
-            let meta = Candidate {
-                cpv: internal_cpv(format!("xof_{group_id}_{i}")),
-                slot: None,
-                subslot: None,
-                repo: None,
-                dependencies: PackageDeps::default(),
-                desired_use: UseConfig::default(),
-                required_use: None,
-            };
-            let sid = ctx.pool.intern_solvable(name_id, meta);
-            ctx.candidates.entry(name_id).or_default().push(sid);
-
-            let constraint = VersionConstraint {
-                cpn,
-                operator: Operator::GreaterOrEqual,
-                version: version_zero.clone(),
-                glob: false,
-                slot: None,
-                subslot: None,
-                repo: None,
-                use_constraints: vec![],
-            };
-            let vs_id = ctx.pool.intern_version_set(name_id, constraint);
-
-            // Convert the child entry's deps by recursing into convert_deps.
-            let mut child_reqs = Vec::new();
-            let mut child_constrains = Vec::new();
-            ctx.gates.push(vs_id);
-            Self::convert_deps(
-                std::slice::from_ref(alt),
-                ctx,
-                &mut child_reqs,
-                &mut child_constrains,
-            );
-            ctx.gates.pop();
-
-            choices.push((sid, vs_id, child_reqs, child_constrains));
-        }
-
-        // Wire pairwise exclusion: each choice blocks every other choice.
-        let all_vs_ids: Vec<VersionSetId> = choices.iter().map(|(_, vs_id, _, _)| *vs_id).collect();
-
-        for (i, (sid, _, child_reqs, child_constrains)) in choices.into_iter().enumerate() {
-            let mut constrains_for_choice = child_constrains;
-            for (j, &vs_id) in all_vs_ids.iter().enumerate() {
-                if i != j {
-                    constrains_for_choice.push(vs_id);
-                }
-            }
-            ctx.dep_map.insert(
-                sid,
-                KnownDependencies {
-                    requirements: child_reqs,
-                    constrains: constrains_for_choice,
-                },
-            );
-        }
-
-        // Push the union requirement to the parent.
-        if all_vs_ids.len() == 1 {
-            requirements.push(ConditionalRequirement {
-                condition: None,
-                requirement: Requirement::Single(all_vs_ids[0]),
-            });
-        } else {
-            let union_id = ctx.pool.intern_version_set_union(all_vs_ids);
-            requirements.push(ConditionalRequirement {
-                condition: None,
-                requirement: Requirement::Union(union_id),
-            });
-        }
-    }
-
-    /// Convert a single dependency atom into requirements/constrains
+    /// Convert a single dependency atom into requirements
     ///
     /// When a dep specifies a slot, the requirement targets a single slotted
     /// [`NameId`]. When no slot is specified, the requirement becomes a union
@@ -1173,7 +1012,6 @@ impl PortageDependencyProvider {
         alternatives: &[DepEntry],
         ctx: &mut ConvertContext<'_>,
         requirements: &mut Vec<ConditionalRequirement>,
-        constrains: &mut Vec<VersionSetId>,
     ) {
         let mut vs_ids = Vec::new();
 
@@ -1245,7 +1083,7 @@ impl PortageDependencyProvider {
                             fd.on_condition
                         };
                         let mut cond_reqs = Vec::new();
-                        Self::convert_any_of(children, ctx, &mut cond_reqs, constrains);
+                        Self::convert_any_of(children, ctx, &mut cond_reqs);
                         for mut req in cond_reqs {
                             req.condition = Some(cond_id);
                             requirements.push(req);
@@ -1255,18 +1093,15 @@ impl PortageDependencyProvider {
                         let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
-                            Self::convert_any_of(children, ctx, requirements, constrains);
+                            Self::convert_any_of(children, ctx, requirements);
                         }
                     }
                 }
                 DepEntry::AnyOf(nested) => {
-                    Self::convert_any_of(nested, ctx, requirements, constrains);
+                    Self::convert_any_of(nested, ctx, requirements);
                 }
-                DepEntry::ExactlyOneOf(nested) => {
-                    Self::convert_one_of_group(nested, false, ctx, requirements, constrains);
-                }
-                DepEntry::AtMostOneOf(nested) => {
-                    Self::convert_one_of_group(nested, true, ctx, requirements, constrains);
+                DepEntry::ExactlyOneOf(nested) | DepEntry::AtMostOneOf(nested) => {
+                    Self::convert_any_of(nested, ctx, requirements);
                 }
                 DepEntry::AllOf(children) => {
                     let allof_id = *ctx.xof_counter;
@@ -1302,14 +1137,13 @@ impl PortageDependencyProvider {
                     let vs_id = ctx.pool.intern_version_set(name_id, constraint);
 
                     let mut child_reqs = Vec::new();
-                    let mut child_constrains = Vec::new();
-                    Self::convert_deps(children, ctx, &mut child_reqs, &mut child_constrains);
+                    Self::convert_deps(children, ctx, &mut child_reqs);
 
                     ctx.dep_map.insert(
                         sid,
                         KnownDependencies {
                             requirements: child_reqs,
-                            constrains: child_constrains,
+                            constrains: Vec::new(),
                         },
                     );
 
