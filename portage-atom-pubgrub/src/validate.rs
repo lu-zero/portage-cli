@@ -7,27 +7,7 @@ use crate::provider::PortageDependencyProvider;
 use crate::use_config::{UseConfig, UseFlagState};
 use crate::version_set::PortageVersionSet;
 
-/// A resolved slot-operator binding
-///
-/// After resolution, maps each `:=` / `:0=` dependency to the actual slot
-/// chosen by the solver, for rebuild tracking.
-///
-/// See [PMS 8.3.3](https://projects.gentoo.org/pms/9/pms.html#slot_deps).
-#[derive(Debug, Clone)]
-pub struct SlotOperatorBinding {
-    /// The package that declared the slot-operator dependency
-    /// (e.g. `"app-misc/app-1.0"`)
-    pub parent: String,
-    /// The CPN of the target dependency (e.g. `"dev-libs/lib"`)
-    pub target_cpn: String,
-    /// The slot the solver assigned to the target (e.g. `Some("0")`)
-    pub slot: Option<Interned<DefaultInterner>>,
-    /// The slot name declared in the atom, if any (`:0=` → `Some("0")`,
-    /// `:=` → `None`)
-    pub declared_slot: Option<Interned<DefaultInterner>>,
-    /// The operator string (`"="` for `:=` / `:0=`)
-    pub operator: &'static str,
-}
+pub use portage_solver::SlotOperatorBinding;
 
 /// One package satisfied by a blocker's atom after the plan
 #[derive(Debug, Clone)]
@@ -558,8 +538,13 @@ impl PortageDependencyProvider {
                 });
                 if let Some((slot, _ver)) = bound_slot {
                     bindings.push(SlotOperatorBinding {
-                        parent: format!("{}-{}", pkg, version),
-                        target_cpn: format!("{}", op_dep.target.0.cpn()),
+                        parent: portage_solver::SelectedPackage {
+                            cpn: *pkg.cpn(),
+                            version: version.clone(),
+                            slot: pkg.slot(),
+                            merge_root: pkg.merge_root(),
+                        },
+                        target_cpn: *op_dep.target.0.cpn(),
                         slot,
                         declared_slot: op_dep.slot,
                         operator: match op_dep.operator {

@@ -180,6 +180,25 @@ pub struct DroppedDep {
     pub alternatives: Vec<Cpn>,
 }
 
+/// One `:=` / `:SLOT=` slot-operator dependency the plan bound
+///
+/// After resolution, maps each slot-operator dependency to the slot chosen by
+/// the solver, for rebuild tracking. See
+/// [PMS 8.3.3](https://projects.gentoo.org/pms/9/pms.html#slot_deps).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotOperatorBinding {
+    /// The package that declared the slot-operator dependency
+    pub parent: SelectedPackage,
+    /// The CPN of the target dependency
+    pub target_cpn: Cpn,
+    /// The slot the solver assigned to the target
+    pub slot: Option<Interned<DefaultInterner>>,
+    /// The slot declared in the atom, if any (`:0=` -> `Some("0")`, `:=` -> `None`)
+    pub declared_slot: Option<Interned<DefaultInterner>>,
+    /// The operator string (`"="` for `:=` / `:0=`)
+    pub operator: &'static str,
+}
+
 /// A USE flag the solver was ceded (Level-C `REQUIRED_USE`) and the value it
 /// picked, for display as autounmask-style output.
 #[derive(Clone, Debug)]
@@ -261,6 +280,10 @@ pub struct Plan {
     /// Post-solve advisory violations (blockers, USE-deps, `::repo`), reported
     /// after the plan as portage does. Empty when the solution is clean.
     pub violations: Vec<Violation>,
+    /// Slot-operator (`:=` / `:0=`) dependencies the plan bound, for rebuild
+    /// reporting. A binding is not a conflict: it records that the consumer
+    /// must be rebuilt against the target's new slot.
+    pub slot_operator_bindings: Vec<SlotOperatorBinding>,
 }
 
 /// Error returned by [`crate::Solver::resolve_targets`]

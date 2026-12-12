@@ -1029,6 +1029,32 @@ fn differential_blockers_in_ceded_use_branch() {
 }
 
 #[test]
+fn differential_slot_operator_bindings() {
+    for atom in ["dev-libs/lib:=", "dev-libs/lib:0="] {
+        let scenario = Scenario::new("slot-operator binding is reported")
+            .package(pkg("dev-libs/lib-1.0", "0"))
+            .package(pkg("app-misc/app-1.0", "0").deps(vec![dep(atom)]))
+            .target(any("app-misc/app"));
+        scenario.run();
+        let pubgrub = scenario.pubgrub().unwrap();
+        let resolvo = scenario.resolvo().unwrap();
+        assert_eq!(
+            pubgrub.slot_operator_bindings, resolvo.slot_operator_bindings,
+            "{atom}"
+        );
+        let bindings = &pubgrub.slot_operator_bindings;
+        assert_eq!(bindings.len(), 1, "{atom}: {bindings:?}");
+        assert_eq!(bindings[0].parent.cpn.package.as_str(), "app");
+        assert_eq!(bindings[0].target_cpn.package.as_str(), "lib");
+        assert_eq!(bindings[0].slot.map(|s| s.to_string()), Some("0".into()));
+        assert_eq!(bindings[0].operator, "=");
+        let declared = bindings[0].declared_slot.map(|s| s.to_string());
+        let expected = atom.contains(":0=").then(|| "0".to_string());
+        assert_eq!(declared, expected, "{atom}");
+    }
+}
+
+#[test]
 fn differential_subslot_pins() {
     Scenario::new("explicit subslot pin selects its subslot")
         .package(pkg("dev-util/hip-7.2.0", "0").subslot("7.2"))

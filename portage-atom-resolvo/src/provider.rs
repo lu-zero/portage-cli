@@ -15,8 +15,8 @@ use portage_atom::{
 };
 use portage_solver::{
     CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
-    PackageRepository, Plan, RequiredUse, SelectedPackage, SolveError, Solver as SolverTrait,
-    TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, Violation,
+    PackageRepository, Plan, RequiredUse, SelectedPackage, SlotOperatorBinding, SolveError,
+    Solver as SolverTrait, TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, Violation,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, DenseIndex, Dependencies,
@@ -1486,6 +1486,74 @@ impl PortageDependencyProvider {
         self.rebuild_triggers.contains(&vs_id)
     }
 
+    /// Slot-operator (`:=` / `:SLOT=`) bindings for the selected packages: the
+    /// declaring package and the slot the plan gave the target.
+    pub fn slot_operator_bindings(&self, solution: &[SolvableId]) -> Vec<SlotOperatorBinding> {
+        let mut out = Vec::new();
+        for &sid in solution {
+            let Some(deps) = self.dependencies.get(&sid) else {
+                continue;
+            };
+            let meta = self.pool.resolve_solvable(sid);
+            let parent = SelectedPackage {
+                cpn: meta.cpv.cpn,
+                version: meta.cpv.version.clone(),
+                slot: meta.slot,
+                merge_root: self.pool.name_root(self.pool.solvable_name(sid)),
+            };
+            for req in &deps.requirements {
+                let vs_ids: Vec<VersionSetId> = match req.requirement {
+                    Requirement::Single(vs) => vec![vs],
+                    Requirement::Union(union) => {
+                        self.pool.resolve_version_set_union(union).to_vec()
+                    }
+                };
+                for vs in vs_ids {
+                    if !self.rebuild_triggers.contains(&vs) {
+                        continue;
+                    }
+                    let name = self.pool.version_set_name(vs);
+                    let constraint = self.pool.resolve_version_set(vs);
+                    let bound = solution.iter().find(|&&sol| {
+                        self.pool.solvable_name(sol) == name && {
+                            let m = self.pool.resolve_solvable(sol);
+                            version_matches(
+                                &m.cpv.version,
+                                &constraint.operator,
+                                constraint.glob,
+                                &constraint.version,
+                            ) && slot_matches(m, constraint)
+                        }
+                    });
+                    let Some(&target) = bound else {
+                        continue;
+                    };
+                    out.push(SlotOperatorBinding {
+                        parent: parent.clone(),
+                        target_cpn: constraint.cpn,
+                        slot: self.pool.resolve_solvable(target).slot,
+                        declared_slot: constraint.slot,
+                        operator: "=",
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            (
+                a.parent.cpn.to_string(),
+                a.parent.version.to_string(),
+                a.target_cpn.to_string(),
+            )
+                .cmp(&(
+                    b.parent.cpn.to_string(),
+                    b.parent.version.to_string(),
+                    b.target_cpn.to_string(),
+                ))
+        });
+        out.dedup();
+        out
+    }
+
     /// Post-solve blocker check: a blocker declared by a selected package or
     /// by a retained installed one against any package present after the plan.
     ///
@@ -2374,6 +2442,7 @@ impl SolverTrait for PortageDependencyProvider {
             dropped_deps: self.dropped_deps.clone(),
             ceded_flags,
             use_flag_requirements,
+            slot_operator_bindings: self.slot_operator_bindings(&real_selected),
         })
     }
 }

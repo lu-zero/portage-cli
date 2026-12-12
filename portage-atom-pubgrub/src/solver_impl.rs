@@ -162,6 +162,7 @@ impl Solver for PortageDependencyProvider {
                 })
                 .collect(),
             violations,
+            slot_operator_bindings: self.slot_operator_bindings(&solution),
         })
     }
 }
