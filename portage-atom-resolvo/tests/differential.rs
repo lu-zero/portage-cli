@@ -992,6 +992,31 @@ fn differential_subslot_pins() {
 }
 
 #[test]
+fn differential_implicit_subslot_defaults_to_slot() {
+    // SLOT="0" with no sub-slot: PMS 7.2 makes the sub-slot the slot, so a
+    // `:0/0` pin matches (virtual/libelf -> elfutils).
+    Scenario::new("an implicit subslot matches the slot")
+        .package(pkg("dev-libs/elfutils-0.193", "0"))
+        .package(pkg("virtual/libelf-3-r1", "0").rdepend(vec![dep("dev-libs/elfutils:0/0")]))
+        .target(any("virtual/libelf"))
+        .run();
+    // A declared sub-slot is still compared as declared, not as the slot.
+    let scenario = Scenario::new("an explicit subslot is not the slot")
+        .package(pkg("dev-libs/elfutils-0.193", "0"))
+        .package(pkg("dev-libs/elfutils-0.194", "0").subslot("1.2"))
+        .package(pkg("virtual/libelf-3-r1", "0").rdepend(vec![dep("dev-libs/elfutils:0/1.2")]))
+        .target(any("virtual/libelf"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let elfutils = plan
+        .selected
+        .iter()
+        .find(|p| p.cpn.package == "elfutils")
+        .expect("elfutils is selected");
+    assert_eq!(elfutils.version.to_string(), "0.194");
+}
+
+#[test]
 fn differential_kept_installed_runtime_only() {
     for prefer_update in [false, true] {
         for with_bdeps in [false, true] {

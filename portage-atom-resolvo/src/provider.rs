@@ -2961,7 +2961,7 @@ fn slot_matches(meta: &Candidate, constraint: &VersionConstraint) -> bool {
         return false;
     }
     if let Some(required_subslot) = constraint.subslot
-        && meta.subslot != Some(required_subslot)
+        && meta.subslot.or(meta.slot) != Some(required_subslot)
     {
         return false;
     }
