@@ -337,15 +337,32 @@ impl PortageDependencyProvider {
                 queue.push_back(cpn);
             }
             if let Some(facts) = &entry.facts {
-                enqueue_dep_cpns(&facts.deps, &mut seen, &mut queue);
+                enqueue_dep_cpns(
+                    &facts.deps,
+                    &installed_package_use(&entry.package),
+                    &mut seen,
+                    &mut queue,
+                );
             }
         }
         while let Some(cpn) = queue.pop_front() {
-            for installed in repo.installed_for(&cpn) {
+            let installed_versions = repo.installed_for(&cpn);
+            let versions_data = repo.versions_for(&cpn);
+            for installed in installed_versions {
                 repo_installed.insert((cpn, installed.version.clone()), installed.clone());
-                enqueue_dep_cpns(&installed.meta.deps, &mut seen, &mut queue);
+                // A twin of an unoffered version converts with its built USE
+                // even when rebuilt; only an offered, non-kept one reads desired.
+                let offered = versions_data
+                    .iter()
+                    .any(|(cpv, _)| cpv.version == installed.version);
+                let use_cfg = if installed.kept || !offered {
+                    installed.built_use.clone()
+                } else {
+                    repo.desired_use(&Cpv::new(cpn, installed.version.clone()))
+                };
+                enqueue_dep_cpns(&installed.meta.deps, &use_cfg, &mut seen, &mut queue);
             }
-            for (cpv, facts) in repo.versions_for(&cpn) {
+            for (cpv, facts) in versions_data {
                 let desired_use = repo.desired_use(&cpv);
                 for flag in desired_use.solver_decided_flags() {
                     let prefer = matches!(
@@ -381,7 +398,15 @@ impl PortageDependencyProvider {
                 );
                 candidates.entry(name_id).or_default().push(sid);
                 real_solvables.push(sid);
-                enqueue_dep_cpns(&pkg_deps, &mut seen, &mut queue);
+                enqueue_dep_cpns(&pkg_deps, &desired_use, &mut seen, &mut queue);
+                // The kept twin of this version converts the same deps with its
+                // built USE, so its closure is needed alongside the desired one.
+                if let Some(kept) = installed_versions
+                    .iter()
+                    .find(|i| i.kept && i.version == cpv.version)
+                {
+                    enqueue_dep_cpns(&pkg_deps, &kept.built_use, &mut seen, &mut queue);
+                }
                 solvable_meta.push((sid, pkg_deps));
             }
         }
@@ -2144,18 +2169,7 @@ impl PortageDependencyProvider {
             .get(&(package.cpn, package.version.clone()))
         {
             Some(installed) => installed.built_use.clone(),
-            None => {
-                let mut desired_use = UseConfig::new();
-                for flag in &package.active_use {
-                    desired_use.enable(*flag);
-                }
-                for flag in &package.iuse {
-                    if !package.active_use.contains(flag) {
-                        desired_use.disable(*flag);
-                    }
-                }
-                desired_use
-            }
+            None => installed_package_use(package),
         };
         let sid = self.pool.intern_solvable(
             name_id,
@@ -3307,17 +3321,42 @@ fn resolve_use_deps(dep: &Dep, use_config: &UseConfig) -> Vec<(Interned<DefaultI
     constraints
 }
 
-/// Queue every package `deps` names, on both sides of a USE conditional and
-/// every `||` branch, so the closure holds for any USE outcome.
-fn enqueue_dep_cpns(deps: &PackageDeps, seen: &mut HashSet<Cpn>, queue: &mut VecDeque<Cpn>) {
+/// The USE an installed solvable converts under when the repository carries no
+/// built USE for it: its active flags on, every other declared flag off.
+fn installed_package_use(package: &InstalledPackage) -> UseConfig {
+    let mut use_cfg = UseConfig::new();
+    for flag in &package.active_use {
+        use_cfg.enable(*flag);
+    }
+    for flag in &package.iuse {
+        if !package.active_use.contains(flag) {
+            use_cfg.disable(*flag);
+        }
+    }
+    use_cfg
+}
+
+/// Queue every package `deps` names under `use_cfg`: a fixed USE flag follows
+/// only its taken side, a solver-decided one both, and every `||` branch.
+fn enqueue_dep_cpns(
+    deps: &PackageDeps,
+    use_cfg: &UseConfig,
+    seen: &mut HashSet<Cpn>,
+    queue: &mut VecDeque<Cpn>,
+) {
     for (_, entries) in deps.iter_classes() {
         for entry in entries {
-            enqueue_entry_cpns(entry, seen, queue);
+            enqueue_entry_cpns(entry, use_cfg, seen, queue);
         }
     }
 }
 
-fn enqueue_entry_cpns(entry: &DepEntry, seen: &mut HashSet<Cpn>, queue: &mut VecDeque<Cpn>) {
+fn enqueue_entry_cpns(
+    entry: &DepEntry,
+    use_cfg: &UseConfig,
+    seen: &mut HashSet<Cpn>,
+    queue: &mut VecDeque<Cpn>,
+) {
     match entry {
         // A blocker is a post-solve check, so its target is not a candidate.
         DepEntry::Atom(dep) => {
@@ -3325,13 +3364,28 @@ fn enqueue_entry_cpns(entry: &DepEntry, seen: &mut HashSet<Cpn>, queue: &mut Vec
                 queue.push_back(dep.cpn);
             }
         }
-        DepEntry::UseConditional { children, .. }
-        | DepEntry::AllOf(children)
+        DepEntry::UseConditional {
+            flag,
+            negate,
+            children,
+        } => {
+            let taken = match use_cfg.get(*flag) {
+                UseFlagState::SolverDecided { .. } => true,
+                UseFlagState::Enabled => !negate,
+                UseFlagState::Disabled => *negate,
+            };
+            if taken {
+                for child in children {
+                    enqueue_entry_cpns(child, use_cfg, seen, queue);
+                }
+            }
+        }
+        DepEntry::AllOf(children)
         | DepEntry::AnyOf(children)
         | DepEntry::ExactlyOneOf(children)
         | DepEntry::AtMostOneOf(children) => {
             for child in children {
-                enqueue_entry_cpns(child, seen, queue);
+                enqueue_entry_cpns(child, use_cfg, seen, queue);
             }
         }
     }

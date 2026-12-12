@@ -1973,24 +1973,36 @@ fn seeded_constructor_skips_packages_outside_the_closure() {
 }
 
 #[test]
-fn seeded_constructor_follows_off_side_and_later_any_of_branches() {
+fn seeded_constructor_follows_ceded_and_any_of_branches_but_not_fixed_off() {
     let mut repo = InMemoryRepository::new();
-    repo.add_pkg(pkg(
-        "app-misc/root-1.0",
-        "0",
-        vec![
-            DepEntry::UseConditional {
-                flag: Interned::intern("cond"),
-                negate: false,
-                children: vec![DepEntry::Atom(Dep::parse("dev-libs/off-only").unwrap())],
-            },
-            DepEntry::AnyOf(vec![
-                DepEntry::Atom(Dep::parse("dev-libs/first").unwrap()),
-                DepEntry::Atom(Dep::parse("dev-libs/later").unwrap()),
-            ]),
-        ],
-    ));
-    repo.add_pkg(pkg("dev-libs/off-only-1.0", "0", vec![]));
+    let mut use_cfg = UseConfig::new();
+    use_cfg.disable(Interned::intern("fixed"));
+    use_cfg.solver_decide(Interned::intern("ceded"), false);
+    repo.add_pkg(
+        pkg(
+            "app-misc/root-1.0",
+            "0",
+            vec![
+                DepEntry::UseConditional {
+                    flag: Interned::intern("fixed"),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-libs/fixed-off").unwrap())],
+                },
+                DepEntry::UseConditional {
+                    flag: Interned::intern("ceded"),
+                    negate: false,
+                    children: vec![DepEntry::Atom(Dep::parse("dev-libs/ceded-side").unwrap())],
+                },
+                DepEntry::AnyOf(vec![
+                    DepEntry::Atom(Dep::parse("dev-libs/first").unwrap()),
+                    DepEntry::Atom(Dep::parse("dev-libs/later").unwrap()),
+                ]),
+            ],
+        )
+        .use_config(&use_cfg),
+    );
+    repo.add_pkg(pkg("dev-libs/fixed-off-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/ceded-side-1.0", "0", vec![]));
     repo.add_pkg(pkg("dev-libs/first-1.0", "0", vec![]));
     repo.add_pkg(pkg("dev-libs/later-1.0", "0", vec![]));
 
@@ -2000,6 +2012,7 @@ fn seeded_constructor_follows_off_side_and_later_any_of_branches() {
         vec![Cpn::new("app-misc", "root")],
     );
 
-    assert!(provider.is_materialized(Cpn::new("dev-libs", "off-only")));
+    assert!(!provider.is_materialized(Cpn::new("dev-libs", "fixed-off")));
+    assert!(provider.is_materialized(Cpn::new("dev-libs", "ceded-side")));
     assert!(provider.is_materialized(Cpn::new("dev-libs", "later")));
 }
