@@ -62,7 +62,7 @@ pub use graph::{
 pub use package::{MergeRoot, PortagePackage};
 pub use portage_atom::interner::{DefaultInterner, Interned};
 pub use portage_solver::{
-    IUseDefault, InstalledVersion, PackageDeps, PackageRepository, WithInstalled,
+    IUseDefault, InstalledVersion, PackageDeps, PackageRepository, VersionFacts, WithInstalled,
     rank_slots_by_version,
 };
 pub use provider::{
@@ -70,9 +70,6 @@ pub use provider::{
     UseFlagRequirement, build_slot_map,
 };
 pub use repository::InMemoryRepository;
-// Transitional alias: the shared version facts type. External crates still
-// name it `PackageVersions` until they migrate.
-pub use portage_solver::VersionFacts as PackageVersions;
 pub use required_use::RequiredUse;
 pub use use_config::{
     Glob, ProfileUseNode, UseConfig, UseFlagState, UseLayer, resolve_effective_use,

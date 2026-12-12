@@ -16,7 +16,7 @@ use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Dep, Operator, Slot, SlotDep, SlotOperator};
 use portage_atom_pubgrub::{
     IUseDefault, InMemoryRepository, InstalledPackage, InstalledPolicy, PackageDeps,
-    PackageVersions, PortageDependencyProvider, PortagePackage, PortageVersionSet, UseConfig,
+    PortageDependencyProvider, PortagePackage, PortageVersionSet, UseConfig, VersionFacts,
 };
 use portage_metadata::{Keyword, Stability};
 use portage_repo::{ProfileStack, Repository};
@@ -327,7 +327,7 @@ fn load_repo(repo_path: &str, sys: &SystemConfig) -> InMemoryRepository {
 
                 out.add_package_versions(
                     cpv,
-                    PackageVersions {
+                    VersionFacts {
                         slot: Some(meta.slot.slot),
                         subslot: meta.slot.subslot,
                         repo: Some(repo_name),

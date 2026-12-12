@@ -98,8 +98,8 @@ fn load_repo(path: &PathBuf, keyword: &str) -> RepoData {
 mod pubgrub_solver {
     use super::*;
     use portage_atom_pubgrub::{
-        IUseDefault, PackageDeps, PackageRepository, PackageVersions, PortageDependencyProvider,
-        PortagePackage, PortageVersionSet, UseConfig, UseFlagState,
+        IUseDefault, PackageDeps, PackageRepository, PortageDependencyProvider, PortagePackage,
+        PortageVersionSet, UseConfig, UseFlagState, VersionFacts,
     };
 
     pub struct Adapter<'a> {
@@ -141,7 +141,7 @@ mod pubgrub_solver {
             cfg
         }
 
-        fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, PackageVersions)> {
+        fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
             self.data
                 .versions
                 .get(cpn)
@@ -189,7 +189,7 @@ mod pubgrub_solver {
                             );
                             (
                                 cpv.clone(),
-                                PackageVersions {
+                                VersionFacts {
                                     slot,
                                     subslot,
                                     repo,

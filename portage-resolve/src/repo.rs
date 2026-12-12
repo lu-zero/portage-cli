@@ -7,7 +7,7 @@ use gentoo_core::Arch;
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use portage_atom_pubgrub::{
-    DroppedDep, PackageDeps, PackageRepository, PackageVersions, RequiredUse, UseConfig,
+    DroppedDep, PackageDeps, PackageRepository, RequiredUse, UseConfig, VersionFacts,
 };
 use portage_metadata::{CacheEntry, Keyword, LicenseExpr, RequiredUseExpr, Stability};
 
@@ -1624,7 +1624,7 @@ impl PackageRepository for Adapter<'_> {
         ranked
     }
 
-    fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, PackageVersions)> {
+    fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
         self.data
             .versions
             .get(cpn)
@@ -1659,7 +1659,7 @@ impl PackageRepository for Adapter<'_> {
                         let required_use = meta.required_use.as_ref().map(translate_required_use);
                         Some((
                             cpv.clone(),
-                            PackageVersions {
+                            VersionFacts {
                                 slot,
                                 subslot,
                                 repo,

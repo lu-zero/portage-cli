@@ -14,9 +14,10 @@ use portage_atom::{
     UseDepKind, Version,
 };
 use portage_solver::{
-    CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
-    PackageRepository, Plan, RequiredUse, SelectedPackage, SlotOperatorBinding, SolveError,
-    Solver as SolverTrait, TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, Violation,
+    CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, InstalledVersion,
+    MergeRoot, PackageDeps, PackageRepository, Plan, RequiredUse, SelectedPackage,
+    SlotOperatorBinding, SolveError, Solver as SolverTrait, TargetSpec, UseConfig,
+    UseFlagRequirement, UseFlagState, VersionFacts, Violation,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, DenseIndex, Dependencies,
@@ -197,6 +198,11 @@ pub struct PortageDependencyProvider {
     target_names: HashSet<NameId>,
     /// Installed packages registered by the caller, materialized on demand
     installed_entries: Vec<InstalledEntry>,
+    /// Installed versions the repository carried at construction, keyed by CPV
+    ///
+    /// Supplies the recorded metadata and built USE a caller would otherwise
+    /// duplicate when it also registers the package through [`SolverTrait`].
+    repo_installed: HashMap<(Cpn, Version), InstalledVersion>,
     /// Solvables representing an installed package (for the same-version tie-break)
     installed_solvables: HashSet<SolvableId>,
     /// Installed solvables for a version the repository does not offer
@@ -299,7 +305,11 @@ impl PortageDependencyProvider {
 
         // (cpn, flag) -> whether any ceding version prefers the flag on.
         let mut solver_flags: HashMap<(Cpn, Interned<DefaultInterner>), bool> = HashMap::new();
+        let mut repo_installed: HashMap<(Cpn, Version), InstalledVersion> = HashMap::new();
         for cpn in repo.all_packages() {
+            for installed in repo.installed_for(&cpn) {
+                repo_installed.insert((cpn, installed.version.clone()), installed.clone());
+            }
             for (cpv, facts) in repo.versions_for(&cpn) {
                 let desired_use = repo.desired_use(&cpv);
                 for flag in desired_use.solver_decided_flags() {
@@ -478,6 +488,7 @@ impl PortageDependencyProvider {
             prefer_update: false,
             target_names: HashSet::new(),
             installed_entries: installed.entries.clone(),
+            repo_installed,
             installed_solvables: HashSet::new(),
             installed_only_solvables: HashSet::new(),
             materialized: None,
@@ -1912,16 +1923,19 @@ impl PortageDependencyProvider {
         };
         let repo_offered = self.repo_solvable(&cpv);
         let rebuild = self.rebuild_tree || matches!(package.policy, InstalledPolicy::Rebuild);
+        // What the caller recorded for this instance, else what the repository
+        // carried for it at construction.
+        let facts: Option<VersionFacts> = entry.facts.clone().or_else(|| {
+            self.repo_installed
+                .get(&(package.cpn, package.version.clone()))
+                .map(|installed| installed.meta.clone())
+        });
 
         if rebuild {
             // The repository solvable carries the full closure; an offered
             // version needs no installed twin.
             if repo_offered.is_none() {
-                let deps = entry
-                    .facts
-                    .as_ref()
-                    .map(|f| f.deps.clone())
-                    .unwrap_or_default();
+                let deps = facts.as_ref().map(|f| f.deps.clone()).unwrap_or_default();
                 let sid = self.intern_installed(entry, deps, None);
                 self.installed_only_solvables.insert(sid);
             }
@@ -1939,19 +1953,16 @@ impl PortageDependencyProvider {
                     meta.repo,
                 )
             }
-            None => {
-                let facts = entry.facts.as_ref();
-                (
-                    self.pool.intern_name(PackageName {
-                        cpn: package.cpn,
-                        slot: package.slot,
-                    }),
-                    facts.map(|f| f.deps.clone()).unwrap_or_default(),
-                    package.slot,
-                    facts.and_then(|f| f.subslot),
-                    facts.and_then(|f| f.repo),
-                )
-            }
+            None => (
+                self.pool.intern_name(PackageName {
+                    cpn: package.cpn,
+                    slot: package.slot,
+                }),
+                facts.as_ref().map(|f| f.deps.clone()).unwrap_or_default(),
+                package.slot,
+                facts.as_ref().and_then(|f| f.subslot),
+                facts.as_ref().and_then(|f| f.repo),
+            ),
         };
         let kept = kept_deps(&deps, self.kept_build_deps);
         let unoffered = repo_offered.is_none();
@@ -2005,15 +2016,26 @@ impl PortageDependencyProvider {
         if !slot_list.contains(&name_id) {
             slot_list.push(name_id);
         }
-        let mut desired_use = UseConfig::new();
-        for flag in &package.active_use {
-            desired_use.enable(*flag);
-        }
-        for flag in &package.iuse {
-            if !package.active_use.contains(flag) {
-                desired_use.disable(*flag);
+        // The repository's built USE when it carried this instance; else the
+        // recorded active flags with every declared IUSE flag turned off.
+        let desired_use = match self
+            .repo_installed
+            .get(&(package.cpn, package.version.clone()))
+        {
+            Some(installed) => installed.built_use.clone(),
+            None => {
+                let mut desired_use = UseConfig::new();
+                for flag in &package.active_use {
+                    desired_use.enable(*flag);
+                }
+                for flag in &package.iuse {
+                    if !package.active_use.contains(flag) {
+                        desired_use.disable(*flag);
+                    }
+                }
+                desired_use
             }
-        }
+        };
         let sid = self.pool.intern_solvable(
             name_id,
             Candidate {

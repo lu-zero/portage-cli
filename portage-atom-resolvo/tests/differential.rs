@@ -1,7 +1,7 @@
 //! Differential scenarios: the same problem through both solver backends.
 //!
-//! Each scenario is built into both backends' own test repositories and then
-//! driven only through [`portage_solver::Solver`], comparing the selected set
+//! Each scenario is built into one test repository shared by both backends and
+//! then driven only through [`portage_solver::Solver`], comparing the selected set
 //! and checking each plan's install order against its own graph (exactly where
 //! the order is total, by SCC constraints where it has cycles).
 
@@ -9,13 +9,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
 use portage_atom_pubgrub::{
-    InMemoryRepository as PgRepo, InstalledVersion, PackageDeps as PgDeps,
-    PackageVersions as PgVersions, PortageDependencyProvider as PgProvider,
-    UseConfig as PgUseConfig, WithInstalled,
+    InMemoryRepository, InstalledVersion, PortageDependencyProvider as PgProvider, WithInstalled,
 };
 use portage_atom_resolvo::{
-    InMemoryRepository as ResRepo, PackageDeps, PortageDependencyProvider as ResProvider,
-    UseConfig, VersionFacts,
+    PackageDeps, PortageDependencyProvider as ResProvider, UseConfig, VersionFacts,
 };
 use portage_solver::{
     DepClass, IUseDefault, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage,
@@ -304,45 +301,43 @@ impl Scenario {
         self
     }
 
-    fn pubgrub(&self) -> Result<Plan, SolveError> {
-        let mut repo = PgRepo::new();
+    /// The one repository both backends read: the scenario's versions plus
+    /// the installed view. Pubgrub's fixture folds IUSE defaults into the
+    /// desired USE, so the caller's policy is resolved in one place.
+    fn repository(&self) -> WithInstalled<InMemoryRepository> {
+        let mut repo = InMemoryRepository::new();
         repo.set_use_config(self.use_config.clone());
         for pkg in &self.packages {
-            let deps = PgDeps::new(
-                pkg.deps.depend.clone(),
-                pkg.deps.rdepend.clone(),
-                pkg.deps.bdepend.clone(),
-                pkg.deps.pdepend.clone(),
-                pkg.deps.idepend.clone(),
-            );
             repo.add_package_versions(
                 pkg.cpv.clone(),
-                PgVersions {
+                VersionFacts {
                     slot: pkg.slot,
                     subslot: pkg.subslot,
                     repo: None,
                     iuse: pkg.iuse.clone(),
                     iuse_defaults: pkg.iuse_defaults.clone(),
-                    deps,
+                    deps: pkg.deps.clone(),
                     required_use: pkg.required_use.clone(),
                     empty_any_of_matches: true,
-                    needs_unmask: false,
-                    live: false,
+                    ..VersionFacts::default()
                 },
             );
         }
-        let installed = self.installed_versions();
-        let mut provider = PgProvider::new(WithInstalled {
+        WithInstalled {
             inner: repo,
-            installed,
-        });
+            installed: self.installed_versions(),
+        }
+    }
+
+    fn pubgrub(&self) -> Result<Plan, SolveError> {
+        let mut provider = PgProvider::new(self.repository());
         if let Some(on) = self.host_build_deps {
             provider.set_host_build_deps(on);
         }
         self.configure(&mut provider)
     }
 
-    /// The scenario's installed entries as pubgrub's repository view reads them.
+    /// The scenario's installed entries as the repository view reads them.
     ///
     /// Mirrors how `em` fills `WithInstalled`: built USE from the installed
     /// instance, kept unless the package is being rebuilt.
@@ -350,7 +345,7 @@ impl Scenario {
         let rebuild_tree = self.rebuild_tree.unwrap_or(false);
         let mut installed: HashMap<Cpn, Vec<InstalledVersion>> = HashMap::new();
         for package in &self.installed {
-            let mut built_use = PgUseConfig::new();
+            let mut built_use = UseConfig::new();
             for flag in &package.active_use {
                 built_use.enable(*flag);
             }
@@ -370,74 +365,39 @@ impl Scenario {
     /// Metadata recorded for an installed entry: the scenario's facts for that
     /// version when it offers them, otherwise the entry's own slot and IUSE with
     /// empty dependencies.
-    fn installed_meta(&self, package: &InstalledPackage) -> PgVersions {
+    fn installed_meta(&self, package: &InstalledPackage) -> VersionFacts {
         let facts = self
             .packages
             .iter()
             .find(|p| p.cpv.cpn == package.cpn && p.cpv.version == package.version);
         match facts {
-            Some(pkg) => PgVersions {
+            Some(pkg) => VersionFacts {
                 slot: pkg.slot,
                 subslot: pkg.subslot,
                 repo: None,
                 iuse: pkg.iuse.clone(),
                 iuse_defaults: pkg.iuse_defaults.clone(),
-                deps: PgDeps::new(
-                    pkg.deps.depend.clone(),
-                    pkg.deps.rdepend.clone(),
-                    pkg.deps.bdepend.clone(),
-                    pkg.deps.pdepend.clone(),
-                    pkg.deps.idepend.clone(),
-                ),
+                deps: pkg.deps.clone(),
                 required_use: pkg.required_use.clone(),
                 empty_any_of_matches: true,
-                needs_unmask: false,
-                live: false,
+                ..VersionFacts::default()
             },
-            None => PgVersions {
+            None => VersionFacts {
                 slot: package.slot,
                 subslot: None,
                 repo: None,
                 iuse: package.iuse.clone(),
                 iuse_defaults: HashMap::new(),
-                deps: PgDeps::default(),
+                deps: PackageDeps::default(),
                 required_use: None,
                 empty_any_of_matches: true,
-                needs_unmask: false,
-                live: false,
+                ..VersionFacts::default()
             },
         }
     }
 
     fn resolvo(&self) -> Result<Plan, SolveError> {
-        let mut repo = ResRepo::new();
-        for pkg in &self.packages {
-            // The caller resolves policy: fold IUSE defaults into the global
-            // config the way pubgrub's fixture repository does.
-            let mut desired_use = self.use_config.clone();
-            for (flag, default) in &pkg.iuse_defaults {
-                if desired_use.get_opt(*flag).is_none() {
-                    match default {
-                        IUseDefault::Enabled => desired_use.enable(*flag),
-                        IUseDefault::Disabled => desired_use.disable(*flag),
-                    }
-                }
-            }
-            repo.add(
-                pkg.cpv.clone(),
-                VersionFacts {
-                    slot: pkg.slot,
-                    subslot: pkg.subslot,
-                    repo: None,
-                    iuse: pkg.iuse.clone(),
-                    iuse_defaults: pkg.iuse_defaults.clone(),
-                    deps: pkg.deps.clone(),
-                    required_use: pkg.required_use.clone(),
-                    ..VersionFacts::default()
-                },
-                desired_use,
-            );
-        }
+        let repo = self.repository();
         let mut provider = ResProvider::new(&repo);
         if let Some(on) = self.host_build_deps {
             provider.set_host_build_deps(on);

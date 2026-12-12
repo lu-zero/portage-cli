@@ -8,8 +8,8 @@ use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use portage_atom_pubgrub::{
     InstalledPackage as SolverInstalledPackage, InstalledPolicy, InstalledVersion, PackageDeps,
-    PackageVersions, PortageDependencyProvider, PortagePackage, PortageVersionSet, SlotMap,
-    UseFlagRequirement,
+    PortageDependencyProvider, PortagePackage, PortageVersionSet, SlotMap, UseFlagRequirement,
+    VersionFacts,
 };
 use portage_resolve::{effective_use, installed, repo};
 
@@ -543,8 +543,8 @@ fn recorded_meta(
     deps: PackageDeps,
     iuse: Vec<Interned<DefaultInterner>>,
     empty_any_of_matches: bool,
-) -> PackageVersions {
-    PackageVersions {
+) -> VersionFacts {
+    VersionFacts {
         slot,
         subslot,
         repo: None,
