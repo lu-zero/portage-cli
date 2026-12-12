@@ -108,6 +108,8 @@ struct Scenario {
     divergence: Option<&'static str>,
     blocker_violations: Option<usize>,
     cross: Option<bool>,
+    is_cross_arch: Option<bool>,
+    walk_satisfied_build_deps: Option<bool>,
     root_deps_rdeps: Option<bool>,
     with_bdeps: Option<bool>,
     host_build_deps: Option<bool>,
@@ -142,6 +144,8 @@ impl Scenario {
             divergence: None,
             blocker_violations: None,
             cross: None,
+            is_cross_arch: None,
+            walk_satisfied_build_deps: None,
             root_deps_rdeps: None,
             with_bdeps: None,
             host_build_deps: None,
@@ -222,6 +226,16 @@ impl Scenario {
 
     fn cross(mut self, on: bool) -> Self {
         self.cross = Some(on);
+        self
+    }
+
+    fn cross_arch(mut self, on: bool) -> Self {
+        self.is_cross_arch = Some(on);
+        self
+    }
+
+    fn walk_satisfied_build_deps(mut self, on: bool) -> Self {
+        self.walk_satisfied_build_deps = Some(on);
         self
     }
 
@@ -322,11 +336,6 @@ impl Scenario {
             inner: repo,
             installed,
         });
-        // Not on the shared trait: the cross arch flag distinguishes a genuine
-        // foreign-arch build from a same-arch offset.
-        if self.cross == Some(true) {
-            provider.set_is_cross_arch(true);
-        }
         if let Some(on) = self.host_build_deps {
             provider.set_host_build_deps(on);
         }
@@ -456,6 +465,15 @@ impl Scenario {
         }
         if let Some(on) = self.root_deps_rdeps {
             provider.set_root_deps_rdeps(on);
+        }
+        if let Some(on) = self.is_cross_arch {
+            provider.set_is_cross_arch(on);
+        } else if self.cross == Some(true) {
+            // Every cross scenario so far is a genuine foreign-arch build.
+            provider.set_is_cross_arch(true);
+        }
+        if let Some(on) = self.walk_satisfied_build_deps {
+            provider.set_walk_satisfied_build_deps(on);
         }
         for pkg in &self.host_installed {
             provider.add_host_installed(pkg.clone());
@@ -2113,22 +2131,47 @@ fn differential_host_owner_routing_follows_with_bdeps() {
 }
 
 #[test]
-fn differential_prefer_update_keeps_satisfied_build_deps() {
-    // A deep update walks build edges the host already satisfies, so their
-    // upgrades and USE changes are found; without it they are filtered out.
-    for prefer_update in [false, true] {
-        let scenario = Scenario::new("prefer_update keeps host-satisfied build deps")
+fn differential_same_arch_offset_filters_depend() {
+    // A same-arch offset (`--root`, not a foreign-arch build) host-filters
+    // DEPEND like BDEPEND; a genuine cross build keeps DEPEND on the target.
+    for is_cross_arch in [false, true] {
+        let scenario = Scenario::new("same-arch offset filters DEPEND")
             .package(pkg("dev-build/b-1.0", "0"))
-            .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+            .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("dev-build/b")]))
             .host_installed("dev-build/b-1.0", "0")
-            .prefer_update(prefer_update)
+            .cross(true)
+            .cross_arch(is_cross_arch)
             .target(any("app-misc/a"));
         scenario.run();
         for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
             let built = keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b");
             assert_eq!(
-                built, prefer_update,
-                "prefer_update={prefer_update}: b planned={prefer_update}: {plan:?}"
+                built, is_cross_arch,
+                "is_cross_arch={is_cross_arch}: b planned={is_cross_arch}: {plan:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn differential_prefer_update_keeps_satisfied_build_deps() {
+    // A deep update walks build edges the host already satisfies, so their
+    // upgrades and USE changes are found; without it they are filtered out.
+    for (prefer_update, walk) in [(false, false), (true, false), (false, true)] {
+        let scenario = Scenario::new("deep update keeps host-satisfied build deps")
+            .package(pkg("dev-build/b-1.0", "0"))
+            .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
+            .host_installed("dev-build/b-1.0", "0")
+            .prefer_update(prefer_update)
+            .walk_satisfied_build_deps(walk)
+            .target(any("app-misc/a"));
+        scenario.run();
+        let deep = prefer_update || walk;
+        for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+            let built = keys(&plan).iter().any(|(cpn, _, _)| cpn == "dev-build/b");
+            assert_eq!(
+                built, deep,
+                "prefer_update={prefer_update} walk={walk}: b planned={deep}: {plan:?}"
             );
         }
     }

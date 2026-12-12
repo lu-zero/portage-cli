@@ -49,6 +49,14 @@ impl Solver for PortageDependencyProvider {
         PortageDependencyProvider::set_prefer_newest_slot(self, on);
     }
 
+    fn set_is_cross_arch(&mut self, on: bool) {
+        PortageDependencyProvider::set_is_cross_arch(self, on);
+    }
+
+    fn set_walk_satisfied_build_deps(&mut self, on: bool) {
+        PortageDependencyProvider::set_walk_satisfied_build_deps(self, on);
+    }
+
     fn set_prefer_update(&mut self, on: bool) {
         PortageDependencyProvider::set_prefer_update(self, on);
     }

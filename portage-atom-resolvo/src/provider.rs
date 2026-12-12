@@ -214,6 +214,10 @@ pub struct PortageDependencyProvider {
     prefer_newest_slot: bool,
     /// Dual-root mode: key nodes by `(package, MergeRoot)`
     cross_active: bool,
+    /// Genuine foreign-arch cross build (`CHOST != CBUILD`), not a same-arch offset
+    is_cross_arch: bool,
+    /// A deep update lists build edges the host already satisfies
+    walk_satisfied_build_deps: bool,
     /// Cross `--root-deps=rdeps`: drop a target package's `DEPEND`
     root_deps_rdeps: bool,
     /// Host-root (BROOT) packages registered by the caller
@@ -249,9 +253,11 @@ struct InstalledLocation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ConversionMode {
     cross: bool,
+    cross_arch: bool,
     rdeps: bool,
     host_build_deps: bool,
     prefer_update: bool,
+    walk_satisfied_build_deps: bool,
     rebuild_tree: bool,
     hosts: usize,
 }
@@ -480,6 +486,8 @@ impl PortageDependencyProvider {
             rebuild_tree: false,
             prefer_newest_slot: false,
             cross_active: false,
+            is_cross_arch: false,
+            walk_satisfied_build_deps: false,
             root_deps_rdeps: false,
             host_installed: Vec::new(),
             real_solvables,
@@ -487,9 +495,11 @@ impl PortageDependencyProvider {
             host_mirrored: HashSet::new(),
             conversion: Some(ConversionMode {
                 cross: false,
+                cross_arch: false,
                 rdeps: false,
                 host_build_deps: false,
                 prefer_update: false,
+                walk_satisfied_build_deps: false,
                 rebuild_tree: false,
                 hosts: 0,
             }),
@@ -521,9 +531,14 @@ impl PortageDependencyProvider {
         let cpn = candidate.cpv.cpn;
         let owner = self.pool.name_root(self.pool.solvable_name(sid));
         let kept = self.installed_solvables.contains(&sid);
-        let (cross, rdeps) = (self.cross_active, self.root_deps_rdeps);
-        let (host_build_deps, rebuild_tree, prefer_update) =
-            (self.host_build_deps, self.rebuild_tree, self.prefer_update);
+        let (cross, cross_arch, rdeps) =
+            (self.cross_active, self.is_cross_arch, self.root_deps_rdeps);
+        let (host_build_deps, rebuild_tree, prefer_update, walk_satisfied_build_deps) = (
+            self.host_build_deps,
+            self.rebuild_tree,
+            self.prefer_update,
+            self.walk_satisfied_build_deps,
+        );
         let host_installed = self.host_installed.as_slice();
 
         let mut ctx = ConvertContext {
@@ -547,14 +562,24 @@ impl PortageDependencyProvider {
             host_filter: false,
         };
         for (class, entries) in pkg_deps.iter_classes() {
-            let Some(route) = route_root(cross, rdeps, owner, class, kept, host_build_deps) else {
+            let Some(route) = route_root(
+                cross,
+                cross_arch,
+                rdeps,
+                owner,
+                class,
+                kept,
+                host_build_deps,
+            ) else {
                 continue;
             };
             ctx.dep_root = route.root;
             ctx.host_filter = match route.host_filter {
                 HostFilter::None => false,
                 HostFilter::Always => !rebuild_tree,
-                HostFilter::UnlessDeep => !rebuild_tree && !prefer_update,
+                HostFilter::UnlessDeep => {
+                    !rebuild_tree && !prefer_update && !walk_satisfied_build_deps
+                }
             };
             Self::convert_deps(entries, &mut ctx, &mut requirements);
         }
@@ -1786,9 +1811,11 @@ impl PortageDependencyProvider {
     fn convert_all(&mut self) {
         let mode = ConversionMode {
             cross: self.cross_active,
+            cross_arch: self.is_cross_arch,
             rdeps: self.cross_active && self.root_deps_rdeps,
             host_build_deps: self.host_build_deps,
             prefer_update: self.prefer_update,
+            walk_satisfied_build_deps: self.walk_satisfied_build_deps,
             rebuild_tree: self.rebuild_tree,
             hosts: self.host_installed.len(),
         };
@@ -2238,6 +2265,14 @@ impl SolverTrait for PortageDependencyProvider {
         self.cross_active = active;
     }
 
+    fn set_is_cross_arch(&mut self, on: bool) {
+        self.is_cross_arch = on;
+    }
+
+    fn set_walk_satisfied_build_deps(&mut self, on: bool) {
+        self.walk_satisfied_build_deps = on;
+    }
+
     fn set_root_deps_rdeps(&mut self, active: bool) {
         self.root_deps_rdeps = active;
     }
@@ -2632,20 +2667,22 @@ enum HostFilter {
 
 /// Which merge root a dependency class of `owner` resolves against
 ///
-/// Mirrors pubgrub's `compute_dependencies`: cross builds route runtime
-/// classes to the target sysroot and build classes to the host, while a host
-/// owner only fans out to the host under `--with-bdeps`. Without it (and in a
-/// native solve) the broot-filtered path applies: runtime deps stay on the
-/// target and build deps are dropped when the host already satisfies them.
+/// Mirrors pubgrub's `compute_dependencies`: a genuine foreign-arch cross build
+/// routes runtime classes to the target sysroot and build classes to the host,
+/// while a host owner only fans out to the host under `--with-bdeps`. Without it
+/// (a same-arch offset cross, or a native solve) the broot-filtered path applies:
+/// runtime deps stay on the target and build deps are dropped when the host
+/// already satisfies them.
 fn route_root(
     cross: bool,
+    cross_arch: bool,
     rdeps: bool,
     owner: MergeRoot,
     class: DepClass,
     kept: bool,
     host_build_deps: bool,
 ) -> Option<Route> {
-    if cross && owner == MergeRoot::Target {
+    if cross && cross_arch && owner == MergeRoot::Target {
         return match class {
             DepClass::Depend => (!rdeps).then_some(Route {
                 root: MergeRoot::Target,

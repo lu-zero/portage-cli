@@ -41,6 +41,14 @@ pub trait Solver {
     /// `--emptytree`). Default no-op.
     fn set_prefer_newest_slot(&mut self, _on: bool) {}
 
+    /// Whether a cross build is a genuine foreign-arch build (`CHOST !=
+    /// CBUILD`) rather than a same-arch offset build (`--root`). Default no-op.
+    fn set_is_cross_arch(&mut self, _on: bool) {}
+
+    /// Whether a deep update lists build edges the build host already
+    /// satisfies, so the packages behind them are checked too. Default no-op.
+    fn set_walk_satisfied_build_deps(&mut self, _on: bool) {}
+
     /// Prefer newest accepted in-slot versions for packages in the solve
     /// (emerge `-uD`: typically `update && deep`, not emptytree). When off,
     /// installed packages that satisfy a constraint stay installed (`Favor`).
