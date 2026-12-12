@@ -1017,6 +1017,62 @@ fn differential_implicit_subslot_defaults_to_slot() {
 }
 
 #[test]
+fn differential_conditional_branch_inside_any_of() {
+    // || ( a cond? ( || ( b c ) ) ): once a is chosen the conditional branch
+    // must not require b (virtual/service-manager pulled runit next to openrc).
+    let scenario = Scenario::new("|| with a conditional nested ||")
+        .package(pkg("app-misc/a-1.0", "0"))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .package(pkg("app-misc/c-1.0", "0"))
+        .package(
+            pkg("app-misc/foo-1.0", "0")
+                .iuse(&["cond"])
+                .deps(vec![DepEntry::AnyOf(vec![
+                    dep("app-misc/a"),
+                    DepEntry::UseConditional {
+                        flag: "cond".into(),
+                        negate: false,
+                        children: vec![DepEntry::AnyOf(vec![dep("app-misc/b"), dep("app-misc/c")])],
+                    },
+                ])]),
+        )
+        .cede("cond", true)
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    assert!(!selected.contains("app-misc/b"), "{selected:?}");
+    assert!(!selected.contains("app-misc/c"), "{selected:?}");
+
+    // || ( a fixed? ( || ( b c ) ) ) with the flag fixed on: the nested ||
+    // is a branch of the outer union, not a second requirement.
+    let scenario = Scenario::new("|| with a fixed conditional nested ||")
+        .package(pkg("app-misc/a-1.0", "0"))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .package(pkg("app-misc/c-1.0", "0"))
+        .package(
+            pkg("app-misc/foo-1.0", "0")
+                .iuse(&["cond"])
+                .deps(vec![DepEntry::AnyOf(vec![
+                    dep("app-misc/a"),
+                    DepEntry::UseConditional {
+                        flag: "cond".into(),
+                        negate: false,
+                        children: vec![DepEntry::AnyOf(vec![dep("app-misc/b"), dep("app-misc/c")])],
+                    },
+                ])]),
+        )
+        .use_flag("cond", true)
+        .target(any("app-misc/a"))
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    assert!(!selected.contains("app-misc/b"), "{selected:?}");
+    assert!(!selected.contains("app-misc/c"), "{selected:?}");
+}
+
+#[test]
 fn differential_kept_installed_runtime_only() {
     for prefer_update in [false, true] {
         for with_bdeps in [false, true] {

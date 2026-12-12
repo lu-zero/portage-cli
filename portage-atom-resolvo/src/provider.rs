@@ -1128,6 +1128,53 @@ impl PortageDependencyProvider {
         }
     }
 
+    /// Intern one internal solvable carrying `requirements` and return its
+    /// version set, for use as a single branch of a `||` union
+    fn branch_solvable(
+        ctx: &mut ConvertContext<'_>,
+        prefix: &str,
+        requirements: Vec<ConditionalRequirement>,
+    ) -> VersionSetId {
+        let id = *ctx.xof_counter;
+        *ctx.xof_counter += 1;
+        let cpn = Cpn::new(INTERNAL_CATEGORY, format!("{prefix}_{id}"));
+        let pkg_name = PackageName { cpn, slot: None };
+        let name_id = ctx.pool.intern_name(pkg_name);
+        ctx.slots
+            .entry((cpn, MergeRoot::Target))
+            .or_default()
+            .push(name_id);
+        let meta = Candidate {
+            cpv: internal_cpv(format!("{prefix}_{id}")),
+            slot: None,
+            subslot: None,
+            repo: None,
+            dependencies: PackageDeps::default(),
+            desired_use: UseConfig::default(),
+            required_use: None,
+        };
+        let sid = ctx.pool.intern_solvable(name_id, meta);
+        ctx.candidates.entry(name_id).or_default().push(sid);
+        ctx.dep_map.insert(
+            sid,
+            KnownDependencies {
+                requirements,
+                constrains: Vec::new(),
+            },
+        );
+        let constraint = VersionConstraint {
+            cpn,
+            operator: Operator::GreaterOrEqual,
+            version: Version::parse("0").unwrap(),
+            glob: false,
+            slot: None,
+            subslot: None,
+            repo: None,
+            use_constraints: vec![],
+        };
+        ctx.pool.intern_version_set(name_id, constraint)
+    }
+
     /// Convert an `|| ( ... )` group into a `Requirement::Union`
     fn convert_any_of(
         alternatives: &[DepEntry],
@@ -1209,7 +1256,12 @@ impl PortageDependencyProvider {
                     if matches!(state, UseFlagState::SolverDecided { .. })
                         && let Some(fd) = ctx.flag_decisions.get(&(ctx.cpn, *flag))
                     {
-                        // Solver-decided flag inside || ( ).
+                        // Solver-decided flag inside || ( ): the branch is an
+                        // internal solvable that requires the decision to be
+                        // assigned and its body only under the matching value.
+                        // Pushing the body as a conditioned top-level
+                        // requirement would apply it even when another branch
+                        // of the union was chosen.
                         if !ctx.encountered_flags.contains(flag) {
                             ctx.encountered_flags.push(*flag);
                         }
@@ -1218,18 +1270,28 @@ impl PortageDependencyProvider {
                         } else {
                             fd.on_condition
                         };
-                        let mut cond_reqs = Vec::new();
-                        Self::convert_any_of(children, ctx, &mut cond_reqs);
-                        for mut req in cond_reqs {
+                        let choice = fd.choice;
+                        let mut child_reqs = Vec::new();
+                        Self::convert_deps(children, ctx, &mut child_reqs);
+                        for req in &mut child_reqs {
                             req.condition = Some(cond_id);
-                            requirements.push(req);
                         }
+                        child_reqs.push(ConditionalRequirement {
+                            condition: None,
+                            requirement: Requirement::Single(choice),
+                        });
+
+                        vs_ids.push(Self::branch_solvable(ctx, "anyof", child_reqs));
                     } else {
-                        // Eager evaluation.
+                        // Eager evaluation: a fixed flag still makes the body
+                        // one alternative of the union, never a second
+                        // requirement.
                         let flag_active = matches!(state, UseFlagState::Enabled);
                         let include = if *negate { !flag_active } else { flag_active };
                         if include {
-                            Self::convert_any_of(children, ctx, requirements);
+                            let mut child_reqs = Vec::new();
+                            Self::convert_deps(children, ctx, &mut child_reqs);
+                            vs_ids.push(Self::branch_solvable(ctx, "anyof", child_reqs));
                         }
                     }
                 }
@@ -1240,53 +1302,9 @@ impl PortageDependencyProvider {
                     Self::convert_any_of(nested, ctx, requirements);
                 }
                 DepEntry::AllOf(children) => {
-                    let allof_id = *ctx.xof_counter;
-                    *ctx.xof_counter += 1;
-
-                    let cpn = Cpn::new(INTERNAL_CATEGORY, format!("allof_{allof_id}"));
-                    let pkg_name = PackageName { cpn, slot: None };
-                    let name_id = ctx.pool.intern_name(pkg_name);
-                    ctx.slots
-                        .entry((cpn, MergeRoot::Target))
-                        .or_default()
-                        .push(name_id);
-
-                    let meta = Candidate {
-                        cpv: internal_cpv(format!("allof_{allof_id}")),
-                        slot: None,
-                        subslot: None,
-                        repo: None,
-                        dependencies: PackageDeps::default(),
-                        desired_use: UseConfig::default(),
-                        required_use: None,
-                    };
-                    let sid = ctx.pool.intern_solvable(name_id, meta);
-                    ctx.candidates.entry(name_id).or_default().push(sid);
-
-                    let constraint = VersionConstraint {
-                        cpn,
-                        operator: Operator::GreaterOrEqual,
-                        version: Version::parse("0").unwrap(),
-                        glob: false,
-                        slot: None,
-                        subslot: None,
-                        repo: None,
-                        use_constraints: vec![],
-                    };
-                    let vs_id = ctx.pool.intern_version_set(name_id, constraint);
-
                     let mut child_reqs = Vec::new();
                     Self::convert_deps(children, ctx, &mut child_reqs);
-
-                    ctx.dep_map.insert(
-                        sid,
-                        KnownDependencies {
-                            requirements: child_reqs,
-                            constrains: Vec::new(),
-                        },
-                    );
-
-                    vs_ids.push(vs_id);
+                    vs_ids.push(Self::branch_solvable(ctx, "allof", child_reqs));
                 }
             }
             ctx.opaque_branch -= 1;
