@@ -284,6 +284,9 @@ pub struct Plan {
     /// reporting. A binding is not a conflict: it records that the consumer
     /// must be rebuilt against the target's new slot.
     pub slot_operator_bindings: Vec<SlotOperatorBinding>,
+    /// Cycles the install order breaks across a build-time edge, with the USE
+    /// flags that would split them. Empty when the order has no such cycle.
+    pub cycle_splits: Vec<crate::CycleSplit>,
 }
 
 /// Error returned by [`crate::Solver::resolve_targets`]

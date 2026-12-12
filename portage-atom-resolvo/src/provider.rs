@@ -25,7 +25,6 @@ use resolvo::{
     StringId, VersionSetId, VersionSetUnionId,
 };
 
-use crate::order;
 use crate::pool::{
     Candidate, DepEdge, InstalledEntry, InstalledSet, PackageName, PortagePool, VersionConstraint,
 };
@@ -2419,7 +2418,7 @@ impl SolverTrait for PortageDependencyProvider {
             .into_iter()
             .filter_map(|edge| self.shared_edge(edge))
             .collect();
-        let install_order = order::install_order(&selected, &graph);
+        let ordered = portage_solver::install_order(&selected, &graph);
         let chosen: HashSet<SolvableId> = solution.iter().copied().collect();
         let decided: HashMap<(Cpn, Interned<DefaultInterner>), bool> = self
             .flag_decisions
@@ -2459,12 +2458,13 @@ impl SolverTrait for PortageDependencyProvider {
         Ok(Plan {
             selected,
             graph,
-            install_order,
+            install_order: ordered.order,
             violations,
             dropped_deps: self.dropped_deps.clone(),
             ceded_flags,
             use_flag_requirements,
             slot_operator_bindings: self.slot_operator_bindings(&real_selected),
+            cycle_splits: ordered.cycle_splits,
         })
     }
 }

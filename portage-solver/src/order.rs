@@ -1,0 +1,607 @@
+//! Install ordering over a plan's dependency edges
+//!
+//! The order is computed in two passes. Pass 1 condenses the hard (DEPEND/
+//! BDEPEND) and soft (RDEPEND) graph into strongly connected components and
+//! walks it, unwinding each cycle by dropping soft edges first. Pass 2 restores
+//! inverted edges that remain acyclic, keeping pass 1's order as the tie-break.
+//! PDEPEND and IDEPEND are "merge after me", not "must exist before me", so
+//! they never constrain the order.
+
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+
+use portage_atom::interner::{DefaultInterner, Interned};
+
+use crate::{DepClass, DepEdge, SelectedPackage};
+
+/// The result of ordering a plan.
+#[derive(Debug, Clone)]
+pub struct InstallOrderResult {
+    /// The dependency-respecting install order.
+    pub order: Vec<SelectedPackage>,
+    /// The edges the order was computed from.
+    pub edges: Vec<DepEdge>,
+    /// The cycles the order breaks across a build-time edge.
+    pub cycle_splits: Vec<CycleSplit>,
+}
+
+/// An edge the install order places backwards inside a cycle that has a
+/// build-time edge
+///
+/// No order satisfies such a cycle; building one package with a USE flag off
+/// first can open it.
+#[derive(Debug, Clone)]
+pub struct CycleSplit {
+    /// The backwards edge: `broken.to` merges after `broken.from`
+    pub broken: DepEdge,
+    /// Flags whose removal cuts every path that closes the cycle, best first;
+    /// empty when none does
+    pub candidates: Vec<SplitCandidate>,
+}
+
+/// A package whose USE flag, turned off, opens a [`CycleSplit`]'s cycle
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitCandidate {
+    /// The package that would be built twice, flag off and then flag on
+    pub package: SelectedPackage,
+    /// The USE flag gating its dependencies on the cycle
+    pub flag: Interned<DefaultInterner>,
+    /// Whether a DEPEND or BDEPEND edge on the cycle goes away with the flag
+    pub build_time: bool,
+}
+
+/// Order `selected` so a dependency installs before its dependent.
+pub fn install_order(selected: &[SelectedPackage], graph: &[DepEdge]) -> InstallOrderResult {
+    let order = order_graph(selected, graph);
+    let order = repair_soft_inversions(order, graph);
+    let mut result = InstallOrderResult {
+        order,
+        edges: graph.to_vec(),
+        cycle_splits: Vec::new(),
+    };
+    result.cycle_splits = cycle_splits(&result);
+    result
+}
+
+/// Pass 1: Tarjan SCC over hard+soft edges, then a Kahn walk of the
+/// condensation with a max-heap on the component key.
+fn order_graph(selected: &[SelectedPackage], graph: &[DepEdge]) -> Vec<SelectedPackage> {
+    // Sorted by identity so every tie-break in the walk is reproducible.
+    let mut nodes = selected.to_vec();
+    nodes.sort_by(|a, b| {
+        a.cpn
+            .cmp(&b.cpn)
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.slot.cmp(&b.slot))
+            .then_with(|| a.merge_root.cmp(&b.merge_root))
+    });
+    let index: HashMap<&SelectedPackage, usize> =
+        nodes.iter().enumerate().map(|(i, pkg)| (pkg, i)).collect();
+
+    // Adjacency is dependency -> dependent: `to` must be merged before `from`.
+    let mut all = vec![Vec::new(); nodes.len()];
+    let mut hard = vec![Vec::new(); nodes.len()];
+    for edge in graph {
+        if matches!(edge.class, DepClass::Pdepend | DepClass::Idepend) {
+            continue;
+        }
+        let (Some(&from), Some(&to)) = (index.get(&edge.from), index.get(&edge.to)) else {
+            continue;
+        };
+        all[to].push(from);
+        if matches!(edge.class, DepClass::Depend | DepClass::Bdepend) {
+            hard[to].push(from);
+        }
+    }
+    for succ in all.iter_mut().chain(hard.iter_mut()) {
+        succ.sort_unstable();
+        succ.dedup();
+    }
+
+    let comp = tarjan_scc(&all);
+    let count = comp.iter().max().map_or(0, |max| max + 1);
+    let mut members = vec![Vec::new(); count];
+    for (node, &component) in comp.iter().enumerate() {
+        members[component].push(node);
+    }
+
+    let mut succ: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut indeg = vec![0usize; count];
+    for node in 0..nodes.len() {
+        for &next in &all[node] {
+            let (from, to) = (comp[node], comp[next]);
+            if from != to && succ[from].insert(to) {
+                indeg[to] += 1;
+            }
+        }
+    }
+
+    // Max-heap on the largest member index, like the reference graph walk.
+    let key = |component: usize| members[component].iter().copied().max().unwrap_or(0);
+    let mut ready: BinaryHeap<(usize, usize)> = (0..count)
+        .filter(|&component| indeg[component] == 0)
+        .map(|component| (key(component), component))
+        .collect();
+    let mut order = Vec::with_capacity(nodes.len());
+    while let Some((_, component)) = ready.pop() {
+        if members[component].len() == 1 {
+            order.push(members[component][0]);
+        } else {
+            order.extend(order_cycle(&members[component], &hard, &all));
+        }
+        for &next in &succ[component] {
+            indeg[next] -= 1;
+            if indeg[next] == 0 {
+                ready.push((key(next), next));
+            }
+        }
+    }
+    order.into_iter().map(|node| nodes[node].clone()).collect()
+}
+
+/// Order the members of one hard+soft component, dropping soft edges first.
+fn order_cycle(members: &[usize], hard: &[Vec<usize>], all: &[Vec<usize>]) -> Vec<usize> {
+    let set: HashSet<usize> = members.iter().copied().collect();
+    let mut indeg_all: HashMap<usize, usize> = members.iter().map(|&m| (m, 0)).collect();
+    let mut indeg_hard = indeg_all.clone();
+    for &node in members {
+        for &next in &all[node] {
+            if set.contains(&next) {
+                *indeg_all.get_mut(&next).expect("member is in the set") += 1;
+            }
+        }
+        for &next in &hard[node] {
+            if set.contains(&next) {
+                *indeg_hard.get_mut(&next).expect("member is in the set") += 1;
+            }
+        }
+    }
+
+    // Hard sub-components are the genuinely irreducible build cycles.
+    let local: HashMap<usize, usize> = members.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+    let mut sub_hard = vec![Vec::new(); members.len()];
+    for &node in members {
+        for &next in &hard[node] {
+            if let Some(&local_next) = local.get(&next) {
+                sub_hard[local[&node]].push(local_next);
+            }
+        }
+    }
+    let group_of_local = tarjan_scc(&sub_hard);
+    let group_of = |node: usize| group_of_local[local[&node]];
+
+    // A hard predecessor from outside the node's own hard cycle is never
+    // dropped while an eligible member remains.
+    let mut cross: HashMap<usize, usize> = members.iter().map(|&m| (m, 0)).collect();
+    for &node in members {
+        for &next in &hard[node] {
+            if set.contains(&next) && group_of(node) != group_of(next) {
+                *cross.get_mut(&next).expect("member is in the set") += 1;
+            }
+        }
+    }
+
+    let mut remaining = set.clone();
+    let mut order = Vec::with_capacity(members.len());
+    while !remaining.is_empty() {
+        let pick = *remaining
+            .iter()
+            .min_by(|&&a, &&b| {
+                let rank = |node: usize| {
+                    (
+                        cross[&node] > 0,
+                        indeg_hard[&node],
+                        indeg_all[&node] > indeg_hard[&node],
+                        indeg_all[&node],
+                    )
+                };
+                rank(a).cmp(&rank(b)).then_with(|| b.cmp(&a))
+            })
+            .expect("remaining is not empty");
+        remaining.remove(&pick);
+        order.push(pick);
+        for &next in &all[pick] {
+            if let Some(deg) = indeg_all.get_mut(&next) {
+                *deg = deg.saturating_sub(1);
+            }
+        }
+        for &next in &hard[pick] {
+            if let Some(deg) = indeg_hard.get_mut(&next) {
+                *deg = deg.saturating_sub(1);
+            }
+            if set.contains(&next)
+                && group_of(pick) != group_of(next)
+                && let Some(deg) = cross.get_mut(&next)
+            {
+                *deg = deg.saturating_sub(1);
+            }
+        }
+    }
+    order
+}
+
+/// Pass 2: restore inverted hard and soft edges that remain acyclic, keeping
+/// pass 1's orientation for every edge it already got right.
+fn repair_soft_inversions(order: Vec<SelectedPackage>, graph: &[DepEdge]) -> Vec<SelectedPackage> {
+    let n = order.len();
+    if n <= 1 {
+        return order;
+    }
+
+    let pos: HashMap<&SelectedPackage, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, package)| (package, i))
+        .collect();
+    let mut reach_marks = vec![0u32; n];
+    let mut reach_epoch = 0u32;
+
+    // `before_succ[u]` = nodes that must come *after* u (u before them).
+    let mut before_succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indeg = vec![0usize; n];
+
+    let force_add = |u: usize, v: usize, succ: &mut [Vec<usize>], indeg: &mut [usize]| {
+        if u == v || succ[u].contains(&v) {
+            return;
+        }
+        succ[u].push(v);
+        indeg[v] += 1;
+    };
+
+    let mut try_add = |u: usize, v: usize, succ: &mut [Vec<usize>], indeg: &mut [usize]| -> bool {
+        if u == v {
+            return false;
+        }
+        if succ[u].contains(&v) {
+            return true;
+        }
+        // Adding u→v (u before v) cycles if v can already reach u.
+        if reaches(v, u, succ, &mut reach_marks, &mut reach_epoch) {
+            return false;
+        }
+        succ[u].push(v);
+        indeg[v] += 1;
+        true
+    };
+
+    // (dep_idx, consumer_idx) = dep must come before consumer.
+    let mut hard: Vec<(usize, usize)> = Vec::new();
+    let mut soft: Vec<(usize, usize)> = Vec::new();
+    let mut bdepend_targets: HashSet<usize> = HashSet::new();
+    for edge in graph {
+        let (Some(&from_i), Some(&to_i)) = (pos.get(&edge.from), pos.get(&edge.to)) else {
+            continue;
+        };
+        match edge.class {
+            DepClass::Depend | DepClass::Bdepend => hard.push((to_i, from_i)),
+            DepClass::Rdepend => soft.push((to_i, from_i)),
+            _ => {}
+        }
+        if edge.class == DepClass::Bdepend {
+            bdepend_targets.insert(to_i);
+        }
+    }
+    drop(pos);
+    hard.sort_unstable();
+    hard.dedup();
+    soft.sort_unstable();
+    soft.dedup();
+
+    let (hard_fwd, mut hard_inv): (Vec<_>, Vec<_>) = hard
+        .into_iter()
+        .filter(|(dep, consumer)| dep != consumer)
+        .partition(|(dep, consumer)| dep < consumer);
+    let (soft_fwd, mut soft_inv): (Vec<_>, Vec<_>) = soft
+        .into_iter()
+        .filter(|(dep, consumer)| dep != consumer)
+        .partition(|(dep, consumer)| dep < consumer);
+
+    // Lock every edge pass 1 already oriented correctly (a subgraph of a total order).
+    for (dep, consumer) in hard_fwd.into_iter().chain(soft_fwd) {
+        force_add(dep, consumer, &mut before_succ, &mut indeg);
+    }
+
+    hard_inv.sort_by_key(|(dep, consumer)| (*consumer, *dep));
+    for (dep, consumer) in hard_inv {
+        let _ = try_add(dep, consumer, &mut before_succ, &mut indeg);
+    }
+
+    // A build tool's own RDEPEND first: it is invoked by a sibling before
+    // its interpreter/runtime would otherwise exist.
+    soft_inv.sort_by_key(|(dep, consumer)| (!bdepend_targets.contains(consumer), *consumer, *dep));
+    for (dep, consumer) in soft_inv {
+        let _ = try_add(dep, consumer, &mut before_succ, &mut indeg);
+    }
+
+    // Kahn with min-heap on pass-1 index so unconstrained pairs keep pass-1 order.
+    let mut ready: BinaryHeap<std::cmp::Reverse<usize>> = (0..n)
+        .filter(|&i| indeg[i] == 0)
+        .map(std::cmp::Reverse)
+        .collect();
+    let mut out = Vec::with_capacity(n);
+    let mut seen = 0usize;
+    while let Some(std::cmp::Reverse(i)) = ready.pop() {
+        out.push(order[i].clone());
+        seen += 1;
+        for &v in &before_succ[i] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                ready.push(std::cmp::Reverse(v));
+            }
+        }
+    }
+    // The constraint graph is a DAG by construction; if something still
+    // stalls, fall back to pass 1 rather than drop packages.
+    if seen != n { order } else { out }
+}
+
+/// Whether `start` can reach `target` following `succ` edges.
+fn reaches(
+    start: usize,
+    target: usize,
+    succ: &[Vec<usize>],
+    marks: &mut [u32],
+    epoch: &mut u32,
+) -> bool {
+    if start == target {
+        return true;
+    }
+    *epoch = epoch.wrapping_add(1);
+    if *epoch == 0 {
+        marks.fill(0);
+        *epoch = 1;
+    }
+    let generation = *epoch;
+    let mut stack = vec![start];
+    marks[start] = generation;
+    while let Some(u) = stack.pop() {
+        for &v in &succ[u] {
+            if v == target {
+                return true;
+            }
+            if marks[v] != generation {
+                marks[v] = generation;
+                stack.push(v);
+            }
+        }
+    }
+    false
+}
+
+/// Nodes reachable from `start` following `next`.
+fn reachable<I: Iterator<Item = usize>>(
+    start: usize,
+    n: usize,
+    next: impl Fn(usize) -> I,
+) -> Vec<bool> {
+    let mut seen = vec![false; n];
+    seen[start] = true;
+    let mut stack = vec![start];
+    while let Some(u) = stack.pop() {
+        for v in next(u) {
+            if !seen[v] {
+                seen[v] = true;
+                stack.push(v);
+            }
+        }
+    }
+    seen
+}
+
+/// The cycles the order breaks across a build-time edge, each with its split
+/// candidates
+///
+/// A cycle of RDEPEND edges only is left out: dropping a runtime edge is how
+/// such a cycle is ordered. Candidates rank build-time edges first, then by
+/// package key, then by flag.
+fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
+    let pos: HashMap<&SelectedPackage, usize> = result
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, package)| (package, i))
+        .collect();
+    let n = result.order.len();
+    // `adj[u]` holds `(v, edge)`: u must merge before v.
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut radj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut ends: Vec<Option<(usize, usize)>> = vec![None; result.edges.len()];
+    for (e, edge) in result.edges.iter().enumerate() {
+        if !matches!(
+            edge.class,
+            DepClass::Depend | DepClass::Bdepend | DepClass::Rdepend
+        ) {
+            continue;
+        }
+        let (Some(&u), Some(&v)) = (pos.get(&edge.to), pos.get(&edge.from)) else {
+            continue;
+        };
+        if u == v {
+            continue;
+        }
+        adj[u].push((v, e));
+        radj[v].push(u);
+        ends[e] = Some((u, v));
+    }
+    let is_hard = |e: usize| matches!(result.edges[e].class, DepClass::Depend | DepClass::Bdepend);
+
+    let mut splits = Vec::new();
+    for (broken, &end) in ends.iter().enumerate() {
+        let Some((dep, consumer)) = end.filter(|(u, v)| u > v) else {
+            continue;
+        };
+        let from_consumer = reachable(consumer, n, |u| adj[u].iter().map(|&(v, _)| v));
+        let to_dep = reachable(dep, n, |v| radj[v].iter().copied());
+        if !from_consumer[dep] {
+            continue;
+        }
+        // Every edge on some path consumer ⇝ dep, plus the broken edge that
+        // closes it.
+        let on_cycle: Vec<usize> = ends
+            .iter()
+            .enumerate()
+            .filter_map(|(e, end)| {
+                let (u, v) = (*end)?;
+                (from_consumer[u] && to_dep[v]).then_some(e)
+            })
+            .collect();
+        if !on_cycle.iter().any(|&e| is_hard(e)) {
+            continue;
+        }
+
+        let mut groups: Vec<(usize, Interned<DefaultInterner>)> = on_cycle
+            .iter()
+            .filter_map(|&e| Some((ends[e]?.1, result.edges[e].via_use_flag?)))
+            .collect();
+        groups.sort_unstable_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
+        groups.dedup();
+        let mut candidates: Vec<SplitCandidate> = groups
+            .into_iter()
+            .filter_map(|(node, flag)| {
+                let dropped = |e: usize| {
+                    ends[e].is_some_and(|(_, v)| v == node)
+                        && result.edges[e].via_use_flag == Some(flag)
+                };
+                let still_closed = !dropped(broken)
+                    && reachable(consumer, n, |u| {
+                        adj[u]
+                            .iter()
+                            .filter(|&&(_, e)| !dropped(e))
+                            .map(|&(v, _)| v)
+                    })[dep];
+                (!still_closed).then(|| SplitCandidate {
+                    package: result.order[node].clone(),
+                    flag,
+                    build_time: on_cycle.iter().any(|&e| dropped(e) && is_hard(e)),
+                })
+            })
+            .collect();
+        candidates.sort_by_cached_key(|c| {
+            let key = format!("{}-{}", c.package.cpn, c.package.version);
+            (!c.build_time, key, c.flag.as_str().to_owned())
+        });
+        splits.push(CycleSplit {
+            broken: result.edges[broken].clone(),
+            candidates,
+        });
+    }
+    splits
+}
+
+/// Component id of every node; `succ[node]` lists nodes that come after it.
+fn tarjan_scc(succ: &[Vec<usize>]) -> Vec<usize> {
+    let n = succ.len();
+    let mut index = vec![usize::MAX; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack = Vec::new();
+    let mut comp = vec![usize::MAX; n];
+    let mut next_index = 0usize;
+    let mut next_comp = 0usize;
+
+    for start in 0..n {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        let mut call: Vec<(usize, usize)> = vec![(start, 0)];
+        while let Some(&mut (node, ref mut child)) = call.last_mut() {
+            if *child == 0 {
+                index[node] = next_index;
+                lowlink[node] = next_index;
+                next_index += 1;
+                stack.push(node);
+                on_stack[node] = true;
+            }
+            if *child < succ[node].len() {
+                let next = succ[node][*child];
+                *child += 1;
+                if index[next] == usize::MAX {
+                    call.push((next, 0));
+                } else if on_stack[next] {
+                    lowlink[node] = lowlink[node].min(index[next]);
+                }
+            } else {
+                if lowlink[node] == index[node] {
+                    loop {
+                        let member = stack.pop().expect("the stack holds this component");
+                        on_stack[member] = false;
+                        comp[member] = next_comp;
+                        if member == node {
+                            break;
+                        }
+                    }
+                    next_comp += 1;
+                }
+                call.pop();
+                if let Some(&(parent, _)) = call.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[node]);
+                }
+            }
+        }
+    }
+    comp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portage_atom::{Cpn, Version};
+
+    fn node(name: &str) -> SelectedPackage {
+        SelectedPackage::new(
+            Cpn::new("app-misc", name),
+            Version::parse("1.0").unwrap(),
+            None,
+        )
+    }
+
+    fn edge(from: &SelectedPackage, to: &SelectedPackage, class: DepClass) -> DepEdge {
+        DepEdge {
+            from: from.clone(),
+            to: to.clone(),
+            class,
+            via_use_flag: None,
+        }
+    }
+
+    fn names(order: &[SelectedPackage]) -> Vec<&str> {
+        order.iter().map(|p| p.cpn.package.as_str()).collect()
+    }
+
+    #[test]
+    fn hard_edge_survives_a_soft_cycle() {
+        // a <-> b on RDEPEND plus b DEPENDs c: the hard c -> b edge is never dropped.
+        let (a, b, c) = (node("a"), node("b"), node("c"));
+        let graph = vec![
+            edge(&a, &b, DepClass::Rdepend),
+            edge(&b, &a, DepClass::Rdepend),
+            edge(&b, &c, DepClass::Depend),
+            edge(&c, &b, DepClass::Rdepend),
+        ];
+        let order = install_order(&[a, b, c], &graph).order;
+        let n = names(&order);
+        assert_eq!(n.len(), 3);
+        let pos = |name: &str| n.iter().position(|x| *x == name).unwrap();
+        assert!(pos("c") < pos("b"), "hard edge inverted: {n:?}");
+    }
+
+    #[test]
+    fn pdepend_edges_do_not_constrain_the_order() {
+        let (a, b) = (node("a"), node("b"));
+        let graph = vec![
+            edge(&a, &b, DepClass::Pdepend),
+            edge(&b, &a, DepClass::Pdepend),
+        ];
+        let order = install_order(&[a.clone(), b.clone()], &graph).order;
+        assert_eq!(order.len(), 2);
+        assert!(order.contains(&a) && order.contains(&b));
+    }
+
+    #[test]
+    fn independent_packages_keep_a_deterministic_order() {
+        let (a, b, c) = (node("a"), node("b"), node("c"));
+        let one = install_order(&[a.clone(), b.clone(), c.clone()], &[]).order;
+        let two = install_order(&[c, a, b], &[]).order;
+        assert_eq!(one, two);
+        assert_eq!(names(&one), ["c", "b", "a"]);
+    }
+}

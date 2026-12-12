@@ -5,7 +5,7 @@
 //! and checking each plan's install order against its own graph (exactly where
 //! the order is total, by SCC constraints where it has cycles).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
 use portage_atom_pubgrub::{
@@ -122,9 +122,6 @@ enum OrderCheck {
     Topological,
     /// The topological order is total, so both backends must agree exactly.
     Exact,
-    /// Cycles are legitimate ties: an edge may be inverted only inside its own
-    /// SCC (hard edges only inside a hard SCC).
-    SccConstraints,
 }
 
 impl Scenario {
@@ -474,7 +471,10 @@ impl Scenario {
                 }
                 assert_order(a, "pubgrub", self.order_check);
                 assert_order(b, "resolvo", self.order_check);
-                if self.order_check == OrderCheck::Exact {
+                // One shared ordering over equal edge sets admits exactly one
+                // sequence, so any configured check tightens to an exact one
+                // when the plans agree on their graph.
+                if self.order_check == OrderCheck::Exact || edge_keys(a) == edge_keys(b) {
                     let (oa, ob) = (order_keys(a), order_keys(b));
                     assert_eq!(oa, ob, "install order diverged\n{}", side_by_side());
                 }
@@ -548,7 +548,6 @@ fn blocker_violations(plan: &Plan) -> Vec<(String, String, &'static str)> {
 }
 
 type OrderKey = (String, String, String, portage_solver::MergeRoot);
-type OrderGraph = HashMap<OrderKey, Vec<OrderKey>>;
 
 fn order_key(pkg: &SelectedPackage) -> OrderKey {
     let (cpn, slot, version) = key(pkg);
@@ -559,31 +558,20 @@ fn order_keys(plan: &Plan) -> Vec<OrderKey> {
     plan.install_order.iter().map(order_key).collect()
 }
 
+/// The plan's labelled edges as identity triples, sorted.
+fn edge_keys(plan: &Plan) -> Vec<(OrderKey, OrderKey, String)> {
+    let mut edges: Vec<_> = plan
+        .graph
+        .iter()
+        .map(|e| (order_key(&e.from), order_key(&e.to), e.class.to_string()))
+        .collect();
+    edges.sort();
+    edges
+}
+
 /// A dependency edge imposes no order when Portage merges it after the parent.
 fn relaxed(class: DepClass) -> bool {
     matches!(class, DepClass::Pdepend | DepClass::Idepend)
-}
-
-fn hard(class: DepClass) -> bool {
-    matches!(class, DepClass::Depend | DepClass::Bdepend)
-}
-
-/// `from` reaches `to` following `succ` edges (a cycle through the edge).
-fn reaches(from: &OrderKey, to: &OrderKey, succ: &OrderGraph) -> bool {
-    let mut stack = vec![from.clone()];
-    let mut seen = HashSet::new();
-    seen.insert(from.clone());
-    while let Some(node) = stack.pop() {
-        if node == *to {
-            return true;
-        }
-        for next in succ.get(&node).into_iter().flatten() {
-            if seen.insert(next.clone()) {
-                stack.push(next.clone());
-            }
-        }
-    }
-    false
 }
 
 fn assert_order(plan: &Plan, backend: &str, check: OrderCheck) {
@@ -607,46 +595,18 @@ fn assert_order(plan: &Plan, backend: &str, check: OrderCheck) {
         .map(|(i, p)| (order_key(p), i))
         .collect();
 
-    // Ordering graph: dependency -> dependent, for one edge filter.
-    let adjacency = |keep: &dyn Fn(DepClass) -> bool| -> OrderGraph {
-        let mut succ: OrderGraph = HashMap::new();
-        for edge in plan.graph.iter().filter(|e| keep(e.class)) {
-            succ.entry(order_key(&edge.to))
-                .or_default()
-                .push(order_key(&edge.from));
-        }
-        succ
-    };
-    let all_succ = adjacency(&|class| !relaxed(class));
-    let hard_succ = adjacency(&hard);
-
     for edge in &plan.graph {
         if relaxed(edge.class) {
             continue;
         }
         let (from, to) = (order_key(&edge.from), order_key(&edge.to));
-        let (fi, ti) = (position[&from], position[&to]);
-        if ti < fi {
-            continue;
-        }
-        let in_cycle = match check {
-            OrderCheck::Topological => false,
-            OrderCheck::SccConstraints => reaches(&from, &to, &all_succ),
-            OrderCheck::Exact => unreachable!(),
-        };
         assert!(
-            in_cycle,
+            position[&to] < position[&from],
             "{backend}: {} must install before {} ({:?})",
-            edge.to, edge.from, edge.class
+            edge.to,
+            edge.from,
+            edge.class
         );
-        if hard(edge.class) {
-            assert!(
-                check != OrderCheck::SccConstraints || reaches(&from, &to, &hard_succ),
-                "{backend}: hard edge {} -> {} may only be broken inside a hard cycle",
-                edge.to,
-                edge.from
-            );
-        }
     }
 }
 
@@ -2182,7 +2142,7 @@ fn differential_install_order_pdepend_cycle() {
         .package(pkg("app-misc/a-1.0", "0").pdepend(vec![dep("app-misc/b")]))
         .package(pkg("app-misc/b-1.0", "0").pdepend(vec![dep("app-misc/a")]))
         .target(any("app-misc/a"))
-        .order_check(OrderCheck::SccConstraints)
+        .order_check(OrderCheck::Exact)
         .run();
 }
 
@@ -2192,7 +2152,7 @@ fn differential_install_order_rdepend_cycle() {
         .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("app-misc/b")]))
         .package(pkg("app-misc/b-1.0", "0").rdepend(vec![dep("app-misc/a")]))
         .target(any("app-misc/a"))
-        .order_check(OrderCheck::SccConstraints)
+        .order_check(OrderCheck::Exact)
         .run();
 }
 
@@ -2202,6 +2162,6 @@ fn differential_install_order_hard_cycle() {
         .package(pkg("app-misc/a-1.0", "0").deps(vec![dep("app-misc/b")]))
         .package(pkg("app-misc/b-1.0", "0").bdepend(vec![dep("app-misc/a")]))
         .target(any("app-misc/a"))
-        .order_check(OrderCheck::SccConstraints)
+        .order_check(OrderCheck::Exact)
         .run();
 }

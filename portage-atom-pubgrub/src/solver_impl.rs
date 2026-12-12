@@ -14,7 +14,7 @@
 
 use portage_solver::{
     CededFlag, DepEdge, DroppedDep, InstalledPackage as SolverInstalled, Plan, SelectedPackage,
-    SolveError, Solver, TargetSpec, UseFlagRequirement, Violation,
+    SolveError, Solver, TargetSpec, UseFlagRequirement, Violation, install_order,
 };
 use pubgrub::PubGrubError;
 
@@ -107,18 +107,20 @@ impl Solver for PortageDependencyProvider {
                 .map(map_violation),
         );
 
-        let graph_result = PortageDependencyProvider::install_order_with_stats(self, &solution);
+        let selected: Vec<SelectedPackage> = solution
+            .iter()
+            .filter_map(|(p, v)| to_selected(p, v))
+            .collect();
+        let graph: Vec<DepEdge> = self
+            .dependency_graph(&solution)
+            .iter()
+            .filter_map(map_dep_edge)
+            .collect();
+        let ordered = install_order(&selected, &graph);
         Ok(Plan {
-            selected: solution
-                .iter()
-                .filter_map(|(p, v)| to_selected(p, v))
-                .collect(),
-            graph: graph_result.edges.iter().filter_map(map_dep_edge).collect(),
-            install_order: graph_result
-                .order
-                .into_iter()
-                .filter_map(|(p, v)| to_selected(&p, &v))
-                .collect(),
+            selected,
+            graph,
+            install_order: ordered.order,
             dropped_deps: self
                 .dropped_deps()
                 .iter()
@@ -163,6 +165,7 @@ impl Solver for PortageDependencyProvider {
                 .collect(),
             violations,
             slot_operator_bindings: self.slot_operator_bindings(&solution),
+            cycle_splits: ordered.cycle_splits,
         })
     }
 }
