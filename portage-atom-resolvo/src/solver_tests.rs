@@ -1202,6 +1202,7 @@ fn solve_cyclic_via_pdepend() {
 #[test]
 fn install_order_no_cycle() {
     // A DEPEND B, B has no deps. install_order → [B, A].
+    use portage_solver::Solver as SolverTrait;
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg(
         "app-misc/aaa-1.0",
@@ -1211,20 +1212,12 @@ fn install_order_no_cycle() {
     repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]));
 
     let mut provider = PortageDependencyProvider::new(&repo);
-    let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
-    let problem = Problem::new().requirements(vec![req]);
-
-    let mut solver = Solver::new(provider);
-    let solution = solver.solve(problem).unwrap();
-
-    let order = solver.provider().install_order(&solution).unwrap();
-    let names: Vec<String> = order
-        .iter()
-        .map(|&sid| solver.provider().package_cpv(sid).to_string())
-        .collect();
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "aaa"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    let names: Vec<String> = plan.install_order.iter().map(|p| p.to_string()).collect();
     // B must come before A.
-    let pos_b = names.iter().position(|n| n == "dev-lib/bbb-1.0").unwrap();
-    let pos_a = names.iter().position(|n| n == "app-misc/aaa-1.0").unwrap();
+    let pos_b = names.iter().position(|n| n.contains("bbb")).unwrap();
+    let pos_a = names.iter().position(|n| n.contains("aaa")).unwrap();
     assert!(
         pos_b < pos_a,
         "bbb should be installed before aaa, got: {:?}",
@@ -1237,31 +1230,24 @@ fn install_order_pdepend_deferred() {
     // A RDEPEND B, B PDEPEND A.
     // install_order should succeed (PDEPEND edge is deferred).
     // B should come before A (A needs B at runtime).
+    use portage_solver::Solver as SolverTrait;
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
         ..PackageDeps::default()
     }));
-    repo.add_pkg(pkg("app-misc/bbb-1.0", "0", vec![]).deps(PackageDeps {
+    repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]).deps(PackageDeps {
         pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
         ..PackageDeps::default()
     }));
 
     let mut provider = PortageDependencyProvider::new(&repo);
-    let req = provider.intern_requirement(&Dep::parse("app-misc/aaa").unwrap());
-    let problem = Problem::new().requirements(vec![req]);
-
-    let mut solver = Solver::new(provider);
-    let solution = solver.solve(problem).unwrap();
-
-    let order = solver.provider().install_order(&solution).unwrap();
-    let names: Vec<String> = order
-        .iter()
-        .map(|&sid| solver.provider().package_cpv(sid).to_string())
-        .collect();
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "aaa"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    let names: Vec<String> = plan.install_order.iter().map(|p| p.to_string()).collect();
     // B installed first, then A. B's PDEPEND on A is satisfied after.
-    let pos_b = names.iter().position(|n| n == "app-misc/bbb-1.0").unwrap();
-    let pos_a = names.iter().position(|n| n == "app-misc/aaa-1.0").unwrap();
+    let pos_b = names.iter().position(|n| n.contains("bbb")).unwrap();
+    let pos_a = names.iter().position(|n| n.contains("aaa")).unwrap();
     assert!(
         pos_b < pos_a,
         "bbb should be installed before aaa (PDEPEND deferred), got: {:?}",

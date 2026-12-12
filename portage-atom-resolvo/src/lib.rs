@@ -5,6 +5,7 @@
 //! vocabulary.
 #![warn(missing_docs)]
 
+mod order;
 mod pool;
 mod provider;
 mod repository;

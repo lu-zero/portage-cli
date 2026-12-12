@@ -24,6 +24,7 @@ use resolvo::{
     StringId, VersionSetId, VersionSetUnionId,
 };
 
+use crate::order;
 use crate::pool::{
     Candidate, DepEdge, InstalledEntry, InstalledSet, PackageName, PortagePool, VersionConstraint,
 };
@@ -1638,99 +1639,6 @@ impl PortageDependencyProvider {
             }
         }
     }
-
-    /// Compute an install order from a solver solution
-    ///
-    /// Returns `Ok(ordered)` with solvables in installation order
-    /// (dependencies before dependents), or `Err(cycle_members)` if
-    /// there is a hard cycle that cannot be broken by deferring
-    /// `PDEPEND` edges.
-    ///
-    /// The algorithm uses Kahn's topological sort on the non-PDEPEND
-    /// edges. PDEPEND edges are inherently deferrable (they represent
-    /// "install after me" rather than "must exist before me"), so
-    /// excluding them naturally breaks cycles that Portage handles via
-    /// post-merge installation.
-    pub fn install_order(
-        &self,
-        solution: &[SolvableId],
-    ) -> Result<Vec<SolvableId>, Vec<SolvableId>> {
-        let all_edges = self.dependency_graph(solution);
-
-        // Build adjacency list and in-degree map, excluding PDEPEND edges.
-        let mut adj: HashMap<SolvableId, Vec<SolvableId>> = HashMap::new();
-        let mut in_degree: HashMap<SolvableId, usize> = HashMap::new();
-
-        // Initialise all solution members.
-        for &sid in solution {
-            adj.entry(sid).or_default();
-            in_degree.entry(sid).or_insert(0);
-        }
-
-        for edge in &all_edges {
-            if edge.class == DepClass::Pdepend {
-                continue; // defer PDEPEND edges
-            }
-            adj.entry(edge.from).or_default();
-            // edge.from depends on edge.to, so edge.to → edge.from in the
-            // install order graph (to must be installed before from).
-            adj.entry(edge.to).or_default().push(edge.from);
-            *in_degree.entry(edge.from).or_insert(0) += 1;
-        }
-
-        // Kahn's algorithm.
-        let mut queue: std::collections::VecDeque<SolvableId> = in_degree
-            .iter()
-            .filter(|(_, deg)| **deg == 0)
-            .map(|(&sid, _)| sid)
-            .collect();
-
-        // Sort the initial queue for deterministic output.
-        let mut sorted_queue: Vec<SolvableId> = queue.drain(..).collect();
-        sorted_queue.sort_by(|a, b| {
-            let ma = self.pool.resolve_solvable(*a);
-            let mb = self.pool.resolve_solvable(*b);
-            ma.cpv.cmp(&mb.cpv)
-        });
-        queue.extend(sorted_queue);
-
-        let mut order = Vec::with_capacity(solution.len());
-
-        while let Some(node) = queue.pop_front() {
-            order.push(node);
-            if let Some(dependents) = adj.get(&node) {
-                let mut next = Vec::new();
-                for &dep in dependents {
-                    if let Some(deg) = in_degree.get_mut(&dep) {
-                        *deg -= 1;
-                        if *deg == 0 {
-                            next.push(dep);
-                        }
-                    }
-                }
-                // Sort for deterministic output.
-                next.sort_by(|a, b| {
-                    let ma = self.pool.resolve_solvable(*a);
-                    let mb = self.pool.resolve_solvable(*b);
-                    ma.cpv.cmp(&mb.cpv)
-                });
-                queue.extend(next);
-            }
-        }
-
-        if order.len() == solution.len() {
-            Ok(order)
-        } else {
-            // Remaining nodes form hard cycles.
-            let ordered_set: HashSet<SolvableId> = order.iter().copied().collect();
-            let cycle_members: Vec<SolvableId> = solution
-                .iter()
-                .copied()
-                .filter(|sid| !ordered_set.contains(sid))
-                .collect();
-            Err(cycle_members)
-        }
-    }
 }
 
 impl PortageDependencyProvider {
@@ -2352,19 +2260,7 @@ impl SolverTrait for PortageDependencyProvider {
             .into_iter()
             .filter_map(|edge| self.shared_edge(edge))
             .collect();
-        let install_order = match self.install_order(&solution) {
-            Ok(order) => order.iter().filter_map(|&sid| self.selected(sid)).collect(),
-            Err(cycle) => {
-                let names: Vec<String> = cycle
-                    .iter()
-                    .map(|&sid| self.pool.resolve_solvable(sid).cpv.to_string())
-                    .collect();
-                return Err(SolveError::NoSolution(format!(
-                    "dependency cycle among {}",
-                    names.join(", ")
-                )));
-            }
-        };
+        let install_order = order::install_order(&selected, &graph);
         let chosen: HashSet<SolvableId> = solution.iter().copied().collect();
         let decided: HashMap<(Cpn, Interned<DefaultInterner>), bool> = self
             .flag_decisions
