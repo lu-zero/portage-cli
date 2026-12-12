@@ -2246,3 +2246,46 @@ fn differential_install_order_hard_cycle() {
         .order_check(OrderCheck::Exact)
         .run();
 }
+
+#[test]
+fn differential_any_of_prefers_an_installed_branch() {
+    // virtual/editor: nano is installed, vim is merely in the plan.
+    let scenario = Scenario::new("|| prefers an installed branch over one in the plan")
+        .package(pkg("app-editors/nano-8.0", "0"))
+        .package(pkg("app-editors/vim-9.0", "0"))
+        .package(
+            pkg("app-misc/foo-1.0", "0").rdepend(vec![DepEntry::AnyOf(vec![
+                dep("app-editors/nano"),
+                dep("app-editors/vim"),
+            ])]),
+        )
+        .installed("app-editors/nano-8.0", "0", InstalledPolicy::Favor)
+        .installed("app-editors/vim-9.0", "0", InstalledPolicy::Favor)
+        .target(any("app-editors/vim"))
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    assert!(selected.contains("app-editors/nano"), "{selected:?}");
+
+    // An installed branch in the wrong slot needs a new one: the branch that
+    // needs no new slot wins.
+    let scenario = Scenario::new("|| skips an installed branch needing a new slot")
+        .package(pkg("app-misc/a-1.0", "1"))
+        .package(pkg("app-misc/a-2.0", "2"))
+        .package(pkg("app-misc/b-1.0", "0"))
+        .package(
+            pkg("app-misc/foo-1.0", "0").rdepend(vec![DepEntry::AnyOf(vec![
+                dep("app-misc/a:1"),
+                dep("app-misc/b"),
+            ])]),
+        )
+        .installed("app-misc/a-2.0", "2", InstalledPolicy::Favor)
+        .installed("app-misc/b-1.0", "0", InstalledPolicy::Favor)
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    assert!(selected.contains("app-misc/b"), "{selected:?}");
+    assert!(!selected.contains("app-misc/a"), "{selected:?}");
+}

@@ -205,12 +205,14 @@ fn solve_any_of() {
     let mut solver = Solver::new(provider);
     let solution = solver.solve(problem).unwrap();
 
-    // Should install foo-1.0 plus exactly one of bar or baz.
-    assert_eq!(solution.len(), 2);
+    // Should install foo-1.0 plus exactly one of bar or baz; the `||` group
+    // itself is an internal choice solvable.
     let cpvs: HashSet<String> = solution
         .iter()
         .map(|&sid| solver.provider().package_cpv(sid).to_string())
+        .filter(|cpv| !cpv.starts_with("__internal__/"))
         .collect();
+    assert_eq!(cpvs.len(), 2);
     assert!(cpvs.contains("app-misc/foo-1.0"));
     assert!(cpvs.contains("dev-lib/bar-1.0") || cpvs.contains("dev-lib/baz-1.0"));
 }
