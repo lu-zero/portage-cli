@@ -78,6 +78,7 @@ mod tests {
             iuse_defaults: Default::default(),
             deps: PackageDeps::default(),
             required_use: None,
+            ..VersionFacts::default()
         }
     }
 

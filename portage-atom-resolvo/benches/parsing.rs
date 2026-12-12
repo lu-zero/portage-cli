@@ -92,6 +92,7 @@ fn bench_repository_add(c: &mut Criterion) {
                         iuse_defaults: Default::default(),
                         deps: PackageDeps::default(),
                         required_use: None,
+                        ..VersionFacts::default()
                     },
                     UseConfig::new(),
                 );
@@ -132,6 +133,7 @@ fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> TestPkg {
                 ..PackageDeps::default()
             },
             required_use: None,
+            ..VersionFacts::default()
         },
     }
 }

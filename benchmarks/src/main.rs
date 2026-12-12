@@ -437,13 +437,14 @@ mod resolvo_solver {
                                 iuse,
                                 iuse_defaults: Default::default(),
                                 deps: PackageDeps {
-                                    depend: meta.depend.list().to_vec(),
-                                    rdepend: meta.rdepend.list().to_vec(),
-                                    bdepend: meta.bdepend.list().to_vec(),
-                                    pdepend: meta.pdepend.list().to_vec(),
-                                    idepend: meta.idepend.list().to_vec(),
+                                    depend: meta.depend.list().clone(),
+                                    rdepend: meta.rdepend.list().clone(),
+                                    bdepend: meta.bdepend.list().clone(),
+                                    pdepend: meta.pdepend.list().clone(),
+                                    idepend: meta.idepend.list().clone(),
                                 },
                                 required_use: None,
+                                ..VersionFacts::default()
                             };
                             (cpv.clone(), facts)
                         })

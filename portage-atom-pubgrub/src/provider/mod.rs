@@ -1,15 +1,14 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::repository::IUseDefault;
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use pubgrub::{Dependencies, SelectedDependencies};
 
 use crate::convert;
 use crate::package::{MergeRoot, PortagePackage};
-use crate::repository::{PackageRepository, PackageVersions};
 use crate::use_config::{UseConfig, UseFlagState};
 use crate::version_set::PortageVersionSet;
+use portage_solver::{IUseDefault, PackageRepository, VersionFacts};
 use version_map::VersionMap;
 
 /// Post-solve USE-requirement analysis
@@ -581,7 +580,7 @@ impl PortageDependencyProvider {
         let known_cache: std::cell::RefCell<HashMap<Cpn, Vec<convert::KnownVersion>>> =
             Default::default();
         let known_versions = |c: &Cpn| -> Vec<convert::KnownVersion> {
-            let known = |version: Version, meta: &PackageVersions| convert::KnownVersion {
+            let known = |version: Version, meta: &VersionFacts| convert::KnownVersion {
                 version,
                 slot: meta.slot.map(|slot| portage_atom::Slot {
                     slot,

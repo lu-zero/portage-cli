@@ -35,7 +35,8 @@ mod solver;
 mod use_config;
 
 pub use facts::{
-    DepClass, IUseDefault, PackageDeps, PackageRepository, VersionFacts, rank_slots_by_version,
+    DepClass, IUseDefault, InstalledVersion, PackageDeps, PackageRepository, VersionFacts,
+    WithInstalled, rank_slots_by_version,
 };
 pub use required_use::RequiredUse;
 pub use solution::{

@@ -655,7 +655,7 @@ pub(crate) fn resolve_parent_flag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::{InMemoryRepository, PackageDeps};
+    use crate::{InMemoryRepository, PackageDeps};
     use portage_atom::interner::Interned;
     use portage_atom::{Cpn, Dep, DepEntry};
 

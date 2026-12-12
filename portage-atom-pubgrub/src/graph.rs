@@ -990,8 +990,8 @@ fn reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::{InMemoryRepository, PackageDeps};
     use crate::version_set::PortageVersionSet;
+    use crate::{InMemoryRepository, PackageDeps};
     use portage_atom::interner::{DefaultInterner, Interned};
     use portage_atom::{Cpn, Cpv, Dep, DepEntry};
 

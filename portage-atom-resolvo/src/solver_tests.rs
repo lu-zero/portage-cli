@@ -26,10 +26,11 @@ fn pkg(cpv: &str, slot: &str, deps: Vec<DepEntry>) -> TestPkg {
             iuse: vec![],
             iuse_defaults: Default::default(),
             deps: PackageDeps {
-                depend: deps,
+                depend: deps.into(),
                 ..PackageDeps::default()
             },
             required_use: None,
+            ..VersionFacts::default()
         },
         use_config: UseConfig::new(),
     }
@@ -1103,9 +1104,9 @@ fn solve_deps_from_multiple_classes() {
     // All three should appear in the solution.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
-        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap())],
-        bdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/qux").unwrap())],
+        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())].into(),
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/baz").unwrap())].into(),
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/qux").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
@@ -1134,7 +1135,7 @@ fn solve_pdepend_treated_as_requirement() {
     // foo has PDEPEND on bar. For now it's treated as a hard requirement.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
-        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
@@ -1153,7 +1154,7 @@ fn solve_empty_dep_classes_ignored() {
     // foo has only RDEPEND on bar, all other classes empty.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]));
@@ -1175,11 +1176,11 @@ fn solve_cyclic_via_pdepend() {
     // Solver should select both A and B.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("app-misc/bbb").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("app-misc/bbb-1.0", "0", vec![]).deps(PackageDeps {
-        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
+        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())].into(),
         ..PackageDeps::default()
     }));
 
@@ -1233,11 +1234,11 @@ fn install_order_pdepend_deferred() {
     use portage_solver::Solver as SolverTrait;
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]).deps(PackageDeps {
-        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())],
+        pdepend: vec![DepEntry::Atom(Dep::parse("app-misc/aaa").unwrap())].into(),
         ..PackageDeps::default()
     }));
 
@@ -1261,9 +1262,9 @@ fn dependency_graph_labels() {
     // dependency_graph() should return 3 edges with correct classes.
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/aaa-1.0", "0", vec![]).deps(PackageDeps {
-        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())],
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ccc").unwrap())],
-        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ddd").unwrap())],
+        depend: vec![DepEntry::Atom(Dep::parse("dev-lib/bbb").unwrap())].into(),
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ccc").unwrap())].into(),
+        pdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/ddd").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo.add_pkg(pkg("dev-lib/bbb-1.0", "0", vec![]));
@@ -1460,7 +1461,7 @@ fn installed_deps_are_resolved() {
 
     let mut installed = InstalledSet::new();
     installed.add_favored(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap())].into(),
         ..PackageDeps::default()
     }));
 
@@ -1815,7 +1816,7 @@ fn app_with_build_tool() -> InMemoryRepository {
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("dev-build/tool-1.0", "0", vec![]));
     repo.add_pkg(pkg("app-misc/app-1.0", "0", vec![]).deps(PackageDeps {
-        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())],
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())].into(),
         ..PackageDeps::default()
     }));
     repo
@@ -1896,8 +1897,8 @@ fn locked_installed_solvable_lists_runtime_deps_only() {
     repo.add_pkg(pkg("dev-build/tool-1.0", "0", vec![]));
     repo.add_pkg(pkg("dev-libs/runtime-1.0", "0", vec![]));
     repo.add_pkg(pkg("app-misc/app-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/runtime").unwrap())],
-        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/runtime").unwrap())].into(),
+        bdepend: vec![DepEntry::Atom(Dep::parse("dev-build/tool").unwrap())].into(),
         ..PackageDeps::default()
     }));
     let mut provider = PortageDependencyProvider::new(&repo);
@@ -1932,7 +1933,7 @@ fn missing_hard_dep_is_reported_and_solving_continues() {
     use portage_solver::Solver as SolverTrait;
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]).deps(PackageDeps {
-        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/missing").unwrap())],
+        rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/missing").unwrap())].into(),
         ..PackageDeps::default()
     }));
     let mut provider = PortageDependencyProvider::new(&repo);

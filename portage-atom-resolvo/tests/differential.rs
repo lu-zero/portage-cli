@@ -50,27 +50,27 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
 
 impl Pkg {
     fn deps(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps.depend = deps;
+        self.deps.depend = deps.into();
         self
     }
 
     fn rdepend(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps.rdepend = deps;
+        self.deps.rdepend = deps.into();
         self
     }
 
     fn bdepend(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps.bdepend = deps;
+        self.deps.bdepend = deps.into();
         self
     }
 
     fn idepend(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps.idepend = deps;
+        self.deps.idepend = deps.into();
         self
     }
 
     fn pdepend(mut self, deps: Vec<DepEntry>) -> Self {
-        self.deps.pdepend = deps;
+        self.deps.pdepend = deps.into();
         self
     }
 
@@ -433,6 +433,7 @@ impl Scenario {
                     iuse_defaults: pkg.iuse_defaults.clone(),
                     deps: pkg.deps.clone(),
                     required_use: pkg.required_use.clone(),
+                    ..VersionFacts::default()
                 },
                 desired_use,
             );

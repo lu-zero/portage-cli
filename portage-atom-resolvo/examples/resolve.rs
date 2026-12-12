@@ -27,10 +27,11 @@ fn facts(slot: &str, subslot: Option<&str>, deps: Vec<DepEntry>) -> VersionFacts
         iuse: vec![],
         iuse_defaults: Default::default(),
         deps: PackageDeps {
-            depend: deps,
+            depend: deps.into(),
             ..PackageDeps::default()
         },
         required_use: None,
+        ..VersionFacts::default()
     }
 }
 

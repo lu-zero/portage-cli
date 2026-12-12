@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Cpv, DepEntry, Version};
+use portage_atom::{Cpn, Cpv, DepEntry, DepList, Version};
 
 use crate::{RequiredUse, UseConfig};
 
@@ -24,21 +24,41 @@ pub enum IUseDefault {
 }
 
 /// Structured dependency trees separated by PMS class
+///
+/// Each class is a [`DepList`], so a caller whose source is already one hands
+/// it off as a refcount bump instead of a deep clone.
 #[derive(Clone, Debug, Default)]
 pub struct PackageDeps {
     /// DEPEND — build-time dependencies
-    pub depend: Vec<DepEntry>,
+    pub depend: DepList,
     /// RDEPEND — runtime dependencies
-    pub rdepend: Vec<DepEntry>,
+    pub rdepend: DepList,
     /// BDEPEND — build-host dependencies (EAPI 7+)
-    pub bdepend: Vec<DepEntry>,
+    pub bdepend: DepList,
     /// PDEPEND — post-merge dependencies
-    pub pdepend: Vec<DepEntry>,
+    pub pdepend: DepList,
     /// IDEPEND — install-time dependencies (EAPI 8+)
-    pub idepend: Vec<DepEntry>,
+    pub idepend: DepList,
 }
 
 impl PackageDeps {
+    /// Build from five dependency lists (each `Into<DepList>`)
+    pub fn new(
+        depend: impl Into<DepList>,
+        rdepend: impl Into<DepList>,
+        bdepend: impl Into<DepList>,
+        pdepend: impl Into<DepList>,
+        idepend: impl Into<DepList>,
+    ) -> Self {
+        Self {
+            depend: depend.into(),
+            rdepend: rdepend.into(),
+            bdepend: bdepend.into(),
+            pdepend: pdepend.into(),
+            idepend: idepend.into(),
+        }
+    }
+
     /// Iterate over all dependency classes and their entries, skipping empty
     /// classes.
     ///
@@ -46,11 +66,11 @@ impl PackageDeps {
     /// IDEPEND).
     pub fn iter_classes(&self) -> impl Iterator<Item = (DepClass, &[DepEntry])> {
         [
-            (DepClass::Depend, self.depend.as_slice()),
-            (DepClass::Rdepend, self.rdepend.as_slice()),
-            (DepClass::Bdepend, self.bdepend.as_slice()),
-            (DepClass::Pdepend, self.pdepend.as_slice()),
-            (DepClass::Idepend, self.idepend.as_slice()),
+            (DepClass::Depend, &*self.depend),
+            (DepClass::Rdepend, &*self.rdepend),
+            (DepClass::Bdepend, &*self.bdepend),
+            (DepClass::Pdepend, &*self.pdepend),
+            (DepClass::Idepend, &*self.idepend),
         ]
         .into_iter()
         .filter(|(_, entries)| !entries.is_empty())
@@ -86,8 +106,10 @@ impl std::fmt::Display for DepClass {
 
 /// Metadata for a single ebuild version, including its dependency trees
 ///
-/// Solver-agnostic equivalent of `portage-atom-pubgrub::PackageVersions`.
-#[derive(Clone, Debug)]
+/// The superset both solver bridges consume: pubgrub reads every field,
+/// resolvo ignores the candidate-supply hints ([`Self::needs_unmask`],
+/// [`Self::live`]).
+#[derive(Clone, Debug, Default)]
 pub struct VersionFacts {
     /// Slot name for this version
     pub slot: Option<Interned<DefaultInterner>>,
@@ -104,6 +126,13 @@ pub struct VersionFacts {
     /// `REQUIRED_USE` constraint (a *fact*, not policy). `None` when the ebuild
     /// declares no `REQUIRED_USE`.
     pub required_use: Option<RequiredUse>,
+    /// PMS table 8.6: empty `||` / `^^` after USE strip matches (EAPI 0–6)
+    pub empty_any_of_matches: bool,
+    /// Outside the caller's keyword/mask/license acceptance, offered only in
+    /// widened candidate-supply mode (`--autounmask`)
+    pub needs_unmask: bool,
+    /// Live ebuild (`*9999` version shape, or `PROPERTIES=live`)
+    pub live: bool,
 }
 
 /// Trait for a package repository that the solver can query
@@ -151,6 +180,63 @@ pub trait PackageRepository {
         }
         rank_slots_by_version(best)
     }
+
+    /// The installed versions of `cpn`
+    ///
+    /// Read while the provider is built, so a kept install is reduced with
+    /// its built USE and a `=V*` range can exclude installed versions the
+    /// glob rejects.
+    fn installed_for(&self, _cpn: &Cpn) -> &[InstalledVersion] {
+        &[]
+    }
+}
+
+/// An installed version of a package, as provider construction reads it
+#[derive(Clone)]
+pub struct InstalledVersion {
+    /// The installed version
+    pub version: Version,
+    /// The USE it was built with
+    pub built_use: UseConfig,
+    /// It stays installed, so a repository copy of it is reduced with
+    /// `built_use` instead of [`desired_use`](PackageRepository::desired_use)
+    pub kept: bool,
+    /// The metadata recorded when it was installed, used when the repository
+    /// does not offer this version
+    pub meta: VersionFacts,
+}
+
+/// A [`PackageRepository`] view that adds the installed versions (see
+/// [`PackageRepository::installed_for`])
+///
+/// Every other query is forwarded to `inner` unchanged.
+pub struct WithInstalled<R> {
+    /// The wrapped repository
+    pub inner: R,
+    /// Installed versions per package
+    pub installed: HashMap<Cpn, Vec<InstalledVersion>>,
+}
+
+impl<R: PackageRepository> PackageRepository for WithInstalled<R> {
+    fn all_packages(&self) -> Vec<Cpn> {
+        self.inner.all_packages()
+    }
+
+    fn versions_for(&self, cpn: &Cpn) -> Vec<(Cpv, VersionFacts)> {
+        self.inner.versions_for(cpn)
+    }
+
+    fn slots_for(&self, cpn: &Cpn) -> Vec<Interned<DefaultInterner>> {
+        self.inner.slots_for(cpn)
+    }
+
+    fn desired_use(&self, cpv: &Cpv) -> UseConfig {
+        self.inner.desired_use(cpv)
+    }
+
+    fn installed_for(&self, cpn: &Cpn) -> &[InstalledVersion] {
+        self.installed.get(cpn).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// Order slots by their best version (ascending; the newest-version slot
@@ -189,7 +275,7 @@ mod tests {
     #[test]
     fn iter_classes_skips_empty() {
         let deps = PackageDeps {
-            rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/x").unwrap())],
+            rdepend: vec![DepEntry::Atom(Dep::parse("dev-libs/x").unwrap())].into(),
             ..PackageDeps::default()
         };
         let classes: Vec<_> = deps.iter_classes().map(|(c, _)| c).collect();

@@ -1,7 +1,8 @@
 use super::*;
-use crate::repository::{InMemoryRepository, PackageDeps, PackageVersions};
+use crate::{InMemoryRepository, PackageDeps};
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Dep, DepEntry, DepList};
+use portage_solver::VersionFacts;
 use pubgrub::DependencyProvider as _;
 use std::collections::HashMap; // for choose_version in tests
 
@@ -2622,7 +2623,7 @@ fn use_flag_not_needed_when_iuse_default_on() {
     defaults.insert(Interned::intern("flag"), IUseDefault::Enabled);
     repo.add_package_versions(
         portage_atom::Cpv::parse("dev-libs/b-1.0").unwrap(),
-        PackageVersions {
+        VersionFacts {
             slot: Some(Interned::intern("0")),
             subslot: None,
             repo: None,
@@ -3914,8 +3915,8 @@ fn many_conditional_use_deps_on_one_atom_still_pull_it_in() {
 
 // ---- Widened candidate supply (`needs_unmask` tiering) ----
 
-fn tagged_version(cpv: &str) -> (portage_atom::Cpv, PackageVersions) {
-    let mut pv = PackageVersions {
+fn tagged_version(cpv: &str) -> (portage_atom::Cpv, VersionFacts) {
+    let mut pv = VersionFacts {
         slot: Some(Interned::intern("0")),
         subslot: None,
         repo: None,
@@ -3932,13 +3933,13 @@ fn tagged_version(cpv: &str) -> (portage_atom::Cpv, PackageVersions) {
     (portage_atom::Cpv::parse(cpv).unwrap(), pv)
 }
 
-fn accepted_version(cpv: &str) -> (portage_atom::Cpv, PackageVersions) {
+fn accepted_version(cpv: &str) -> (portage_atom::Cpv, VersionFacts) {
     let (cpv, mut pv) = tagged_version(cpv);
     pv.needs_unmask = false;
     (cpv, pv)
 }
 
-fn add_all(repo: &mut InMemoryRepository, entries: Vec<(portage_atom::Cpv, PackageVersions)>) {
+fn add_all(repo: &mut InMemoryRepository, entries: Vec<(portage_atom::Cpv, VersionFacts)>) {
     for (cpv, pv) in entries {
         repo.add_package_versions(cpv, pv);
     }
@@ -4017,7 +4018,7 @@ fn choice_branch_needing_unmask_loses_to_untagged_branch() {
         &mut repo,
         vec![(
             portage_atom::Cpv::parse("app-parent/parent-1.0").unwrap(),
-            PackageVersions {
+            VersionFacts {
                 slot: Some(Interned::intern("0")),
                 subslot: None,
                 repo: None,
@@ -4064,7 +4065,7 @@ fn choice_branch_needing_unmask_loses_to_untagged_branch() {
     );
 }
 
-fn live_tagged_version(cpv: &str) -> (portage_atom::Cpv, PackageVersions) {
+fn live_tagged_version(cpv: &str) -> (portage_atom::Cpv, VersionFacts) {
     let (cpv, mut pv) = tagged_version(cpv);
     pv.live = true;
     (cpv, pv)
@@ -4080,7 +4081,7 @@ fn tagged_live_is_never_selected_transitively() {
         vec![
             (
                 portage_atom::Cpv::parse("app-parent/parent-1.0").unwrap(),
-                PackageVersions {
+                VersionFacts {
                     slot: Some(Interned::intern("0")),
                     subslot: None,
                     repo: None,
@@ -4303,7 +4304,7 @@ fn solve_kept_curl(policy: InstalledPolicy, kept_use: bool) -> Option<Version> {
     );
     // VDB USE: built without http2.
     let installed = installed_version("8.0", None, kept_use, "");
-    let mut provider = PortageDependencyProvider::new(crate::repository::WithInstalled {
+    let mut provider = PortageDependencyProvider::new(crate::WithInstalled {
         inner: repo,
         installed: HashMap::from([(curl_cpv.cpn, vec![installed])]),
     });
@@ -4399,7 +4400,7 @@ fn glob_dep_skips_an_installed_only_version_that_does_not_match() {
     );
     // 3.01 is installed but the repository no longer offers it.
     let installed = installed_version("3.01", Some("0"), true, "");
-    let mut provider = PortageDependencyProvider::new(crate::repository::WithInstalled {
+    let mut provider = PortageDependencyProvider::new(crate::WithInstalled {
         inner: repo,
         installed: HashMap::from([(nasm_cpn, vec![installed.clone()])]),
     });
@@ -4423,12 +4424,12 @@ fn installed_version(
     slot: Option<&str>,
     kept: bool,
     rdepend: &str,
-) -> crate::repository::InstalledVersion {
-    crate::repository::InstalledVersion {
+) -> crate::InstalledVersion {
+    crate::InstalledVersion {
         version: Version::parse(version).unwrap(),
         built_use: UseConfig::new(),
         kept,
-        meta: crate::repository::PackageVersions {
+        meta: VersionFacts {
             slot: slot.map(Interned::intern),
             subslot: None,
             repo: None,
@@ -4470,7 +4471,7 @@ fn installed_only_version_satisfies_a_subslot_pin() {
         let mut hip_7 = installed_version("7.2.0", Some("0"), true, "");
         hip_7.meta.subslot = recorded.map(Interned::intern);
         let hip_cpn = Cpn::parse("dev-util/hip").unwrap();
-        let mut provider = PortageDependencyProvider::new(crate::repository::WithInstalled {
+        let mut provider = PortageDependencyProvider::new(crate::WithInstalled {
             inner: repo,
             installed: HashMap::from([(hip_cpn, vec![hip_7])]),
         });
@@ -4504,7 +4505,7 @@ fn installed_only_version_keeps_its_recorded_deps() {
     let app_cpn = Cpn::parse("test/app").unwrap();
     let slot_map = build_slot_map(&repo);
     let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
-        crate::repository::WithInstalled {
+        crate::WithInstalled {
             inner: repo,
             installed: HashMap::from([(
                 app_cpn,
@@ -4544,7 +4545,7 @@ fn repair_provider(prefer_update: bool) -> (PortageDependencyProvider, PortagePa
     let app_cpn = Cpn::parse("test/app").unwrap();
     let slot_map = build_slot_map(&repo);
     let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
-        crate::repository::WithInstalled {
+        crate::WithInstalled {
             inner: repo,
             installed: HashMap::from([(
                 app_cpn,
@@ -4604,7 +4605,7 @@ fn repair_target_takes_the_newest_version_keeping_its_installed_subslot() {
     installed.meta.subslot = Some(Interned::intern("2"));
     let slot_map = build_slot_map(&repo);
     let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
-        crate::repository::WithInstalled {
+        crate::WithInstalled {
             inner: repo,
             installed: HashMap::from([(app_cpn, vec![installed])]),
         },

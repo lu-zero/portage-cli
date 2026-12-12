@@ -10,8 +10,8 @@ use std::fmt;
 
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{
-    Blocker, Cpn, Cpv, Dep, DepEntry, Operator, SlotDep, SlotOperator, UseDefault, UseDepKind,
-    Version,
+    Blocker, Cpn, Cpv, Dep, DepEntry, DepList, Operator, SlotDep, SlotOperator, UseDefault,
+    UseDepKind, Version,
 };
 use portage_solver::{
     CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, PackageDeps,
@@ -2861,13 +2861,13 @@ fn kept_deps(deps: &PackageDeps, with_bdeps: bool) -> PackageDeps {
         depend: if with_bdeps {
             deps.depend.clone()
         } else {
-            Vec::new()
+            DepList::default()
         },
         rdepend: deps.rdepend.clone(),
         bdepend: if with_bdeps {
             deps.bdepend.clone()
         } else {
-            Vec::new()
+            DepList::default()
         },
         pdepend: deps.pdepend.clone(),
         idepend: deps.idepend.clone(),
