@@ -1949,3 +1949,57 @@ fn missing_hard_dep_is_reported_and_solving_continues() {
         plan.dropped_deps
     );
 }
+
+#[test]
+fn seeded_constructor_skips_packages_outside_the_closure() {
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/root-1.0",
+        "0",
+        vec![DepEntry::Atom(Dep::parse("dev-libs/inside").unwrap())],
+    ));
+    repo.add_pkg(pkg("dev-libs/inside-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/outside-1.0", "0", vec![]));
+
+    let provider = PortageDependencyProvider::with_installed_seeded(
+        &repo,
+        &InstalledSet::new(),
+        vec![Cpn::new("app-misc", "root")],
+    );
+
+    assert!(provider.is_materialized(Cpn::new("app-misc", "root")));
+    assert!(provider.is_materialized(Cpn::new("dev-libs", "inside")));
+    assert!(!provider.is_materialized(Cpn::new("dev-libs", "outside")));
+}
+
+#[test]
+fn seeded_constructor_follows_off_side_and_later_any_of_branches() {
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/root-1.0",
+        "0",
+        vec![
+            DepEntry::UseConditional {
+                flag: Interned::intern("cond"),
+                negate: false,
+                children: vec![DepEntry::Atom(Dep::parse("dev-libs/off-only").unwrap())],
+            },
+            DepEntry::AnyOf(vec![
+                DepEntry::Atom(Dep::parse("dev-libs/first").unwrap()),
+                DepEntry::Atom(Dep::parse("dev-libs/later").unwrap()),
+            ]),
+        ],
+    ));
+    repo.add_pkg(pkg("dev-libs/off-only-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/first-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/later-1.0", "0", vec![]));
+
+    let provider = PortageDependencyProvider::with_installed_seeded(
+        &repo,
+        &InstalledSet::new(),
+        vec![Cpn::new("app-misc", "root")],
+    );
+
+    assert!(provider.is_materialized(Cpn::new("dev-libs", "off-only")));
+    assert!(provider.is_materialized(Cpn::new("dev-libs", "later")));
+}

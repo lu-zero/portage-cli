@@ -5,7 +5,7 @@
 //! [`DependencyProvider`] so that [`resolvo::Solver`] can resolve
 //! Portage-style dependencies.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use portage_atom::interner::{DefaultInterner, Interned};
@@ -295,6 +295,21 @@ impl PortageDependencyProvider {
     /// Installed packages *not* in the repository are injected as extra
     /// solvables so the solver can reference them.
     pub fn with_installed(repo: &dyn PackageRepository, installed: &InstalledSet) -> Self {
+        Self::with_installed_seeded(repo, installed, repo.all_packages())
+    }
+
+    /// Build a provider over only the packages reachable from `seeds`.
+    ///
+    /// The closure is a superset for any USE outcome: a dependency atom is
+    /// followed on both sides of its USE conditional and into every `||`
+    /// branch. Every CPN the repository reports as installed is seeded too,
+    /// so installed matching stays eager. [`Self::new`] and
+    /// [`Self::with_installed`] seed the whole tree.
+    pub fn with_installed_seeded(
+        repo: &dyn PackageRepository,
+        installed: &InstalledSet,
+        seeds: Vec<Cpn>,
+    ) -> Self {
         let mut pool = PortagePool::new();
         let mut candidates: HashMap<NameId, Vec<SolvableId>> = HashMap::new();
         let dep_map: HashMap<SolvableId, KnownDependencies> = HashMap::new();
@@ -307,9 +322,28 @@ impl PortageDependencyProvider {
         // (cpn, flag) -> whether any ceding version prefers the flag on.
         let mut solver_flags: HashMap<(Cpn, Interned<DefaultInterner>), bool> = HashMap::new();
         let mut repo_installed: HashMap<(Cpn, Version), InstalledVersion> = HashMap::new();
+        let mut queue: VecDeque<Cpn> = seeds.into_iter().collect();
+        let mut seen: HashSet<Cpn> = queue.iter().copied().collect();
+        // Installed packages stay eager: their CPNs join the closure even
+        // when nothing reachable references them.
         for cpn in repo.all_packages() {
+            if !repo.installed_for(&cpn).is_empty() && seen.insert(cpn) {
+                queue.push_back(cpn);
+            }
+        }
+        for entry in &installed.entries {
+            let cpn = entry.package.cpn;
+            if seen.insert(cpn) {
+                queue.push_back(cpn);
+            }
+            if let Some(facts) = &entry.facts {
+                enqueue_dep_cpns(&facts.deps, &mut seen, &mut queue);
+            }
+        }
+        while let Some(cpn) = queue.pop_front() {
             for installed in repo.installed_for(&cpn) {
                 repo_installed.insert((cpn, installed.version.clone()), installed.clone());
+                enqueue_dep_cpns(&installed.meta.deps, &mut seen, &mut queue);
             }
             for (cpv, facts) in repo.versions_for(&cpn) {
                 let desired_use = repo.desired_use(&cpv);
@@ -347,6 +381,7 @@ impl PortageDependencyProvider {
                 );
                 candidates.entry(name_id).or_default().push(sid);
                 real_solvables.push(sid);
+                enqueue_dep_cpns(&pkg_deps, &mut seen, &mut queue);
                 solvable_meta.push((sid, pkg_deps));
             }
         }
@@ -1535,6 +1570,14 @@ impl PortageDependencyProvider {
     /// Access the underlying pool (for inspecting solution results)
     pub fn pool(&self) -> &PortagePool {
         &self.pool
+    }
+
+    /// Whether `cpn` was materialized from the repository (test introspection)
+    #[cfg(test)]
+    pub(crate) fn is_materialized(&self, cpn: Cpn) -> bool {
+        self.cpn_slots
+            .get(&(cpn, MergeRoot::Target))
+            .is_some_and(|names| names.iter().any(|name| self.candidates.contains_key(name)))
     }
 
     /// Debug: return display names for all NameIds that have no candidates
@@ -3262,4 +3305,34 @@ fn resolve_use_deps(dep: &Dep, use_config: &UseConfig) -> Vec<(Interned<DefaultI
     #[allow(clippy::unnecessary_sort_by)]
     constraints.sort_by(|a, b| a.0.cmp(&b.0));
     constraints
+}
+
+/// Queue every package `deps` names, on both sides of a USE conditional and
+/// every `||` branch, so the closure holds for any USE outcome.
+fn enqueue_dep_cpns(deps: &PackageDeps, seen: &mut HashSet<Cpn>, queue: &mut VecDeque<Cpn>) {
+    for (_, entries) in deps.iter_classes() {
+        for entry in entries {
+            enqueue_entry_cpns(entry, seen, queue);
+        }
+    }
+}
+
+fn enqueue_entry_cpns(entry: &DepEntry, seen: &mut HashSet<Cpn>, queue: &mut VecDeque<Cpn>) {
+    match entry {
+        // A blocker is a post-solve check, so its target is not a candidate.
+        DepEntry::Atom(dep) => {
+            if dep.blocker.is_none() && seen.insert(dep.cpn) {
+                queue.push_back(dep.cpn);
+            }
+        }
+        DepEntry::UseConditional { children, .. }
+        | DepEntry::AllOf(children)
+        | DepEntry::AnyOf(children)
+        | DepEntry::ExactlyOneOf(children)
+        | DepEntry::AtMostOneOf(children) => {
+            for child in children {
+                enqueue_entry_cpns(child, seen, queue);
+            }
+        }
+    }
 }
