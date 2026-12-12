@@ -420,6 +420,13 @@ pub struct PortageDependencyProvider {
     pub(crate) solved_use_decisions: HashMap<PortagePackage, bool>,
     /// Solver-selected version for each virtual node in the last successful solve.
     pub(crate) selected_virtuals: HashMap<PortagePackage, Version>,
+    /// Blockers declared inside a virtual branch (`||`, `^^`, ceded USE), with
+    /// the virtual version that activates the branch
+    ///
+    /// The virtual node is stripped from the returned solution, so
+    /// [`check_branch_blockers`](Self::check_branch_blockers) evaluates these
+    /// against [`Self::selected_virtuals`] instead of the plan.
+    pub(crate) branch_blockers: Vec<BranchBlocker>,
 }
 
 /// A USE flag the caller ceded to the solver, with the value the solver chose
@@ -452,6 +459,19 @@ pub(crate) struct HostEntry {
     pub active_use: Vec<Interned<DefaultInterner>>,
     /// The host instance's `IUSE` (VDB `IUSE`), stripped of `+`/`-` defaults
     pub iuse: Vec<Interned<DefaultInterner>>,
+}
+
+/// A blocker declared inside a virtual branch
+#[derive(Debug, Clone)]
+pub(crate) struct BranchBlocker {
+    /// The real package declaring it
+    pub owner: PortagePackage,
+    /// The virtual node whose selected version activates the branch
+    pub gate: PortagePackage,
+    /// The virtual version that activates the branch
+    pub gate_version: Version,
+    /// The blocker atom
+    pub blocker: Dep,
 }
 
 /// Build the whole-repository slot map used by `convert_deps` to resolve
@@ -555,6 +575,7 @@ impl PortageDependencyProvider {
         // Second pass: register versions and convert deps for the closure of
         // `seeds` — every package referenced by a converted dependency (or a
         // virtual choice branch) is queued in turn.
+        let mut branch_blockers = Vec::new();
         let mut queue: std::collections::VecDeque<Cpn> = seeds.into_iter().collect();
         let mut seen: HashSet<Cpn> = queue.iter().copied().collect();
         let known_cache: std::cell::RefCell<HashMap<Cpn, Vec<convert::KnownVersion>>> =
@@ -730,12 +751,17 @@ impl PortageDependencyProvider {
                 version_data.installed_only = recorded.is_some();
                 version_data.subslot = meta.subslot;
 
+                register_virtual_choices(
+                    &mut packages,
+                    all_virtual_choices,
+                    &pkg,
+                    &mut branch_blockers,
+                );
+
                 let entry = packages.entry(pkg).or_insert_with(|| PackageData {
                     versions: VersionMap::new(),
                 });
                 entry.versions.insert(cpv.version.clone(), version_data);
-
-                register_virtual_choices(&mut packages, all_virtual_choices);
             }
         }
 
@@ -854,6 +880,7 @@ impl PortageDependencyProvider {
             use_decision_meta,
             solved_use_decisions: HashMap::default(),
             selected_virtuals: HashMap::default(),
+            branch_blockers,
         }
     }
 
@@ -1547,8 +1574,11 @@ impl PortageDependencyProvider {
 fn register_virtual_choices(
     packages: &mut HashMap<PortagePackage, PackageData>,
     choices: Vec<convert::VirtualChoice>,
+    owner: &PortagePackage,
+    branch_blockers: &mut Vec<BranchBlocker>,
 ) {
     for vc in choices {
+        let gate = vc.package.clone();
         let entry = packages.entry(vc.package).or_insert_with(|| PackageData {
             versions: VersionMap::new(),
         });
@@ -1575,13 +1605,16 @@ fn register_virtual_choices(
                 vd.use_deps = udeps;
             }
         }
-        // Attach per-branch blockers so check_blockers only fires those of the
-        // selected OR / UseDecision alternative.
+        // Keep per-branch blockers keyed by the virtual version that activates
+        // them: the virtual node itself never reaches the plan.
         for (ver, blockers) in vc.branch_blockers {
-            if !blockers.is_empty()
-                && let Some(vd) = entry.versions.get_mut(&ver)
-            {
-                vd.blockers.extend(blockers);
+            for blocker in blockers {
+                branch_blockers.push(BranchBlocker {
+                    owner: owner.clone(),
+                    gate: gate.clone(),
+                    gate_version: ver.clone(),
+                    blocker,
+                });
             }
         }
         for (ver, branch) in vc.demoted_branches {

@@ -90,6 +90,7 @@ impl Solver for PortageDependencyProvider {
         let mut violations: Vec<Violation> = self
             .check_blockers(&solution)
             .into_iter()
+            .chain(self.check_branch_blockers(&solution))
             .map(map_violation)
             .collect();
         violations.extend(
@@ -331,6 +332,82 @@ mod tests {
             matches!((oi, ri), (Some(o), Some(r)) if o < r),
             "openssl installs before rust: {order:?}"
         );
+    }
+
+    // A blocker inside a `||` branch is reported only when the solver selected
+    // that branch: the branch virtual is stripped from the plan, so the gate is
+    // read back from the provider's selected virtuals.
+    #[test]
+    fn solver_trait_reports_blockers_from_the_selected_any_of_branch() {
+        let slot0 = Some(Interned::intern("0"));
+        let any_of = || {
+            DepEntry::AnyOf(vec![
+                DepEntry::Atom(portage_atom::Dep::parse("dev-libs/b").unwrap()),
+                DepEntry::AllOf(vec![
+                    DepEntry::Atom(portage_atom::Dep::parse("dev-libs/d").unwrap()),
+                    DepEntry::Atom(portage_atom::Dep::parse("!app-misc/c").unwrap()),
+                ]),
+            ])
+        };
+        let repo = |with_b: bool| {
+            let mut repo = InMemoryRepository::new();
+            if with_b {
+                repo.add_version(
+                    Cpv::parse("dev-libs/b-1.0").unwrap(),
+                    slot0,
+                    None,
+                    deps("", ""),
+                );
+            }
+            repo.add_version(
+                Cpv::parse("dev-libs/d-1.0").unwrap(),
+                slot0,
+                None,
+                deps("", ""),
+            );
+            repo.add_version(
+                Cpv::parse("app-misc/c-1.0").unwrap(),
+                slot0,
+                None,
+                deps("", ""),
+            );
+            repo.add_version(
+                Cpv::parse("app-misc/a-1.0").unwrap(),
+                slot0,
+                None,
+                PackageDeps::new(
+                    Vec::<DepEntry>::new(),
+                    vec![any_of()],
+                    Vec::<DepEntry>::new(),
+                    Vec::<DepEntry>::new(),
+                    Vec::<DepEntry>::new(),
+                ),
+            );
+            repo
+        };
+        let targets = [
+            TargetSpec::any_in(Cpn::parse("app-misc/a").unwrap(), None),
+            TargetSpec::any_in(Cpn::parse("app-misc/c").unwrap(), None),
+        ];
+
+        // Both branches available: the first-listed `b` wins, so the `!c`
+        // blocker in the other branch is not active.
+        let mut provider = PortageDependencyProvider::new(repo(true));
+        let plan = Solver::resolve_targets(&mut provider, &targets).unwrap();
+        assert!(plan.violations.is_empty(), "{:?}", plan.violations);
+
+        // Only the blocking branch is satisfiable: it is selected and the
+        // blocker fires, attributed to the real owner package.
+        let mut provider = PortageDependencyProvider::new(repo(false));
+        let plan = Solver::resolve_targets(&mut provider, &targets).unwrap();
+        assert_eq!(plan.violations.len(), 1, "{:?}", plan.violations);
+        match &plan.violations[0] {
+            Violation::Blocker { pkg, blocker, .. } => {
+                assert_eq!(pkg, "app-misc/a:0-1.0");
+                assert_eq!(blocker, "!app-misc/c");
+            }
+            other => panic!("unexpected violation: {other:?}"),
+        }
     }
 
     // Cross config + resolve driven entirely through the `Solver` trait:

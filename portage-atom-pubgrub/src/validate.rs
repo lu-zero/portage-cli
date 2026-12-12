@@ -403,6 +403,41 @@ impl PortageDependencyProvider {
         hits
     }
 
+    /// Validate blockers declared inside a virtual branch against the last solve
+    ///
+    /// A branch's virtual node never reaches the returned solution, so the gate
+    /// is read from the virtuals the last solve selected, and each hit is
+    /// attributed to the real package that declared the blocker.
+    pub fn check_branch_blockers(
+        &self,
+        solution: &pubgrub::SelectedDependencies<PortagePackage, Version>,
+    ) -> Vec<Error> {
+        let mut conflicts = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let solution_keys: std::collections::HashSet<_> =
+            solution.iter().map(|(p, _)| (p.cpn(), p.slot())).collect();
+        let retained = |p: &PortagePackage| !solution_keys.contains(&(p.cpn(), p.slot()));
+        for bb in &self.branch_blockers {
+            if self.selected_virtuals.get(&bb.gate) != Some(&bb.gate_version) {
+                continue;
+            }
+            let Some(owner_version) = solution.get(&bb.owner) else {
+                continue;
+            };
+            let victims =
+                self.blocker_victims(&bb.blocker, &bb.owner, owner_version, solution, &retained);
+            if !victims.is_empty() {
+                record_blocker(
+                    &mut conflicts,
+                    &mut seen,
+                    format!("{}-{}", bb.owner, owner_version),
+                    &bb.blocker,
+                );
+            }
+        }
+        conflicts
+    }
+
     /// Every package present after the plan (a solution member, or an
     /// installed one `retained` keeps in place) that satisfies `blocker`'s
     /// atom

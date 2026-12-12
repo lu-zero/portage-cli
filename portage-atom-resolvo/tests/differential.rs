@@ -933,15 +933,6 @@ fn differential_blockers() {
         .run();
 }
 
-/// Branch-bound blockers that only resolvo reports: pubgrub attaches them to
-/// a branch virtual, and `resolve_targets` strips virtuals before
-/// `check_blockers`, so its plan never carries them.
-fn assert_resolvo_blockers(scenario: &Scenario, expected: usize) {
-    let plan = scenario.resolvo().unwrap();
-    let violations = blocker_violations(&plan);
-    assert_eq!(violations.len(), expected, "{violations:?}");
-}
-
 #[test]
 fn differential_blockers_in_fixed_use_branches() {
     for (on, expected) in [(true, 1), (false, 0)] {
@@ -963,11 +954,11 @@ fn differential_blockers_in_fixed_use_branches() {
 }
 
 #[test]
-fn resolvo_blockers_in_ceded_use_branch() {
+fn differential_blockers_in_ceded_use_branch() {
     // Ceded with prefer off, but REQUIRED_USE forces it on: the blocker must
     // fire, and the decision is read back from the plan (c is pulled only
     // when ssl is on).
-    let forced_on = Scenario::new("blocker under a ceded flag the solver turns on")
+    Scenario::new("blocker under a ceded flag the solver turns on")
         .package(
             pkg("app-misc/a-1.0", "0")
                 .iuse(&["ssl"])
@@ -982,16 +973,11 @@ fn resolvo_blockers_in_ceded_use_branch() {
         .package(pkg("app-misc/c-1.0", "0"))
         .cede("ssl", false)
         .target(any("app-misc/a"))
-        .target(any("app-misc/b"));
-    let plan = forced_on.resolvo().unwrap();
-    assert!(
-        keys(&plan).iter().any(|(name, _, _)| name == "app-misc/c"),
-        "the solver must have turned ssl on: {plan:?}"
-    );
-    assert_resolvo_blockers(&forced_on, 1);
-    forced_on.run();
+        .target(any("app-misc/b"))
+        .expect_blocker_violations(1)
+        .run();
 
-    let left_off = Scenario::new("blocker under a ceded flag left off")
+    Scenario::new("blocker under a ceded flag left off")
         .package(pkg("app-misc/a-1.0", "0").iuse(&["ssl"]).rdepend(vec![
             DepEntry::UseConditional {
                 flag: "ssl".into(),
@@ -1003,14 +989,9 @@ fn resolvo_blockers_in_ceded_use_branch() {
         .package(pkg("app-misc/c-1.0", "0"))
         .cede("ssl", false)
         .target(any("app-misc/a"))
-        .target(any("app-misc/b"));
-    let plan = left_off.resolvo().unwrap();
-    assert!(
-        !keys(&plan).iter().any(|(name, _, _)| name == "app-misc/c"),
-        "ssl must have stayed off: {plan:?}"
-    );
-    assert_resolvo_blockers(&left_off, 0);
-    left_off.run();
+        .target(any("app-misc/b"))
+        .expect_blocker_violations(0)
+        .run();
 }
 
 #[test]
