@@ -285,11 +285,18 @@ impl DependencyProvider for PortageDependencyProvider {
             && self.repair_targets.contains(package)
             && let Some((installed_ver, _)) = self.installed.get(package)
         {
-            let nearest = candidates
-                .iter()
-                .find(|(v, _)| *v >= installed_ver)
+            // Staying on the installed ABI avoids the stack a new sub-slot drags in (lldb 0/22.1 -> 0/23.1).
+            let installed_subslot = data.versions.get(installed_ver).and_then(|vd| vd.subslot);
+            let same_abi = installed_subslot.and_then(|sub| {
+                candidates
+                    .iter()
+                    .rev()
+                    .find(|(v, vd)| *v >= installed_ver && vd.subslot == Some(sub))
+            });
+            let pick = same_abi
+                .or_else(|| candidates.iter().find(|(v, _)| *v >= installed_ver))
                 .or(candidates.last());
-            return Ok(nearest.map(|(v, _)| (*v).clone()));
+            return Ok(pick.map(|(v, _)| (*v).clone()));
         }
 
         Ok(candidates.last().map(|(v, _)| (*v).clone()))

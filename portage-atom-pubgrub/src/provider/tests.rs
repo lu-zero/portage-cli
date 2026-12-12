@@ -4576,6 +4576,45 @@ fn repair_target_moves_to_the_version_nearest_the_installed_one() {
 }
 
 #[test]
+fn repair_target_takes_the_newest_version_keeping_its_installed_subslot() {
+    let mut repo = InMemoryRepository::new();
+    for (v, sub) in [("1", "1"), ("3", "2"), ("4", "2"), ("5", "3")] {
+        let cpv = portage_atom::Cpv::parse(&format!("test/app-{v}")).unwrap();
+        repo.add_version(
+            cpv,
+            Some(Interned::intern("0")),
+            Some(Interned::intern(sub)),
+            empty_deps(),
+        );
+    }
+    let app_cpn = Cpn::parse("test/app").unwrap();
+    let mut installed = installed_version("2", Some("0"), true, "");
+    installed.meta.subslot = Some(Interned::intern("2"));
+    let slot_map = build_slot_map(&repo);
+    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map(
+        crate::repository::WithInstalled {
+            inner: repo,
+            installed: HashMap::from([(app_cpn, vec![installed])]),
+        },
+        vec![app_cpn],
+        false,
+        &slot_map,
+    );
+    let app = PortagePackage::slotted(app_cpn, Interned::intern("0"));
+    provider.add_installed(InstalledPackage {
+        package: app.clone(),
+        version: Version::parse("2").unwrap(),
+        policy: InstalledPolicy::Favor,
+        active_use: vec![],
+        iuse: vec![],
+    });
+    let solution = provider
+        .resolve_with_repairs(vec![], vec![(app.clone(), PortageVersionSet::any())])
+        .unwrap();
+    assert_eq!(solution.get(&app), Some(&Version::parse("4").unwrap()));
+}
+
+#[test]
 fn repair_target_takes_the_newest_under_prefer_update() {
     let (mut provider, app) = repair_provider(true);
     let solution = provider

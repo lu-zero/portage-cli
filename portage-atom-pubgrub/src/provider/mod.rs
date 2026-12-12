@@ -77,6 +77,8 @@ pub(crate) struct VersionData {
     /// policy, or its ebuild left the tree): selectable so it can stay
     /// installed, never the version to build while an offered one is in range.
     pub(crate) installed_only: bool,
+    /// Declared sub-slot, when the version has one
+    pub(crate) subslot: Option<Interned<DefaultInterner>>,
     /// An `||` branch whose rank moved because a circular branch was ranked last
     pub(crate) demoted: Option<convert::DemotedBranch>,
 }
@@ -138,6 +140,7 @@ impl VersionData {
             needs_unmask: false,
             live: false,
             installed_only: false,
+            subslot: None,
             demoted: None,
         }
     }
@@ -725,6 +728,7 @@ impl PortageDependencyProvider {
                 version_data.needs_unmask = meta.needs_unmask;
                 version_data.live = meta.live;
                 version_data.installed_only = recorded.is_some();
+                version_data.subslot = meta.subslot;
 
                 let entry = packages.entry(pkg).or_insert_with(|| PackageData {
                     versions: VersionMap::new(),
@@ -1192,8 +1196,9 @@ impl PortageDependencyProvider {
 
     /// [`Self::resolve_targets`], plus installed packages the solve must keep satisfied
     ///
-    /// Each repair target moves to the oldest offered version at or above its installed one (else,
-    /// and under `prefer_update`, the newest) and is never reported as held back.
+    /// Each repair target moves to the newest offered version keeping its installed sub-slot, else the
+    /// oldest at or above its installed one (else, and under `prefer_update`, the newest), and is never
+    /// reported as held back.
     #[allow(clippy::result_large_err)]
     pub fn resolve_with_repairs(
         &mut self,
