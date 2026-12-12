@@ -204,8 +204,10 @@ pub struct PortageDependencyProvider {
     /// The knob state the installed solvables were materialized under, plus the
     /// number of entries; equal means [`Self::materialize_installed`] is a no-op.
     materialized: Option<(InstalledKnobs, usize)>,
+    /// Whether a cross build's host-root packages list their build deps
+    host_build_deps: bool,
     /// Whether a kept installed package also lists DEPEND/BDEPEND
-    with_bdeps: bool,
+    kept_build_deps: bool,
     /// Expand every installed package as a rebuild (`--emptytree`)
     rebuild_tree: bool,
     /// Prefer the newest slot over a favored installed one for `:*` deps
@@ -248,7 +250,7 @@ struct InstalledLocation {
 struct ConversionMode {
     cross: bool,
     rdeps: bool,
-    with_bdeps: bool,
+    host_build_deps: bool,
     prefer_update: bool,
     rebuild_tree: bool,
     hosts: usize,
@@ -257,7 +259,7 @@ struct ConversionMode {
 /// Knobs that change the dependency set of a kept installed solvable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct InstalledKnobs {
-    with_bdeps: bool,
+    kept_build_deps: bool,
     rebuild_tree: bool,
 }
 
@@ -473,7 +475,8 @@ impl PortageDependencyProvider {
             installed_solvables: HashSet::new(),
             installed_only_solvables: HashSet::new(),
             materialized: None,
-            with_bdeps: false,
+            host_build_deps: false,
+            kept_build_deps: false,
             rebuild_tree: false,
             prefer_newest_slot: false,
             cross_active: false,
@@ -485,7 +488,7 @@ impl PortageDependencyProvider {
             conversion: Some(ConversionMode {
                 cross: false,
                 rdeps: false,
-                with_bdeps: false,
+                host_build_deps: false,
                 prefer_update: false,
                 rebuild_tree: false,
                 hosts: 0,
@@ -519,8 +522,8 @@ impl PortageDependencyProvider {
         let owner = self.pool.name_root(self.pool.solvable_name(sid));
         let kept = self.installed_solvables.contains(&sid);
         let (cross, rdeps) = (self.cross_active, self.root_deps_rdeps);
-        let (with_bdeps, rebuild_tree, prefer_update) =
-            (self.with_bdeps, self.rebuild_tree, self.prefer_update);
+        let (host_build_deps, rebuild_tree, prefer_update) =
+            (self.host_build_deps, self.rebuild_tree, self.prefer_update);
         let host_installed = self.host_installed.as_slice();
 
         let mut ctx = ConvertContext {
@@ -544,7 +547,7 @@ impl PortageDependencyProvider {
             host_filter: false,
         };
         for (class, entries) in pkg_deps.iter_classes() {
-            let Some(route) = route_root(cross, rdeps, owner, class, kept, with_bdeps) else {
+            let Some(route) = route_root(cross, rdeps, owner, class, kept, host_build_deps) else {
                 continue;
             };
             ctx.dep_root = route.root;
@@ -1668,8 +1671,13 @@ impl PortageDependencyProvider {
 }
 
 impl PortageDependencyProvider {
+    /// Set whether a cross build's host-root packages list their DEPEND and BDEPEND
+    pub fn set_host_build_deps(&mut self, on: bool) {
+        self.host_build_deps = on;
+    }
+
     /// Record an installed package. Its solvables are built at the next solve
-    /// because `set_with_bdeps`/`set_rebuild_tree` may still change the dep set.
+    /// because the build-dep knobs/`set_rebuild_tree` may still change the dep set.
     fn record_installed(&mut self, package: InstalledPackage) {
         self.installed_entries.push(InstalledEntry {
             package,
@@ -1698,7 +1706,7 @@ impl PortageDependencyProvider {
     /// a second resolve with the same state interns nothing new.
     fn materialize_installed(&mut self) {
         let knobs = InstalledKnobs {
-            with_bdeps: self.with_bdeps,
+            kept_build_deps: self.kept_build_deps,
             rebuild_tree: self.rebuild_tree,
         };
         if self.materialized == Some((knobs, self.installed_entries.len())) {
@@ -1779,7 +1787,7 @@ impl PortageDependencyProvider {
         let mode = ConversionMode {
             cross: self.cross_active,
             rdeps: self.cross_active && self.root_deps_rdeps,
-            with_bdeps: self.with_bdeps,
+            host_build_deps: self.host_build_deps,
             prefer_update: self.prefer_update,
             rebuild_tree: self.rebuild_tree,
             hosts: self.host_installed.len(),
@@ -1850,7 +1858,7 @@ impl PortageDependencyProvider {
                 )
             }
         };
-        let kept = kept_deps(&deps, self.with_bdeps);
+        let kept = kept_deps(&deps, self.kept_build_deps);
         let unoffered = repo_offered.is_none();
         let sid = self.intern_installed(
             entry,
@@ -2211,7 +2219,7 @@ impl SolverTrait for PortageDependencyProvider {
     }
 
     fn set_with_bdeps(&mut self, on: bool) {
-        self.with_bdeps = on;
+        self.kept_build_deps = on;
     }
 
     fn set_prefer_newest_slot(&mut self, on: bool) {
@@ -2635,7 +2643,7 @@ fn route_root(
     owner: MergeRoot,
     class: DepClass,
     kept: bool,
-    with_bdeps: bool,
+    host_build_deps: bool,
 ) -> Option<Route> {
     if cross && owner == MergeRoot::Target {
         return match class {
@@ -2654,7 +2662,7 @@ fn route_root(
             }),
         };
     }
-    if cross && owner == MergeRoot::Host && with_bdeps {
+    if cross && owner == MergeRoot::Host && host_build_deps {
         return Some(Route {
             root: MergeRoot::Host,
             host_filter: match class {

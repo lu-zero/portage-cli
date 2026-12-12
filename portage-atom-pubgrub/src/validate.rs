@@ -962,7 +962,7 @@ mod tests {
 
         let mut provider = PortageDependencyProvider::new(repo);
         provider.set_cross_active(true);
-        provider.set_with_bdeps(true);
+        provider.set_host_build_deps(true);
         // No `add_host_installed`: the host lacks `user`, so it schedules as
         // an unsatisfied Host BDEPEND — a genuinely Host-flavored solved
         // package whose own `!dev-build/blocked` declaration must still be

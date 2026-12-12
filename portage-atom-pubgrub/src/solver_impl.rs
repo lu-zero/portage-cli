@@ -42,7 +42,7 @@ impl Solver for PortageDependencyProvider {
     }
 
     fn set_with_bdeps(&mut self, on: bool) {
-        PortageDependencyProvider::set_with_bdeps(self, on);
+        PortageDependencyProvider::set_kept_build_deps(self, on);
     }
 
     fn set_prefer_newest_slot(&mut self, on: bool) {

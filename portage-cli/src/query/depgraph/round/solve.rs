@@ -311,15 +311,16 @@ impl RoundCtx<'_> {
         }
 
         let provider_start = Instant::now();
-        let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map(
-            portage_atom_pubgrub::WithInstalled {
-                inner: adapter,
-                installed,
-            },
-            seeds,
-            self.solve_with_bdeps,
-            slot_map,
-        );
+        let mut provider =
+            PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
+                portage_atom_pubgrub::WithInstalled {
+                    inner: adapter,
+                    installed,
+                },
+                seeds,
+                self.solve_with_bdeps,
+                slot_map,
+            );
         tracing::debug!(
             elapsed_ms = provider_start.elapsed().as_secs_f64() * 1000.0,
             "provider build"

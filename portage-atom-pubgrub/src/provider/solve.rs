@@ -405,7 +405,7 @@ impl PortageDependencyProvider {
                 true,
             ));
         }
-        if self.cross_active && package.merge_root() == MergeRoot::Host && self.with_bdeps {
+        if self.cross_active && package.merge_root() == MergeRoot::Host && self.host_build_deps {
             return Dependencies::Available(host_native_deps(self, vd));
         }
 

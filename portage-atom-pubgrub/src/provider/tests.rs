@@ -1223,7 +1223,7 @@ fn self_bootstrapping_or_group_keeps_the_installed_compiler() {
         );
     }
     repo.set_use_config(UseConfig::new());
-    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps(
+    let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps(
         repo,
         vec![Cpn::parse("dev-lang/go").unwrap()],
         true,
@@ -1715,7 +1715,7 @@ fn or_group_prefers_branch_satisfying_use_deps() {
     let mut provider = {
         repo.set_use_config(config);
         let mut p = PortageDependencyProvider::new(repo);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
 
@@ -2947,7 +2947,7 @@ fn host_installed_satisfies_bdepend() {
     let mut provider = {
         repo.set_use_config(config);
         let mut p = PortageDependencyProvider::new(repo);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     // b-1.0 is present on BROOT (the host).
@@ -3007,7 +3007,7 @@ fn prefer_update_upgrades_host_satisfied_bdepend() {
     let mut provider = {
         repo.set_use_config(config);
         let mut p = PortageDependencyProvider::new(repo);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p.set_prefer_update(true);
         p
     };
@@ -3325,7 +3325,7 @@ fn host_installed_bdepend_with_unmet_use_dep_is_rebuilt() {
         cfg.set(text, UseFlagState::Enabled);
         repo.set_use_config(cfg);
         let mut p = PortageDependencyProvider::new(repo);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     // Host b has text OFF (iuse=text, active=[]) → [text(+)] unmet.
@@ -3386,7 +3386,7 @@ fn host_installed_bdepend_with_met_use_dep_is_pruned() {
     let mut provider = {
         repo.set_use_config(config);
         let mut p = PortageDependencyProvider::new(repo);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     // Host b has text ON → [text(+)] met → edge pruned.
@@ -3438,7 +3438,7 @@ fn host_installed_satisfies_cross_bdepend_with_bdeps() {
         let mut p = PortageDependencyProvider::new(repo);
         p.set_cross_active(true);
         p.set_is_cross_arch(true);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     provider.add_host_installed(
@@ -3500,7 +3500,7 @@ fn cross_target_build_pulls_unsatisfied_bdepend() {
         let mut p = PortageDependencyProvider::new(repo);
         p.set_cross_active(true);
         p.set_is_cross_arch(true);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     // No `add_host_installed` call: the host genuinely lacks `b`.
@@ -3560,7 +3560,7 @@ fn cross_target_build_pulls_unsatisfied_bdepend_even_if_target_already_has_it() 
         let mut p = PortageDependencyProvider::new(repo);
         p.set_cross_active(true);
         p.set_is_cross_arch(true);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
     // `b` is already installed at the Target (sysroot) — NOT at the host.
@@ -3642,7 +3642,7 @@ fn cross_target_virtual_rdepend_provider_is_target_not_host() {
         let mut p = PortageDependencyProvider::new(repo);
         p.set_cross_active(true);
         p.set_is_cross_arch(true);
-        p.set_with_bdeps(true);
+        p.set_host_build_deps(true);
         p
     };
 
@@ -4503,7 +4503,7 @@ fn installed_only_version_keeps_its_recorded_deps() {
     // app-1 is installed, but the repository has no ebuild for it at all.
     let app_cpn = Cpn::parse("test/app").unwrap();
     let slot_map = build_slot_map(&repo);
-    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map(
+    let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
         crate::repository::WithInstalled {
             inner: repo,
             installed: HashMap::from([(
@@ -4543,7 +4543,7 @@ fn repair_provider(prefer_update: bool) -> (PortageDependencyProvider, PortagePa
     }
     let app_cpn = Cpn::parse("test/app").unwrap();
     let slot_map = build_slot_map(&repo);
-    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map(
+    let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
         crate::repository::WithInstalled {
             inner: repo,
             installed: HashMap::from([(
@@ -4603,7 +4603,7 @@ fn repair_target_takes_the_newest_version_keeping_its_installed_subslot() {
     let mut installed = installed_version("2", Some("0"), true, "");
     installed.meta.subslot = Some(Interned::intern("2"));
     let slot_map = build_slot_map(&repo);
-    let mut provider = PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map(
+    let mut provider = PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map(
         crate::repository::WithInstalled {
             inner: repo,
             installed: HashMap::from([(app_cpn, vec![installed])]),

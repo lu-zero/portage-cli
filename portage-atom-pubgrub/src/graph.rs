@@ -1290,7 +1290,7 @@ mod tests {
 
         let mut provider = PortageDependencyProvider::new(repo);
         provider.set_cross_active(true);
-        provider.set_with_bdeps(true);
+        provider.set_host_build_deps(true);
         // No `add_host_installed` calls: the host genuinely lacks `user` and
         // `dep`, so both are scheduled as unsatisfied Host BDEPEND — `user`
         // (a's BDEPEND) and, transitively, `dep` (user's own BDEPEND once

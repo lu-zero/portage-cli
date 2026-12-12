@@ -110,6 +110,7 @@ struct Scenario {
     cross: Option<bool>,
     root_deps_rdeps: Option<bool>,
     with_bdeps: Option<bool>,
+    host_build_deps: Option<bool>,
     host_installed: Vec<InstalledPackage>,
     compare_roots: bool,
     order_check: OrderCheck,
@@ -143,6 +144,7 @@ impl Scenario {
             cross: None,
             root_deps_rdeps: None,
             with_bdeps: None,
+            host_build_deps: None,
             host_installed: vec![],
             compare_roots: false,
             order_check: OrderCheck::Topological,
@@ -233,6 +235,14 @@ impl Scenario {
         self
     }
 
+    /// The cross host-root knob (`PortageDependencyProvider::set_host_build_deps`).
+    /// Not on the shared trait: the trait's `set_with_bdeps` is the kept-build-deps
+    /// knob em's `--with-bdeps` drives.
+    fn host_build_deps(mut self, on: bool) -> Self {
+        self.host_build_deps = Some(on);
+        self
+    }
+
     /// Register a package present on the build host (BROOT).
     fn host_installed(mut self, cpv: &str, slot: &str) -> Self {
         let cpv = Cpv::parse(cpv).unwrap();
@@ -316,6 +326,9 @@ impl Scenario {
         // foreign-arch build from a same-arch offset.
         if self.cross == Some(true) {
             provider.set_is_cross_arch(true);
+        }
+        if let Some(on) = self.host_build_deps {
+            provider.set_host_build_deps(on);
         }
         self.configure(&mut provider)
     }
@@ -416,6 +429,9 @@ impl Scenario {
             );
         }
         let mut provider = ResProvider::new(&repo);
+        if let Some(on) = self.host_build_deps {
+            provider.set_host_build_deps(on);
+        }
         self.configure(&mut provider)
     }
 
@@ -1013,18 +1029,21 @@ fn differential_subslot_pins() {
 #[test]
 fn differential_kept_installed_runtime_only() {
     for prefer_update in [false, true] {
-        Scenario::new("kept installed lists runtime deps only")
-            .package(pkg("dev-build/tool-1.0", "0"))
-            .package(pkg("dev-libs/runtime-1.0", "0"))
-            .package(
-                pkg("app-misc/app-1.0", "0")
-                    .rdepend(vec![dep("dev-libs/runtime")])
-                    .bdepend(vec![dep("dev-build/tool")]),
-            )
-            .installed("app-misc/app-1.0", "0", InstalledPolicy::Favor)
-            .prefer_update(prefer_update)
-            .target(any("app-misc/app"))
-            .run();
+        for with_bdeps in [false, true] {
+            Scenario::new("kept installed lists runtime deps only")
+                .package(pkg("dev-build/tool-1.0", "0"))
+                .package(pkg("dev-libs/runtime-1.0", "0"))
+                .package(
+                    pkg("app-misc/app-1.0", "0")
+                        .rdepend(vec![dep("dev-libs/runtime")])
+                        .bdepend(vec![dep("dev-build/tool")]),
+                )
+                .installed("app-misc/app-1.0", "0", InstalledPolicy::Favor)
+                .prefer_update(prefer_update)
+                .with_bdeps(with_bdeps)
+                .target(any("app-misc/app"))
+                .run();
+        }
     }
 }
 
@@ -1921,7 +1940,7 @@ fn differential_host_installed_satisfies_cross_bdepend() {
         .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
         .host_installed("dev-build/b-1.0", "0")
         .cross(true)
-        .with_bdeps(true)
+        .host_build_deps(true)
         .target(any("app-misc/a"));
     scenario.run();
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
@@ -1940,7 +1959,7 @@ fn differential_cross_target_build_pulls_unsatisfied_bdepend() {
         .package(pkg("dev-build/b-1.0", "0"))
         .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
         .cross(true)
-        .with_bdeps(true)
+        .host_build_deps(true)
         .target(any("app-misc/a"))
         .compare_roots();
     scenario.run();
@@ -1974,7 +1993,7 @@ fn differential_same_cpn_at_both_roots() {
                 .bdepend(vec![dep("dev-build/b")]),
         )
         .cross(true)
-        .with_bdeps(true)
+        .host_build_deps(true)
         .target(any("app-misc/a"))
         .compare_roots();
     scenario.run();
@@ -2004,7 +2023,7 @@ fn differential_cross_target_build_pulls_unsatisfied_bdepend_even_if_target_alre
         .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
         .installed("dev-build/b-1.0", "0", InstalledPolicy::Favor)
         .cross(true)
-        .with_bdeps(true)
+        .host_build_deps(true)
         .target(any("app-misc/a"))
         .compare_roots();
     scenario.run();
@@ -2046,7 +2065,7 @@ fn differential_host_use_dep_gates_satisfaction() {
             .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b[ssl]")]))
             .host_installed_use("dev-build/b-1.0", "0", active, &["ssl"])
             .cross(true)
-            .with_bdeps(true)
+            .host_build_deps(true)
             .target(any("app-misc/a"));
         scenario.run();
         for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
@@ -2070,7 +2089,7 @@ fn differential_host_owner_routing_follows_with_bdeps() {
             .package(pkg("sys-libs/c-1.0", "0"))
             .package(pkg("app-misc/a-1.0", "0").bdepend(vec![dep("dev-build/b")]))
             .cross(true)
-            .with_bdeps(with_bdeps)
+            .host_build_deps(with_bdeps)
             .target(any("app-misc/a"))
             .compare_roots();
         scenario.run();

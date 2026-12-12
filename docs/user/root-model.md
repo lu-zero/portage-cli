@@ -301,8 +301,9 @@ Same semantics as native, but the roots differ:
 Cross `-p` with `--with-bdeps=y` does not expand host-satisfied build tools onto
 the target merge list (verified: `riscv64-emerge -pv --with-bdeps=y gcc` still
 lists 18 packages). `em` matches: target-root builds always use runtime deps;
-`with_bdeps` only affects native offset filtering and future unsatisfied-BROOT
-host scheduling.
+the host-root build-dep knob (`host_build_deps`) only affects native offset
+filtering and unsatisfied-BROOT host scheduling. It is separate from the
+`--with-bdeps` kept-build-deps knob on the shared solver trait.
 
 ## Builder behaviour
 

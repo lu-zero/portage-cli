@@ -348,7 +348,7 @@ pub struct PortageDependencyProvider {
     /// They move to the oldest offered version at or above the installed one, rather than the newest.
     pub(crate) repair_targets: HashSet<PortagePackage>,
     /// Whether a cross build's host-root packages list their DEPEND and BDEPEND
-    pub(crate) with_bdeps: bool,
+    pub(crate) host_build_deps: bool,
     /// `--emptytree`: do not prefer installed virtual/OR branches; full deep
     /// closure from repository candidates
     pub(crate) rebuild_tree: bool,
@@ -486,7 +486,7 @@ pub(crate) struct BranchBlocker {
 /// acceptance. Callers that rebuild the provider repeatedly against the
 /// same repository view (USE-dep co-solve) should call this once and reuse
 /// it via
-/// [`PortageDependencyProvider::new_for_targets_with_bdeps_and_slot_map`].
+/// [`PortageDependencyProvider::new_for_targets_with_host_build_deps_and_slot_map`].
 pub fn build_slot_map<R: PackageRepository>(repo: &R) -> convert::SlotMap {
     let mut cpn_slots: HashMap<Cpn, Vec<Interned<DefaultInterner>>> = HashMap::default();
     for cpn in repo.all_packages() {
@@ -533,16 +533,16 @@ impl PortageDependencyProvider {
 
     /// Like [`new_for_targets`](Self::new_for_targets), but with explicit
     /// control over whether BDEPEND are included in the resolution
-    pub fn new_for_targets_with_bdeps<R: PackageRepository>(
+    pub fn new_for_targets_with_host_build_deps<R: PackageRepository>(
         repo: R,
         seeds: Vec<Cpn>,
-        with_bdeps: bool,
+        host_build_deps: bool,
     ) -> Self {
         let slot_map = build_slot_map(&repo);
-        Self::new_with_seeds(repo, seeds, with_bdeps, &slot_map)
+        Self::new_with_seeds(repo, seeds, host_build_deps, &slot_map)
     }
 
-    /// Like [`new_for_targets_with_bdeps`](Self::new_for_targets_with_bdeps),
+    /// Like [`new_for_targets_with_host_build_deps`](Self::new_for_targets_with_host_build_deps),
     /// but takes an already-computed slot map (see [`build_slot_map`])
     /// instead of recomputing it internally
     ///
@@ -552,19 +552,19 @@ impl PortageDependencyProvider {
     /// every rebuild is the single largest redundant cost (a real Gentoo
     /// tree has ~20k CPNs / ~32k cached versions to re-filter). Building the
     /// slot map once and reusing it here removes that cost after the first.
-    pub fn new_for_targets_with_bdeps_and_slot_map<R: PackageRepository>(
+    pub fn new_for_targets_with_host_build_deps_and_slot_map<R: PackageRepository>(
         repo: R,
         seeds: Vec<Cpn>,
-        with_bdeps: bool,
+        host_build_deps: bool,
         slot_map: &convert::SlotMap,
     ) -> Self {
-        Self::new_with_seeds(repo, seeds, with_bdeps, slot_map)
+        Self::new_with_seeds(repo, seeds, host_build_deps, slot_map)
     }
 
     fn new_with_seeds<R: PackageRepository>(
         repo: R,
         seeds: Vec<Cpn>,
-        with_bdeps: bool,
+        host_build_deps: bool,
         slot_map: &convert::SlotMap,
     ) -> Self {
         let mut packages = HashMap::default();
@@ -866,7 +866,7 @@ impl PortageDependencyProvider {
             hard_pins: HashSet::default(),
             root_targets: std::collections::HashMap::default(),
             repair_targets: HashSet::default(),
-            with_bdeps,
+            host_build_deps,
             rebuild_tree: false,
             prefer_newest_slot: false,
             prefer_update: false,
@@ -1148,8 +1148,8 @@ impl PortageDependencyProvider {
     ///
     /// Packages being built always list their build deps; installed ones kept at their version
     /// follow [`Self::set_kept_build_deps`].
-    pub fn set_with_bdeps(&mut self, with_bdeps: bool) {
-        self.with_bdeps = with_bdeps;
+    pub fn set_host_build_deps(&mut self, on: bool) {
+        self.host_build_deps = on;
     }
 
     /// Returns the list of dependencies that were dropped during construction

@@ -32,8 +32,9 @@ pub trait Solver {
     /// Register an installed package (called before `resolve_targets`)
     fn add_installed(&mut self, pkg: InstalledPackage);
 
-    /// Whether to pull build-host dependencies (`--with-bdeps`). Default
-    /// implementation is a no-op for bridges that do not model it.
+    /// Whether installed packages kept at their version also list their build
+    /// deps, so their upgrades and missing build tools enter the plan
+    /// (`--with-bdeps` with `--deep`). Default no-op.
     fn set_with_bdeps(&mut self, _on: bool) {}
 
     /// Whether `:*` deps should bump to the newest slot (`--deep` / native
