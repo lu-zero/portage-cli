@@ -436,8 +436,9 @@ impl PortageDependencyProvider {
         victims.extend(
             self.installed
                 .iter()
+                // The atom match rejects almost every entry cheaply; `retained` hashes, so it goes last.
                 .filter(|(p, (v, _))| {
-                    !is_self(p, v) && retained(p) && self.blocker_satisfied_by(blocker, p, v, true)
+                    !is_self(p, v) && self.blocker_satisfied_by(blocker, p, v, true) && retained(p)
                 })
                 .map(|(p, (v, _))| BlockerVictim {
                     package: p.clone(),
