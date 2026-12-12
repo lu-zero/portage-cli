@@ -39,47 +39,83 @@ initial error reporting layout.
 
 ## Feature checklist
 
-### Working
+### Solver interface
+
+- [x] `portage_solver::Solver`: `add_installed`, `set_with_bdeps`, `set_prefer_newest_slot`,
+  `set_prefer_update`, `set_rebuild_tree`, `set_cross_active`, `set_root_deps_rdeps`,
+  `add_host_installed`, `resolve_targets`
+- [x] Shared vocabulary: `PackageRepository`/`VersionFacts`, `UseConfig`/`UseFlagState`,
+  `InstalledPackage`/`InstalledPolicy`, `DepEdge`/`DepClass`, `MergeRoot`, `Plan`
+- [x] `Plan` output: selected packages, labelled dependency graph, install order,
+  dropped deps, ceded USE flags, USE-flag requirements, post-solve violations
+
+### Dependency resolution
 
 - [x] Version matching - all 7 PMS 8.3.1 operators (`<` `<=` `=` `>=` `>` `~` `=*`)
 - [x] Transitive dependency resolution via resolvo's CDCL SAT solver
-- [x] Newest-first version preference (`sort_candidates` descending)
+- [x] Newest-first version preference
 - [x] `|| ( a b )` any-of groups -> `Requirement::Union`
-- [x] USE-conditional deps (`use? ( ... )`, `!use? ( ... )`) - eagerly evaluated or solver-decided via `UseConfig`
-- [x] Blockers (`!atom`, `!!atom`) -> resolvo `constrains`, with weak/strong distinction tracked via `blocker_type()`
-- [x] Multi-slot coexistence (`python:3.11` + `python:3.12` in same solution)
-- [x] Unslotted deps resolve across all known slots (union)
-- [x] Slot-specific deps (`:3.12`) target only that slot's candidates
-- [x] Slot operator `:*` (accept any slot)
-- [x] Slot operator `:=` tracking - `is_rebuild_trigger()` flags deps that need rebuilds on slot/subslot changes
-- [x] Sub-slot matching - `:SLOT/SUBSLOT` constraints checked in `filter_candidates`
-- [x] Strong vs weak blocker distinction - `blocker_type()` returns `Blocker::Weak` or `Blocker::Strong`
-- [x] Repository constraint (`::gentoo`) - `PackageMetadata::repo` + `VersionConstraint::repo` filtering in `filter_candidates`
-- [x] USE dep constraints on atoms (`[ssl,-debug]`) - all 6 PMS 8.3.4 variants, conditional forms resolved eagerly against `UseConfig`
-- [x] `DEPEND` / `RDEPEND` / `BDEPEND` / `PDEPEND` / `IDEPEND` separation - `PackageDeps` struct with per-class fields, all treated as requirements
-- [x] Arena-based interning with dedup for names and version sets
-- [x] `InMemoryRepository` for testing
-- [x] Public API: `intern_requirement()` -> `Problem` -> `Solver::solve()`
-- [x] Circular dependency handling via `PDEPEND` - `dependency_graph()` returns dep-class–labeled edges, `install_order()` uses Kahn's toposort with PDEPEND relaxation
-- [x] Installed-package database - `InstalledSet` + `with_installed()` constructor; `Candidates::favored` (soft preference) and `Candidates::locked` (hard constraint) per name
+- [x] USE-conditional deps (`use? ( ... )`, `!use? ( ... )`)
+- [x] `DEPEND` / `RDEPEND` / `BDEPEND` / `PDEPEND` / `IDEPEND` separation, routed per merge root
+- [x] Multi-slot coexistence, unslotted unions, `:SLOT`, `:*`, `:=` and `:SLOT/SUBSLOT`
+- [x] Repository constraint (`::gentoo`)
+- [x] USE dep constraints on atoms (`[ssl,-debug]`) - all six PMS 8.3.4 forms
 
-### Not yet implemented
-- [ ] Better human-readable conflict/error reporting
+### Installed packages, USE and REQUIRED_USE
+
+- [x] Kept installed versions as a second solvable: runtime deps, plus build deps with `--with-bdeps`
+- [x] Rebuilds from the repository solvable; `Favor`, `Lock` and `Rebuild` policies
+- [x] `prefer_update`, `prefer_newest_slot` and `rebuild_tree`
+- [x] REQUIRED_USE (`||`, `^^`, `??`, nested guards, ceded-guard chains) over per-package decision nodes
+- [x] `SolverDecided` USE flags reported as ceded flags
+- [x] USE-flag requirements reported for autounmask
+
+### Blockers
+
+- [x] Weak and strong blockers as post-solve `Violation::Blocker`
+- [x] Blockers owned by installed packages, checked against the plan
+- [x] Blockers bound to fixed USE, ceded USE and `^^`/`??` branches
+
+### Cross builds
+
+- [x] Dual-root planning keyed by `(package, MergeRoot)`: build deps to the host, runtime deps to the target
+- [x] Host-installed packages satisfy build edges, including atom USE-dep checks
+- [x] `--root-deps=rdeps` drops a target package's `DEPEND`
+- [x] `--with-bdeps` and `prefer_update` routing
+
+### Install order
+
+- [x] SCC condensation with `PDEPEND` relaxation
+- [x] Cycles unwound on `RDEPEND` first, then a deterministic hard-edge tie-break
+
+### Testing
+
+- [x] `InMemoryRepository`
+- [x] Differential suite: the same scenarios driven through `&mut dyn Solver` on this bridge and `portage-atom-pubgrub`
+
+### Known limitations
+
+- [ ] `||` branch-bound blockers are not reported: a union records no selected alternative (0 in the Gentoo tree)
+- [ ] No pass-2 ordering repair: an `RDEPEND` inside a mixed SCC can stay inverted where PubGrub's second pass would repair it
+- [ ] `is_cross_arch` and `walk_satisfied_build_deps` are not on the `Solver` trait; a cross-active solve is treated as a foreign-arch build
+- [ ] No cycle-split reporting: `Plan` carries a flat install order, not `CycleSplit` entries
+- [ ] Human-readable conflict reports are resolvo's own
 
 ## Architecture
 
 ```
 lib.rs               re-exports
-version_match.rs     version_matches(candidate, op, constraint) -> bool
+version_match.rs     PMS version operator matching
 pool.rs              PortagePool arena (resolvo IDs <-> portage-atom types)
-repository.rs        PackageRepository trait + InMemoryRepository
-provider.rs          Interner + DependencyProvider impl
+repository.rs        InMemoryRepository
+provider.rs          Interner + DependencyProvider + Solver impl
+order.rs             SCC install ordering over the plan graph
 ```
 
 ## Running checks
 
 ```bash
-cargo test                        # 75 tests
+cargo test                        # 164 tests
 cargo clippy -- -D warnings       # clean
 cargo fmt --check                 # formatted
 cargo doc --no-deps               # no warnings

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- `PortageDependencyProvider` implements `portage_solver::Solver`; the local
+  vocabulary is replaced by `portage-solver` re-exports (`PackageDeps`,
+  `UseConfig`, `InstalledPackage`, `PackageRepository`, `VersionFacts`, …).
+- `new` / `with_installed` take the `PackageRepository` adapter; `Plan` output
+  replaces the solver-local result types.
+
+### Features
+
+- Installed-package policies with kept and rebuild solvables, dropped-dep
+  reporting, ceded USE flags and REQUIRED_USE, USE-flag requirements, blockers
+  as post-solve violations, dual-root cross planning, and SCC install ordering.
+- Differential suite against `portage-atom-pubgrub`.
+
+### Documentation
+
+- Feature checklist and known limitations in the README.
+
 ## 0.9.0
 
 ### Breaking changes

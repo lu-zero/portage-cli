@@ -147,18 +147,19 @@ Solver-agnostic vocabulary for the PubGrub bridge, which `em` resolves through.
 
 ### `portage-atom-resolvo`
 
-SAT-based dependency solver bridge using resolvo.
+SAT-based dependency solver bridge using resolvo. It implements
+`portage_solver::Solver` and a differential suite cross-checks its plans
+against `portage-atom-pubgrub` on the same scenarios.
 
-- `struct PortageDependencyProvider` — Main solver bridge: `new()`, `with_installed()`, `dependency_graph()`, `install_order()`
-- `struct PortagePool` — Arena storage for solver IDs
-- `struct PackageMetadata` — Per-version metadata (cpv, slot, iuse, use_flags, repo, deps)
-- `struct PackageDeps` — 5 dep classes: depend, rdepend, bdepend, pdepend, idepend
-- `struct UseConfig` — USE flag evaluation: enabled, disabled, solver_decided
-- `enum DepClass`, `struct DepEdge` — Dependency classification and graph edges
-- `enum InstalledPolicy`, `struct InstalledSet` — Installed package handling
-- `trait PackageRepository` — `all_packages()`, `versions_for()`
+- `struct PortageDependencyProvider` — solver bridge: `new(repo)`,
+  `with_installed(repo, installed)`, the `Solver` methods, plus cross knobs
+  (`set_cross_active`, `set_root_deps_rdeps`, `add_host_installed`)
+- `struct PortagePool` — arena storage keyed by `(package, MergeRoot)`
 - `struct InMemoryRepository` — HashMap-backed test impl
 - `fn version_matches()` — PMS version matching
+- `fn install_order()` — SCC install ordering over `Plan.graph`
+- Re-exports the shared `portage_solver` vocabulary (`DepClass`, `PackageDeps`,
+  `UseConfig`, `InstalledPackage`, `PackageRepository`, `VersionFacts`, …)
 
 ### `portage-atom-pubgrub`
 

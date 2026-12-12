@@ -20,9 +20,9 @@
 //!   cross-checked — through one interface.
 //!
 //! This crate depends only on [`portage_atom`] (and `thiserror`); it knows
-//! nothing of pubgrub or resolvo. [`portage-atom-resolvo`] is a separate
-//! comparison stack that keeps its own vocabulary and does not implement
-//! [`Solver`].
+//! nothing of pubgrub or resolvo. [`portage-atom-resolvo`] implements
+//! [`Solver`] on the same vocabulary, cross-checked against
+//! [`portage-atom-pubgrub`] by a differential suite.
 //!
 //! [`portage-atom-pubgrub`]: https://crates.io/crates/portage-atom-pubgrub
 //! [`portage-atom-resolvo`]: https://crates.io/crates/portage-atom-resolvo

@@ -1,4 +1,4 @@
-//! The solver abstraction `portage-atom-pubgrub` implements
+//! The solver abstraction the Portage solver bridges implement
 //!
 //! [`Solver`] covers the post-construction surface a consumer needs: feed in
 //! installed packages and knobs, then run [`Solver::resolve_targets`], which
@@ -17,9 +17,9 @@ use crate::{InstalledPackage, Plan, SolveError, TargetSpec};
 
 /// A Portage dependency solver
 ///
-/// Implemented by `portage-atom-pubgrub`, the bridge `em` resolves through.
-/// `portage-atom-resolvo` is a separate comparison stack that keeps its own
-/// vocabulary and does not implement this trait.
+/// Implemented by `portage-atom-pubgrub`, the bridge `em` resolves through,
+/// and by `portage-atom-resolvo`, which a differential suite cross-checks
+/// against it.
 ///
 /// # Lifecycle
 ///
