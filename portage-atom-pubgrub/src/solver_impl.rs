@@ -115,8 +115,19 @@ impl Solver for PortageDependencyProvider {
                 .dropped_deps()
                 .iter()
                 .filter(|d| !d.package.is_virtual())
-                .map(|d| DroppedDep {
-                    cpn: *d.package.cpn(),
+                .map(|d| {
+                    let mut alternatives: Vec<_> = d
+                        .alternatives
+                        .iter()
+                        .filter(|p| !p.is_virtual())
+                        .map(|p| *p.cpn())
+                        .collect();
+                    alternatives.sort_by_key(|c| c.to_string());
+                    alternatives.dedup();
+                    DroppedDep {
+                        cpn: *d.package.cpn(),
+                        alternatives,
+                    }
                 })
                 .collect(),
             ceded_flags: self

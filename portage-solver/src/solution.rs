@@ -173,6 +173,11 @@ impl TargetSpec {
 pub struct DroppedDep {
     /// CPN of the dropped dependency
     pub cpn: Cpn,
+    /// Available sibling branches of the same `||` group
+    ///
+    /// Empty when the dep was not inside a `||`, or when no sibling is
+    /// available: only then is it a genuine autounmask candidate.
+    pub alternatives: Vec<Cpn>,
 }
 
 /// A USE flag the solver was ceded (Level-C `REQUIRED_USE`) and the value it

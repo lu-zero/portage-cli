@@ -86,7 +86,7 @@ struct ConvertContext<'a> {
     /// Unions built over a CPN's slots, reordered at resolve time
     slot_unions: &'a mut Vec<VersionSetUnionId>,
     /// Dependencies whose package has no candidate at all
-    dropped_cpns: &'a mut Vec<Cpn>,
+    dropped_deps: &'a mut Vec<DroppedDep>,
     /// Blockers met so far, with the branch gates that must hold for them
     gated_blockers: Vec<GatedBlocker>,
     /// Version sets of the branches enclosing the current position
@@ -228,8 +228,9 @@ pub struct PortageDependencyProvider {
     slot_unions: Vec<VersionSetUnionId>,
     /// Next synthetic group id, shared with late dependency conversion
     xof_counter: usize,
-    /// Dependencies dropped because their package has no candidate at all
-    dropped_cpns: Vec<Cpn>,
+    /// Dependencies dropped because their package has no candidate at all,
+    /// with the available sibling branches of their `||` group
+    dropped_deps: Vec<DroppedDep>,
     /// Blockers per owning solvable, each with its branch gates
     branch_blockers: HashMap<SolvableId, Vec<GatedBlocker>>,
 }
@@ -491,7 +492,7 @@ impl PortageDependencyProvider {
             }),
             slot_unions: Vec::new(),
             xof_counter: 0,
-            dropped_cpns: Vec::new(),
+            dropped_deps: Vec::new(),
             branch_blockers: HashMap::new(),
         };
 
@@ -535,7 +536,7 @@ impl PortageDependencyProvider {
             dep_map: &mut self.dependencies,
             xof_counter: &mut self.xof_counter,
             slot_unions: &mut self.slot_unions,
-            dropped_cpns: &mut self.dropped_cpns,
+            dropped_deps: &mut self.dropped_deps,
             gated_blockers: Vec::new(),
             gates: Vec::new(),
             opaque_branch: 0,
@@ -1080,7 +1081,10 @@ impl PortageDependencyProvider {
                 None => {
                     // Package not in the repository: record the dropped dep
                     // and keep solving, as pubgrub does.
-                    ctx.dropped_cpns.push(dep.cpn);
+                    ctx.dropped_deps.push(DroppedDep {
+                        cpn: dep.cpn,
+                        alternatives: Vec::new(),
+                    });
                 }
             }
         }
@@ -1102,8 +1106,11 @@ impl PortageDependencyProvider {
         }
         let host_filter = std::mem::replace(&mut ctx.host_filter, false);
         let mut vs_ids = Vec::new();
+        let mut branch_cpns: Vec<Cpn> = Vec::new();
+        let dropped_before = ctx.dropped_deps.len();
 
         for alt in alternatives {
+            let branch_start = vs_ids.len();
             ctx.opaque_branch += 1;
             match alt {
                 // Blockers inside a group are branch-bound; only direct
@@ -1148,7 +1155,10 @@ impl PortageDependencyProvider {
                                 vs_ids.push(ctx.pool.intern_version_set(name_id, constraint));
                             }
                         } else {
-                            ctx.dropped_cpns.push(dep.cpn);
+                            ctx.dropped_deps.push(DroppedDep {
+                                cpn: dep.cpn,
+                                alternatives: Vec::new(),
+                            });
                         }
                     }
                 }
@@ -1242,6 +1252,22 @@ impl PortageDependencyProvider {
                 }
             }
             ctx.opaque_branch -= 1;
+            for &vs in &vs_ids[branch_start..] {
+                let cpn = ctx.pool.resolve_version_set(vs).cpn;
+                if !branch_cpns.contains(&cpn) {
+                    branch_cpns.push(cpn);
+                }
+            }
+        }
+
+        // Every dep dropped inside this group sees the other branches as
+        // alternatives; nested groups already appended their own siblings.
+        for entry in &mut ctx.dropped_deps[dropped_before..] {
+            entry
+                .alternatives
+                .extend(branch_cpns.iter().copied().filter(|cpn| *cpn != entry.cpn));
+            entry.alternatives.sort_by_key(|cpn| cpn.to_string());
+            entry.alternatives.dedup();
         }
 
         if vs_ids.len() == 1 {
@@ -1762,7 +1788,7 @@ impl PortageDependencyProvider {
             return;
         }
         self.slot_unions.clear();
-        self.dropped_cpns.clear();
+        self.dropped_deps.clear();
         let mut solvables = self.real_solvables.clone();
         solvables.extend(self.host_solvables.iter().copied());
         solvables.extend(self.installed_solvables.iter().copied());
@@ -2302,11 +2328,7 @@ impl SolverTrait for PortageDependencyProvider {
             graph,
             install_order,
             violations,
-            dropped_deps: self
-                .dropped_cpns
-                .iter()
-                .map(|&cpn| DroppedDep { cpn })
-                .collect(),
+            dropped_deps: self.dropped_deps.clone(),
             ceded_flags,
             use_flag_requirements,
         })

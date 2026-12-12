@@ -1128,13 +1128,16 @@ fn differential_or_branch_unknown_is_dropped() {
             dep("dev-libs/b"),
         ])]))
         .target(any("app-misc/foo"));
-    let plan = scenario.resolvo().unwrap();
-    assert!(plan.selected.iter().any(|p| p.cpn.package == "b"));
-    assert!(
-        plan.dropped_deps.iter().any(|d| d.cpn == cpn("dev-libs/a")),
-        "{:?}",
-        plan.dropped_deps
-    );
+    scenario.run();
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        assert!(plan.selected.iter().any(|p| p.cpn.package == "b"));
+        let dropped = plan
+            .dropped_deps
+            .iter()
+            .find(|d| d.cpn == cpn("dev-libs/a"))
+            .expect("a is reported as dropped");
+        assert_eq!(dropped.alternatives, vec![cpn("dev-libs/b")]);
+    }
 }
 
 #[test]
