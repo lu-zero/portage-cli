@@ -1073,6 +1073,45 @@ fn differential_conditional_branch_inside_any_of() {
 }
 
 #[test]
+fn differential_any_of_prefers_a_use_satisfied_installed_branch() {
+    // portage-utils: openmp? ( || ( sys-devel/gcc:*[openmp] llvm-runtimes/openmp ) )
+    // Both are installed, but gcc lacks openmp, so the llvm branch wins.
+    let scenario = Scenario::new("|| prefers an installed branch whose USE dep holds")
+        .package(pkg("sys-devel/gcc-15.2.0", "15").iuse(&["openmp"]))
+        .package(pkg("llvm-runtimes/openmp-23.1.7", "0"))
+        .package(
+            pkg("app-portage/portage-utils-0.97.1", "0")
+                .iuse(&["cond"])
+                .rdepend(vec![DepEntry::UseConditional {
+                    flag: "cond".into(),
+                    negate: false,
+                    children: vec![DepEntry::AnyOf(vec![
+                        dep("sys-devel/gcc:*[openmp]"),
+                        dep("llvm-runtimes/openmp"),
+                    ])],
+                }]),
+        )
+        .installed_full(InstalledPackage {
+            cpn: cpn("sys-devel/gcc"),
+            version: Version::parse("15.2.0").unwrap(),
+            slot: Some("15".into()),
+            policy: InstalledPolicy::Favor,
+            active_use: vec![],
+            iuse: vec!["openmp".into()],
+            blockers: vec![],
+        })
+        .installed("llvm-runtimes/openmp-23.1.7", "0", InstalledPolicy::Favor)
+        .use_flag("cond", true)
+        .use_flag("openmp", false)
+        .target(any("app-portage/portage-utils"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    assert!(selected.contains("llvm-runtimes/openmp"), "{selected:?}");
+    assert!(!selected.contains("sys-devel/gcc"), "{selected:?}");
+}
+
+#[test]
 fn differential_kept_installed_runtime_only() {
     for prefer_update in [false, true] {
         for with_bdeps in [false, true] {

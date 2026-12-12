@@ -58,6 +58,12 @@ struct FlagDecision {
     prefer: bool,
 }
 
+/// One installed instance as `||` branch ranking sees it
+struct InstalledInstance {
+    active_use: Vec<Interned<DefaultInterner>>,
+    iuse: Vec<Interned<DefaultInterner>>,
+}
+
 /// Mutable state threaded through dependency tree conversion
 struct ConvertContext<'a> {
     pool: &'a mut PortagePool,
@@ -88,8 +94,8 @@ struct ConvertContext<'a> {
     host_installed: &'a [InstalledPackage],
     /// Whether the current class's edges are host-filtered
     host_filter: bool,
-    /// `(cpn, slot)` of every installed package, for `||` branch ranking
-    installed: &'a HashSet<(Cpn, Option<Interned<DefaultInterner>>)>,
+    /// Installed instances by `(cpn, slot)`, for `||` branch ranking
+    installed: &'a HashMap<(Cpn, Option<Interned<DefaultInterner>>), Vec<InstalledInstance>>,
 }
 
 /// A guard literal in a `REQUIRED_USE` context
@@ -199,8 +205,8 @@ pub struct PortageDependencyProvider {
     installed_solvables: HashSet<SolvableId>,
     /// Installed solvables for a version the repository does not offer
     installed_only_solvables: HashSet<SolvableId>,
-    /// `(cpn, slot)` of every installed package, for `||` branch ranking
-    installed_names: HashSet<(Cpn, Option<Interned<DefaultInterner>>)>,
+    /// Installed instances by `(cpn, slot)`, for `||` branch ranking
+    installed_instances: HashMap<(Cpn, Option<Interned<DefaultInterner>>), Vec<InstalledInstance>>,
     /// The knob state the installed solvables were materialized under, plus the
     /// number of entries; equal means [`Self::materialize_installed`] is a no-op.
     materialized: Option<(InstalledKnobs, usize)>,
@@ -486,7 +492,7 @@ impl PortageDependencyProvider {
             repo_installed,
             installed_solvables: HashSet::new(),
             installed_only_solvables: HashSet::new(),
-            installed_names: HashSet::new(),
+            installed_instances: HashMap::new(),
             materialized: None,
             host_build_deps: false,
             kept_build_deps: false,
@@ -568,7 +574,7 @@ impl PortageDependencyProvider {
             opaque_branch: 0,
             host_installed,
             host_filter: false,
-            installed: &self.installed_names,
+            installed: &self.installed_instances,
         };
         for (class, entries) in pkg_deps.iter_classes() {
             let Some(route) = route_root(
@@ -1299,7 +1305,7 @@ impl PortageDependencyProvider {
         let installed = |vs: VersionSetId| {
             let constraint = ctx.pool.resolve_version_set(vs);
             let slot = ctx.pool.resolve_name(ctx.pool.version_set_name(vs)).slot;
-            ctx.installed.contains(&(constraint.cpn, slot))
+            ctx.installed.contains_key(&(constraint.cpn, slot))
         };
         match req.requirement {
             Requirement::Single(vs) => installed(vs),
@@ -1310,6 +1316,33 @@ impl PortageDependencyProvider {
                 .copied()
                 .any(installed),
         }
+    }
+
+    /// Whether the installed instance at `vs` satisfies its atom USE deps
+    fn version_set_use_satisfied(ctx: &ConvertContext<'_>, vs: VersionSetId) -> bool {
+        let constraint = ctx.pool.resolve_version_set(vs);
+        let slot = ctx.pool.resolve_name(ctx.pool.version_set_name(vs)).slot;
+        let Some(instances) = ctx.installed.get(&(constraint.cpn, slot)) else {
+            return false;
+        };
+        constraint.use_constraints.iter().all(|&(flag, want)| {
+            instances.iter().any(|instance| {
+                let enabled = instance.iuse.contains(&flag) && instance.active_use.contains(&flag);
+                enabled == want
+            })
+        })
+    }
+
+    /// Whether an alternative's installed branch satisfies every USE dep
+    fn branch_use_satisfied(ctx: &ConvertContext<'_>, branch: &[ConditionalRequirement]) -> bool {
+        branch.iter().all(|req| match req.requirement {
+            Requirement::Single(vs) => Self::version_set_use_satisfied(ctx, vs),
+            Requirement::Union(union) => ctx
+                .pool
+                .resolve_version_set_union(union)
+                .iter()
+                .any(|&vs| Self::version_set_use_satisfied(ctx, vs)),
+        })
     }
 
     /// Rank an `||` group's alternatives, emerge's `dep_zapdeps` rule
@@ -1328,9 +1361,20 @@ impl PortageDependencyProvider {
             .map(|b| b.iter().any(|r| Self::requirement_installed(ctx, r)))
             .collect();
         let count = installed.iter().filter(|&&x| x).count();
-        let preferred = if count > 0 && count < n {
+        let use_satisfied: Vec<bool> = branches
+            .iter()
+            .zip(&installed)
+            .map(|(b, &inst)| inst && Self::branch_use_satisfied(ctx, b))
+            .collect();
+        let use_count = use_satisfied.iter().filter(|&&x| x).count();
+        let preferred = if count == 0 {
+            branches.iter().position(|b| !b.is_empty()).unwrap_or(0)
+        } else if use_count > 0 && use_count < n {
+            // Prefer the first installed branch whose USE deps already hold.
+            use_satisfied.iter().position(|&x| x).unwrap_or(0)
+        } else if count < n {
             installed.iter().position(|&x| x).unwrap_or(0)
-        } else if count == n {
+        } else {
             branches
                 .iter()
                 .position(|b| {
@@ -1338,8 +1382,6 @@ impl PortageDependencyProvider {
                         .all(|r| r.condition.is_some() || Self::requirement_installed(ctx, r))
                 })
                 .unwrap_or(0)
-        } else {
-            branches.iter().position(|b| !b.is_empty()).unwrap_or(0)
         };
         let mut order: Vec<usize> = (0..n).collect();
         order.remove(preferred);
@@ -1848,10 +1890,17 @@ impl PortageDependencyProvider {
         }
         self.favored.clear();
         self.locked.clear();
-        self.installed_names.clear();
+        self.installed_instances.clear();
         for entry in &self.installed_entries {
-            let slot = entry.package.slot.filter(|s| !s.is_empty());
-            self.installed_names.insert((entry.package.cpn, slot));
+            let package = &entry.package;
+            let slot = package.slot.filter(|s| !s.is_empty());
+            self.installed_instances
+                .entry((package.cpn, slot))
+                .or_default()
+                .push(InstalledInstance {
+                    active_use: package.active_use.clone(),
+                    iuse: package.iuse.clone(),
+                });
         }
         let entries = self.installed_entries.clone();
         for entry in &entries {
