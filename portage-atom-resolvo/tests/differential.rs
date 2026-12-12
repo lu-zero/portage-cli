@@ -2328,3 +2328,61 @@ fn differential_any_of_prefers_an_installed_branch() {
     assert!(selected.contains("app-misc/b"), "{selected:?}");
     assert!(!selected.contains("app-misc/a"), "{selected:?}");
 }
+
+#[test]
+fn differential_any_of_unslotted_installed_branch() {
+    // portage-utils: openmp? ( || ( sys-devel/gcc:*[openmp] llvm-runtimes/openmp ) ),
+    // under -e @system (rebuild, newest slot, an unoffered installed openmp).
+    let scenario = Scenario::new("|| unslotted installed branch")
+        .package(pkg("sys-devel/gcc-15.2.0", "15").iuse(&["openmp"]))
+        .package(pkg("sys-devel/gcc-16.1.0", "16").iuse(&["openmp"]))
+        .package(pkg("llvm-runtimes/openmp-23.1.7", "0"))
+        .package(
+            pkg("app-portage/portage-utils-0.97.1", "0")
+                .iuse(&["cond"])
+                .rdepend(vec![DepEntry::UseConditional {
+                    flag: "cond".into(),
+                    negate: false,
+                    children: vec![DepEntry::AnyOf(vec![
+                        dep("sys-devel/gcc:*[openmp]"),
+                        dep("llvm-runtimes/openmp"),
+                    ])],
+                }]),
+        )
+        .installed_full(InstalledPackage {
+            cpn: cpn("sys-devel/gcc"),
+            version: Version::parse("15.2.0").unwrap(),
+            slot: Some("15".into()),
+            policy: InstalledPolicy::Rebuild,
+            active_use: vec!["openmp".into()],
+            iuse: vec!["openmp".into()],
+            blockers: vec![],
+        })
+        .installed_full(InstalledPackage {
+            cpn: cpn("sys-devel/gcc"),
+            version: Version::parse("16.1.0").unwrap(),
+            slot: Some("16".into()),
+            policy: InstalledPolicy::Rebuild,
+            active_use: vec!["openmp".into()],
+            iuse: vec!["openmp".into()],
+            blockers: vec![],
+        })
+        .installed("llvm-runtimes/openmp-23.1.4", "0", InstalledPolicy::Rebuild)
+        .use_flag("cond", true)
+        .prefer_newest_slot(true)
+        .rebuild_tree(true)
+        .target(any("app-portage/portage-utils"))
+        .expect_divergence("pubgrub counts an unslotted gcc:* branch as not installed");
+    scenario.run();
+    let names = |plan: Plan| -> BTreeSet<String> {
+        plan.selected.iter().map(|p| p.cpn.to_string()).collect()
+    };
+    assert!(
+        names(scenario.pubgrub().unwrap()).contains("llvm-runtimes/openmp"),
+        "pubgrub picks the llvm branch"
+    );
+    assert!(
+        names(scenario.resolvo().unwrap()).contains("sys-devel/gcc"),
+        "resolvo picks the gcc branch"
+    );
+}
