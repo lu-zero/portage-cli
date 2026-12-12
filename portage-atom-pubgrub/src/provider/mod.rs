@@ -1277,6 +1277,19 @@ impl PortageDependencyProvider {
             }
         }
 
+        let in_graph = self.in_graph_choice_pins(&root, &solution);
+        if !in_graph.is_empty() {
+            self.upgrade_pins.extend(in_graph.iter().cloned());
+            if let Ok(next) = pubgrub::resolve(self, root.clone(), root_ver.clone()) {
+                solution = next;
+                self.use_flag_requirements = self.compute_use_flag_requirements(&solution);
+            } else {
+                for (pkg, _) in &in_graph {
+                    self.upgrade_pins.remove(pkg);
+                }
+            }
+        }
+
         self.selected_virtuals = solution
             .iter()
             .filter(|(package, _)| package.is_virtual())
@@ -1415,6 +1428,98 @@ impl PortageDependencyProvider {
             .rev()
             .find(|(_, vd)| self.branch_needs_no_new_slot(vd, Self::BRANCH_DEPTH_LIMIT))
             .map(|(v, _)| *v)
+    }
+
+    /// Soft pins moving each `||` with no installed branch to its first-listed branch already in the plan
+    ///
+    /// emerge's `dep_zapdeps` promotes such a branch. A branch counts only when the solution still reaches
+    /// all of it with the contested groups' edges cut, so what those groups pulled in does not.
+    fn in_graph_choice_pins(
+        &self,
+        root: &PortagePackage,
+        solution: &SelectedDependencies<PortagePackage, Version>,
+    ) -> Vec<(PortagePackage, Version)> {
+        let in_solution = |vd: &VersionData| {
+            vd.constraints()
+                .all(|(p, vs)| solution.get(p).is_some_and(|v| vs.contains(v)))
+        };
+        let contested: Vec<_> = solution
+            .iter()
+            .filter(|(p, _)| matches!(p, PortagePackage::Choice { .. }))
+            .filter_map(|(choice, chosen)| {
+                let mut branches: Vec<_> = self.packages.get(choice)?.versions.iter().collect();
+                let installed_branch = branches.iter().any(|(_, vd)| {
+                    vd.constraints()
+                        .any(|(p, _)| self.installed.contains_key(p))
+                });
+                let rival = branches
+                    .iter()
+                    .any(|(v, vd)| *v != chosen && in_solution(vd));
+                if installed_branch || !rival {
+                    return None;
+                }
+                if branches.iter().any(|(_, vd)| vd.demoted.is_some()) {
+                    branches.sort_by_key(|(_, vd)| self.demoted_preference(vd));
+                }
+                Some((choice, chosen, branches))
+            })
+            .collect();
+        if contested.is_empty() {
+            return Vec::new();
+        }
+
+        let nodes: Vec<(&PortagePackage, &Version)> = solution.iter().collect();
+        let index: HashMap<&PortagePackage, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, (p, _))| (*p, i))
+            .collect();
+        let Some(&start) = index.get(root) else {
+            return Vec::new();
+        };
+        let edges: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|(p, v)| match self.compute_dependencies(p, v) {
+                Dependencies::Available(deps) => deps
+                    .iter()
+                    .filter(|(t, vs)| solution.get(t).is_some_and(|v| vs.contains(v)))
+                    .filter_map(|(t, _)| index.get(t).copied())
+                    .collect(),
+                Dependencies::Unavailable(_) => Vec::new(),
+            })
+            .collect();
+
+        // Cut every contested group at once: two groups listing the same branch must not prop each other up.
+        let mut reached = vec![false; nodes.len()];
+        for (choice, _, _) in &contested {
+            reached[index[choice]] = true;
+        }
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            if !std::mem::replace(&mut reached[i], true) {
+                stack.extend(&edges[i]);
+            }
+        }
+        for (choice, _, _) in &contested {
+            reached[index[choice]] = false;
+        }
+
+        let in_graph = |vd: &VersionData| {
+            !vd.demoted.is_some_and(|b| b.circular)
+                && in_solution(vd)
+                && vd
+                    .constraints()
+                    .all(|(p, _)| index.get(p).is_some_and(|&i| reached[i]))
+        };
+        let mut pins = Vec::new();
+        for (choice, chosen, branches) in contested {
+            if let Some((best, _)) = branches.iter().rev().find(|(_, vd)| in_graph(vd))
+                && *best != chosen
+            {
+                pins.push((choice.clone(), (*best).clone()));
+            }
+        }
+        pins
     }
 
     /// Sort key putting a demoted group back in the ebuild's order, except that a circular branch

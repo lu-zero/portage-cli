@@ -1171,6 +1171,18 @@ fn or_group_skips_an_all_of_branch_with_an_unknown_member() {
     assert!(!selects(&solution, "dev-libs/partner"));
 }
 
+// adwaita-icon-theme and its -legacy split both list `|| ( gtk:4 librsvg:2 )` while gtk+:3 already pulls
+// librsvg: emerge keeps librsvg, and the two groups must not hold each other on gtk:4.
+#[test]
+fn or_group_prefers_a_branch_already_in_the_plan() {
+    let (_, solution) = resolve_or_group(
+        "dev-libs/b || ( dev-libs/a dev-libs/b ) || ( dev-libs/a dev-libs/b )",
+        &["dev-libs/a-1.0", "dev-libs/b-1.0"],
+    );
+    assert!(selects(&solution, "dev-libs/b"));
+    assert!(!selects(&solution, "dev-libs/a"));
+}
+
 #[test]
 fn or_group_with_every_branch_unknown_is_dropped_not_fatal() {
     let (provider, _) = resolve_or_group("|| ( dev-libs/gone dev-libs/lost )", &[]);

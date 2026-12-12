@@ -1116,7 +1116,8 @@ mod tests {
             Some(slot),
             None,
             PackageDeps {
-                depend: (DepEntry::parse("dev-libs/b").unwrap()).into(),
+                // `a` too, so the group keeps its first branch while `b` is still planned.
+                depend: (DepEntry::parse("dev-libs/a dev-libs/b").unwrap()).into(),
                 ..empty()
             },
         );
@@ -1182,7 +1183,7 @@ mod tests {
             Some(slot),
             None,
             PackageDeps {
-                depend: (DepEntry::parse("dev-libs/off").unwrap()).into(),
+                depend: (DepEntry::parse("dev-libs/on dev-libs/off").unwrap()).into(),
                 ..empty()
             },
         );

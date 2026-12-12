@@ -312,7 +312,7 @@ impl DependencyProvider for PortageDependencyProvider {
 }
 
 impl PortageDependencyProvider {
-    fn compute_dependencies(
+    pub(crate) fn compute_dependencies(
         &self,
         package: &PortagePackage,
         version: &Version,
