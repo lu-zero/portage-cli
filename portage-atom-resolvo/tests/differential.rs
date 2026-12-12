@@ -783,7 +783,6 @@ fn differential_any_of() {
             dep("dev-libs/b"),
         ])]))
         .target(any("app-misc/foo"))
-        .expect_divergence("suspected pubgrub bug: an unknown first || branch becomes vacuous and wins; resolvo installs b (emerge behaviour)")
         .run();
     Scenario::new("|| with both available")
         .package(pkg("dev-libs/a-1.0", "0"))
