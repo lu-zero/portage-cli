@@ -1667,6 +1667,7 @@ impl PortageDependencyProvider {
     /// declaring package and the slot the plan gave the target.
     pub fn slot_operator_bindings(&self, solution: &[SolvableId]) -> Vec<SlotOperatorBinding> {
         let mut out = Vec::new();
+        let by_cpn = self.by_cpn(solution);
         for &sid in solution {
             let Some(deps) = self.dependencies.get(&sid) else {
                 continue;
@@ -1691,13 +1692,17 @@ impl PortageDependencyProvider {
                     }
                     let name = self.pool.version_set_name(vs);
                     let constraint = self.pool.resolve_version_set(vs);
-                    let bound = solution.iter().find(|&&sol| {
-                        self.pool.solvable_name(sol) == name && {
-                            let m = self.pool.resolve_solvable(sol);
-                            Self::constraint_version_matches(&m.cpv.version, constraint)
-                                && slot_matches(m, constraint)
-                        }
-                    });
+                    let bound = by_cpn
+                        .get(&constraint.cpn)
+                        .into_iter()
+                        .flatten()
+                        .find(|&&sol| {
+                            self.pool.solvable_name(sol) == name && {
+                                let m = self.pool.resolve_solvable(sol);
+                                Self::constraint_version_matches(&m.cpv.version, constraint)
+                                    && slot_matches(m, constraint)
+                            }
+                        });
                     let Some(&target) = bound else {
                         continue;
                     };
@@ -1844,6 +1849,18 @@ impl PortageDependencyProvider {
             .map(|fd| fd.off_condition)
     }
 
+    /// `solution` grouped by package name, each group in solution order
+    fn by_cpn(&self, solution: &[SolvableId]) -> HashMap<Cpn, Vec<SolvableId>> {
+        let mut groups: HashMap<Cpn, Vec<SolvableId>> = HashMap::new();
+        for &sid in solution {
+            groups
+                .entry(self.pool.resolve_solvable(sid).cpv.cpn)
+                .or_default()
+                .push(sid);
+        }
+        groups
+    }
+
     /// Build a labeled dependency graph from a solver solution
     ///
     /// For each solvable in `solution`, walks its structured dependency
@@ -1852,11 +1869,12 @@ impl PortageDependencyProvider {
     /// are evaluated against the provider's [`UseConfig`].
     pub fn dependency_graph(&self, solution: &[SolvableId]) -> Vec<DepEdge> {
         let mut edges = Vec::new();
+        let by_cpn = self.by_cpn(solution);
 
         for &from in solution {
             let meta = self.pool.resolve_solvable(from);
             for (class, entries) in meta.dependencies.iter_classes() {
-                self.collect_dep_edges(from, class, entries, solution, None, &mut edges);
+                self.collect_dep_edges(from, class, entries, &by_cpn, None, &mut edges);
             }
         }
 
@@ -1869,7 +1887,7 @@ impl PortageDependencyProvider {
         from: SolvableId,
         class: DepClass,
         entries: &[DepEntry],
-        solution: &[SolvableId],
+        solution: &HashMap<Cpn, Vec<SolvableId>>,
         via: Option<Interned<DefaultInterner>>,
         edges: &mut Vec<DepEdge>,
     ) {
@@ -1880,7 +1898,7 @@ impl PortageDependencyProvider {
                     if dep.blocker.is_some() {
                         continue;
                     }
-                    for &to in solution {
+                    for &to in solution.get(&dep.cpn).into_iter().flatten() {
                         if to == from {
                             continue;
                         }
@@ -2403,7 +2421,7 @@ impl PortageDependencyProvider {
     fn accumulate_use_deps(
         &self,
         parent: SolvableId,
-        selected: &[SolvableId],
+        selected: &HashMap<Cpn, Vec<SolvableId>>,
         ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
         acc: &mut UseAccumulator,
     ) {
@@ -2420,7 +2438,7 @@ impl PortageDependencyProvider {
                     let Some(use_deps) = &dep.use_deps else {
                         continue;
                     };
-                    for &target in selected {
+                    for &target in selected.get(&dep.cpn).into_iter().flatten() {
                         let target_meta = self.pool.resolve_solvable(target);
                         if !atom_targets(dep, target_meta) {
                             continue;
@@ -2528,10 +2546,11 @@ impl PortageDependencyProvider {
     ) -> Vec<UseFlagRequirement> {
         let mut acc = UseAccumulator::default();
         let mut upgrade_to: HashMap<Cpn, Version> = HashMap::new();
+        let by_cpn = self.by_cpn(selected);
         loop {
             acc.grown = false;
             for &parent in selected {
-                self.accumulate_use_deps(parent, selected, ceded, &mut acc);
+                self.accumulate_use_deps(parent, &by_cpn, ceded, &mut acc);
             }
             for root in &self.root_use_deps {
                 for target in self.root_use_targets(&root.requirement, selected) {
@@ -2566,7 +2585,7 @@ impl PortageDependencyProvider {
                 .collect();
             for (cpn, version, sid) in upgrades {
                 upgrade_to.insert(cpn, version);
-                self.accumulate_use_deps(sid, selected, ceded, &mut acc);
+                self.accumulate_use_deps(sid, &by_cpn, ceded, &mut acc);
             }
             if !acc.grown {
                 break;
