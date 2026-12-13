@@ -59,6 +59,15 @@ pub trait Solver {
     /// Default no-op.
     fn set_rebuild_tree(&mut self, _on: bool) {}
 
+    /// `--nodeps` (`-O`): resolve the named targets only, no dependency
+    /// expansion. Default no-op.
+    fn set_nodeps(&mut self, _on: bool) {}
+
+    /// Selective resolve without `--update`: keep an installed version that
+    /// already satisfies a root target instead of the newest accepted one.
+    /// Default no-op.
+    fn set_selective_no_update(&mut self, _on: bool) {}
+
     /// Enable dual-root cross planning (crossdev `{target}-emerge`): the solver
     /// keys nodes by `(package, merge_root)` so build-host deps (`BDEPEND`/
     /// `IDEPEND`) route to `BROOT` while runtime deps install into the target

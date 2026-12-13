@@ -101,6 +101,8 @@ struct Scenario {
     prefer_update: Option<bool>,
     prefer_newest_slot: Option<bool>,
     rebuild_tree: Option<bool>,
+    nodeps: Option<bool>,
+    selective_no_update: Option<bool>,
     targets: Vec<TargetSpec>,
     divergence: Option<&'static str>,
     blocker_violations: Option<usize>,
@@ -134,6 +136,8 @@ impl Scenario {
             prefer_update: None,
             prefer_newest_slot: None,
             rebuild_tree: None,
+            nodeps: None,
+            selective_no_update: None,
             targets: vec![],
             divergence: None,
             blocker_violations: None,
@@ -199,6 +203,16 @@ impl Scenario {
 
     fn rebuild_tree(mut self, on: bool) -> Self {
         self.rebuild_tree = Some(on);
+        self
+    }
+
+    fn nodeps(mut self, on: bool) -> Self {
+        self.nodeps = Some(on);
+        self
+    }
+
+    fn selective_no_update(mut self, on: bool) -> Self {
+        self.selective_no_update = Some(on);
         self
     }
 
@@ -414,6 +428,12 @@ impl Scenario {
         }
         if let Some(on) = self.rebuild_tree {
             provider.set_rebuild_tree(on);
+        }
+        if let Some(on) = self.nodeps {
+            provider.set_nodeps(on);
+        }
+        if let Some(on) = self.selective_no_update {
+            provider.set_selective_no_update(on);
         }
         if let Some(on) = self.with_bdeps {
             provider.set_with_bdeps(on);
@@ -2405,4 +2425,38 @@ fn differential_any_of_unslotted_installed_branch() {
         names(scenario.resolvo().unwrap()).contains("sys-devel/gcc"),
         "resolvo picks the gcc branch"
     );
+}
+
+#[test]
+fn differential_nodeps_selects_only_the_targets() {
+    Scenario::new("nodeps selects only the targets")
+        .package(pkg("dev-libs/dep-1.0", "0"))
+        .package(pkg("dev-lang/app-1.0", "0").deps(vec![dep("dev-libs/dep")]))
+        .target(any("dev-lang/app"))
+        .nodeps(true)
+        .run();
+}
+
+#[test]
+fn differential_selective_no_update_keeps_an_installed_root() {
+    let scenario = |selective: bool| {
+        Scenario::new("selective no-update keeps an installed root")
+            .package(pkg("dev-libs/openssl-3.0.0", "0"))
+            .package(pkg("dev-libs/openssl-3.1.0", "0"))
+            .installed("dev-libs/openssl-3.0.0", "0", InstalledPolicy::Favor)
+            .selective_no_update(selective)
+            .target(any("dev-libs/openssl"))
+    };
+    scenario(true).run();
+    scenario(false).run();
+
+    let version = |plan: Plan| -> String {
+        plan.selected
+            .iter()
+            .find(|p| p.cpn.package.as_str() == "openssl")
+            .map(|p| p.version.to_string())
+            .expect("openssl selected")
+    };
+    assert_eq!(version(scenario(true).resolvo().unwrap()), "3.0.0");
+    assert_eq!(version(scenario(false).resolvo().unwrap()), "3.1.0");
 }

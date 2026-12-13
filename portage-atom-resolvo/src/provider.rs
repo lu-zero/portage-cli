@@ -192,6 +192,10 @@ pub struct PortageDependencyProvider {
     locked: HashMap<NameId, SolvableId>,
     /// Whether to prefer newest versions over installed ones (`--update` semantics)
     prefer_update: bool,
+    /// `--nodeps`: real packages report no dependencies
+    nodeps: bool,
+    /// Keep an installed root target that already satisfies its atom
+    selective_no_update: bool,
     /// Names named by the current target set; they are never favored
     target_names: HashSet<NameId>,
     /// `||` branch solvables a re-solve tries first, because the plan already holds them
@@ -559,6 +563,8 @@ impl PortageDependencyProvider {
             materialized: None,
             host_build_deps: false,
             kept_build_deps: false,
+            nodeps: false,
+            selective_no_update: false,
             rebuild_tree: false,
             prefer_newest_slot: false,
             cross_active: false,
@@ -2652,6 +2658,14 @@ impl SolverTrait for PortageDependencyProvider {
         self.rebuild_tree = on;
     }
 
+    fn set_nodeps(&mut self, on: bool) {
+        self.nodeps = on;
+    }
+
+    fn set_selective_no_update(&mut self, on: bool) {
+        self.selective_no_update = on;
+    }
+
     fn set_cross_active(&mut self, active: bool) {
         self.cross_active = active;
     }
@@ -2981,7 +2995,8 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
                 .flag_decisions
                 .get(key)
                 .map(|d| if d.prefer { d.on } else { d.off }),
-            None => (!self.prefer_update && !self.target_names.contains(&name))
+            None => (!self.prefer_update
+                && (!self.target_names.contains(&name) || self.selective_no_update))
                 .then(|| self.favored.get(&name))
                 .flatten()
                 .copied(),
@@ -3013,6 +3028,12 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
     }
 
     async fn get_dependencies(&self, solvable: SolvableId) -> Dependencies {
+        if self.nodeps {
+            return Dependencies::Known(KnownDependencies {
+                requirements: Vec::new(),
+                constrains: Vec::new(),
+            });
+        }
         match self.dependencies.get(&solvable) {
             Some(deps) => Dependencies::Known(deps.clone()),
             None => Dependencies::Known(KnownDependencies {

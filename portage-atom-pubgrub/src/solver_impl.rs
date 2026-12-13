@@ -65,6 +65,14 @@ impl Solver for PortageDependencyProvider {
         PortageDependencyProvider::set_rebuild_tree(self, on);
     }
 
+    fn set_nodeps(&mut self, on: bool) {
+        PortageDependencyProvider::set_nodeps(self, on);
+    }
+
+    fn set_selective_no_update(&mut self, on: bool) {
+        PortageDependencyProvider::set_selective_no_update(self, on);
+    }
+
     fn set_cross_active(&mut self, active: bool) {
         PortageDependencyProvider::set_cross_active(self, active);
     }
