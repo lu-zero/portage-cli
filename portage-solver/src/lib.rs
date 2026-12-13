@@ -55,4 +55,4 @@ pub use use_config::{
 // for everything they need without a second crate import.
 pub use portage_atom::interner;
 pub use portage_atom::interner::{DefaultInterner, Interned};
-pub use portage_atom::{Cpn, Cpv, Dep, DepEntry, Operator, Version};
+pub use portage_atom::{Cpn, Cpv, Dep, DepEntry, Operator, UseDep, Version};

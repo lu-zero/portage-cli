@@ -13,7 +13,7 @@
 //! (cross-compilation host/sysroot sets) stay bridge-specific extension methods
 //! on the concrete type; the trait models the common native path.
 
-use crate::{InstalledPackage, Plan, SolveError, TargetSpec};
+use crate::{InstalledPackage, Plan, SolveError, TargetSpec, UseDep};
 
 /// A Portage dependency solver
 ///
@@ -67,6 +67,11 @@ pub trait Solver {
     /// already satisfies a root target instead of the newest accepted one.
     /// Default no-op.
     fn set_selective_no_update(&mut self, _on: bool) {}
+
+    /// Require the USE flags the requested atom names (`sys-libs/zlib[minizip]`)
+    /// of `target`; a violation is a USE-flag requirement credited to `label`,
+    /// not a solve failure. Default no-op.
+    fn add_root_use_deps(&mut self, _target: &TargetSpec, _use_deps: Vec<UseDep>, _label: String) {}
 
     /// Enable dual-root cross planning (crossdev `{target}-emerge`): the solver
     /// keys nodes by `(package, merge_root)` so build-host deps (`BDEPEND`/

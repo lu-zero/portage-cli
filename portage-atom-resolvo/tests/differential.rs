@@ -105,6 +105,7 @@ struct Scenario {
     selective_no_update: Option<bool>,
     targets: Vec<TargetSpec>,
     repairs: Vec<TargetSpec>,
+    root_use_deps: Vec<(TargetSpec, Vec<portage_atom::UseDep>, String)>,
     divergence: Option<&'static str>,
     blocker_violations: Option<usize>,
     cross: Option<bool>,
@@ -141,6 +142,7 @@ impl Scenario {
             selective_no_update: None,
             targets: vec![],
             repairs: vec![],
+            root_use_deps: vec![],
             divergence: None,
             blocker_violations: None,
             cross: None,
@@ -225,6 +227,18 @@ impl Scenario {
 
     fn repair(mut self, target: TargetSpec) -> Self {
         self.repairs.push(target);
+        self
+    }
+
+    /// USE deps the requested atom names, credited to `label`.
+    fn root_use(
+        mut self,
+        target: TargetSpec,
+        use_deps: Vec<portage_atom::UseDep>,
+        label: &str,
+    ) -> Self {
+        self.root_use_deps
+            .push((target, use_deps, label.to_string()));
         self
     }
 
@@ -462,6 +476,9 @@ impl Scenario {
         }
         for pkg in &self.host_installed {
             provider.add_host_installed(pkg.clone());
+        }
+        for (target, use_deps, label) in &self.root_use_deps {
+            provider.add_root_use_deps(target, use_deps.clone(), label.clone());
         }
         if self.repairs.is_empty() {
             provider.resolve_targets(&self.targets)
@@ -2527,4 +2544,42 @@ fn differential_repair_prefer_update_takes_the_newest() {
         .repair(any_slot("llvm-core/clang", "0"))
         .prefer_update(true);
     scenario.run();
+}
+
+#[test]
+fn differential_root_use_deps_report_a_requirement() {
+    use portage_atom::{UseDep, UseDepKind};
+
+    let scenario = Scenario::new("root atom USE dep")
+        .package(pkg("sys-libs/zlib-1.3.1", "0").iuse(&["minizip"]))
+        .use_flag("minizip", false)
+        .target(any("sys-libs/zlib"))
+        .root_use(
+            any("sys-libs/zlib"),
+            vec![UseDep::new("minizip", UseDepKind::Enabled)],
+            "sys-libs/zlib",
+        );
+    scenario.run();
+
+    let requirement = |plan: Plan| -> Option<(Vec<String>, Vec<String>)> {
+        plan.use_flag_requirements
+            .into_iter()
+            .find(|r| r.cpn.package.as_str() == "zlib")
+            .map(|r| {
+                (
+                    r.required_enabled.iter().map(|f| f.to_string()).collect(),
+                    r.required_by,
+                )
+            })
+    };
+    let pubgrub = requirement(scenario.pubgrub().unwrap());
+    let resolvo = requirement(scenario.resolvo().unwrap());
+    assert_eq!(
+        pubgrub,
+        Some((
+            vec!["minizip".to_string()],
+            vec!["sys-libs/zlib".to_string()]
+        ))
+    );
+    assert_eq!(resolvo, pubgrub);
 }

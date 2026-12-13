@@ -10,7 +10,7 @@ use std::fmt;
 
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{
-    Blocker, Cpn, Cpv, Dep, DepEntry, DepList, Operator, SlotDep, SlotOperator, UseDefault,
+    Blocker, Cpn, Cpv, Dep, DepEntry, DepList, Operator, SlotDep, SlotOperator, UseDefault, UseDep,
     UseDepKind, Version,
 };
 use portage_solver::{
@@ -137,6 +137,13 @@ struct UseAccumulator {
     grown: bool,
 }
 
+/// A root atom's USE deps, interned for the current solve
+struct RootUseDep {
+    requirement: ConditionalRequirement,
+    use_deps: Vec<UseDep>,
+    label: String,
+}
+
 /// Whether a `[flag]` USE-dep is violated, and the value the target needs
 ///
 /// `Some(true)` means the target must enable the flag, `Some(false)` that it
@@ -202,6 +209,10 @@ pub struct PortageDependencyProvider {
     repair_names: HashSet<NameId>,
     /// Installed version and sub-slot per name, for repair target ordering
     installed_at: HashMap<NameId, (Version, Option<Interned<DefaultInterner>>)>,
+    /// Root atoms' USE deps as the caller registered them
+    root_use_specs: Vec<(TargetSpec, Vec<UseDep>, String)>,
+    /// The same, interned for the current solve
+    root_use_deps: Vec<RootUseDep>,
     /// `||` branch solvables a re-solve tries first, because the plan already holds them
     preferred_branches: HashSet<SolvableId>,
     /// Installed packages registered by the caller, materialized on demand
@@ -560,6 +571,8 @@ impl PortageDependencyProvider {
             target_names: HashSet::new(),
             repair_names: HashSet::new(),
             installed_at: HashMap::new(),
+            root_use_specs: Vec::new(),
+            root_use_deps: Vec::new(),
             preferred_branches: HashSet::new(),
             installed_entries: installed.entries.clone(),
             repo_installed,
@@ -2409,6 +2422,55 @@ impl PortageDependencyProvider {
         }
     }
 
+    /// Selected solvables satisfying a root requirement.
+    fn root_use_targets(
+        &self,
+        requirement: &ConditionalRequirement,
+        selected: &[SolvableId],
+    ) -> Vec<SolvableId> {
+        let sets: Vec<VersionSetId> = match &requirement.requirement {
+            Requirement::Single(vs) => vec![*vs],
+            Requirement::Union(union) => self.pool.resolve_version_set_union(*union).to_vec(),
+        };
+        selected
+            .iter()
+            .copied()
+            .filter(|sid| sets.iter().any(|vs| self.solvable_matches(*sid, *vs)))
+            .collect()
+    }
+
+    /// Accumulate a root atom's USE deps: the root has no flags, so a
+    /// conditional parent flag is treated as disabled.
+    fn accumulate_root_use_deps(
+        &self,
+        target: SolvableId,
+        use_deps: &[UseDep],
+        label: &str,
+        ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        acc: &mut UseAccumulator,
+    ) {
+        let target_meta = self.pool.resolve_solvable(target);
+        for ud in use_deps {
+            let target_on = self
+                .flag_enabled(target, ud.flag, ceded, acc)
+                .unwrap_or(matches!(ud.default, Some(UseDefault::Enabled)));
+            let Some(need) = eval_violated_use_dep(ud.kind, target_on, false) else {
+                continue;
+            };
+            let entry = acc.by_target.entry(target_meta.cpv.cpn).or_default();
+            entry
+                .version
+                .get_or_insert_with(|| target_meta.cpv.version.clone());
+            let added = if need {
+                entry.enable.insert(ud.flag)
+            } else {
+                entry.disable.insert(ud.flag)
+            };
+            acc.grown |= added;
+            entry.requirers.insert(label.to_string());
+        }
+    }
+
     /// The autounmask-style USE requirements implied by the solved set's
     /// `[flag]` USE-deps, iterated to a fixpoint.
     fn compute_use_flag_requirements(
@@ -2422,6 +2484,17 @@ impl PortageDependencyProvider {
             acc.grown = false;
             for &parent in selected {
                 self.accumulate_use_deps(parent, selected, ceded, &mut acc);
+            }
+            for root in &self.root_use_deps {
+                for target in self.root_use_targets(&root.requirement, selected) {
+                    self.accumulate_root_use_deps(
+                        target,
+                        &root.use_deps,
+                        &root.label,
+                        ceded,
+                        &mut acc,
+                    );
+                }
             }
             // An installed target with a violation is upgraded rather than
             // rebuilt; the newer version's own USE deps expand in the next pass.
@@ -2708,6 +2781,10 @@ impl SolverTrait for PortageDependencyProvider {
         self.selective_no_update = on;
     }
 
+    fn add_root_use_deps(&mut self, target: &TargetSpec, use_deps: Vec<UseDep>, label: String) {
+        self.root_use_specs.push((target.clone(), use_deps, label));
+    }
+
     fn set_cross_active(&mut self, active: bool) {
         self.cross_active = active;
     }
@@ -2758,6 +2835,15 @@ impl PortageDependencyProvider {
         let repair_requirements: Vec<ConditionalRequirement> = repairs
             .iter()
             .map(|target| self.intern_target(target))
+            .collect();
+        let root_specs = self.root_use_specs.clone();
+        self.root_use_deps = root_specs
+            .into_iter()
+            .map(|(spec, use_deps, label)| RootUseDep {
+                requirement: self.intern_target(&spec),
+                use_deps,
+                label,
+            })
             .collect();
         let names = |pool: &PortagePool, reqs: &[ConditionalRequirement]| -> HashSet<NameId> {
             reqs.iter()

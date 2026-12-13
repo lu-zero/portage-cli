@@ -14,7 +14,7 @@
 
 use portage_solver::{
     CededFlag, DepEdge, DroppedDep, InstalledPackage as SolverInstalled, Plan, SelectedPackage,
-    SolveError, Solver, TargetSpec, UseFlagRequirement, Violation, install_order,
+    SolveError, Solver, TargetSpec, UseDep, UseFlagRequirement, Violation, install_order,
 };
 use pubgrub::PubGrubError;
 
@@ -71,6 +71,18 @@ impl Solver for PortageDependencyProvider {
 
     fn set_selective_no_update(&mut self, on: bool) {
         PortageDependencyProvider::set_selective_no_update(self, on);
+    }
+
+    fn add_root_use_deps(&mut self, target: &TargetSpec, use_deps: Vec<UseDep>, label: String) {
+        for (package, versions) in self.to_portage_targets(target) {
+            PortageDependencyProvider::add_root_use_deps(
+                self,
+                package,
+                versions,
+                use_deps.clone(),
+                &label,
+            );
+        }
     }
 
     fn set_cross_active(&mut self, active: bool) {
