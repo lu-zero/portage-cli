@@ -259,18 +259,7 @@ impl PortageDependencyProvider {
     /// "any slot" node. Consumers that need a single slot pin it in the
     /// `TargetSpec` (keyword/mask-aware selection).
     fn to_portage_targets(&self, spec: &TargetSpec) -> Vec<(PortagePackage, PortageVersionSet)> {
-        let vs = match (spec.op, &spec.version) {
-            (Some(op), Some(v)) => {
-                PortageVersionSet::from_operator_among(op, spec.glob, v.clone(), || {
-                    let nodes = self.packages_for_cpn(&spec.cpn);
-                    nodes
-                        .iter()
-                        .flat_map(|p| self.versions_for_pkg(p))
-                        .collect::<Vec<_>>()
-                })
-            }
-            _ => PortageVersionSet::any(),
-        };
+        let vs = PortageVersionSet::from(spec.version_set.clone());
         match spec.slot {
             Some(slot) => vec![(PortagePackage::slotted(spec.cpn, slot), vs)],
             None => {

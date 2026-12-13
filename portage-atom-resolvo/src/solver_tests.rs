@@ -1717,13 +1717,11 @@ fn solver_trait_names_the_root_in_the_conflict() {
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg("app-misc/foo-1.0", "0", vec![]));
     let mut provider = PortageDependencyProvider::new(&repo);
-    let target = portage_solver::TargetSpec {
-        cpn: Cpn::new("app-misc", "foo"),
-        slot: None,
-        op: Some(portage_atom::Operator::GreaterOrEqual),
-        version: Some(Version::parse("2.0").unwrap()),
-        glob: false,
-    };
+    let target = portage_solver::TargetSpec::in_range(
+        Cpn::new("app-misc", "foo"),
+        None,
+        version_ranges::Ranges::higher_than(Version::parse("2.0").unwrap()),
+    );
     let err = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap_err();
     let text = err.to_string();
     assert!(text.contains("No candidates were found"), "{text}");

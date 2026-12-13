@@ -25,6 +25,7 @@ use resolvo::{
     HintDependenciesAvailable, KnownDependencies, NameId, Requirement, SolvableId, SolverCache,
     StringId, VersionSetId, VersionSetUnionId,
 };
+use version_ranges::Ranges;
 
 use crate::pool::{
     Candidate, DepEdge, InstalledEntry, InstalledSet, PackageName, PortagePool, VersionConstraint,
@@ -531,6 +532,7 @@ impl PortageDependencyProvider {
                         subslot: None,
                         repo: None,
                         use_constraints: vec![],
+                        version_set: None,
                     },
                 )
             };
@@ -549,6 +551,7 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo: None,
                     use_constraints: vec![],
+                    version_set: None,
                 },
             );
             let off_condition = pool.intern_condition(Condition::Requirement(off_vs));
@@ -1158,6 +1161,7 @@ impl PortageDependencyProvider {
                 subslot,
                 repo,
                 use_constraints,
+                version_set: None,
             };
             let vs_id = ctx.pool.intern_version_set(name_id, constraint);
             mark_trigger(vs_id);
@@ -1181,6 +1185,7 @@ impl PortageDependencyProvider {
                         subslot: None,
                         repo,
                         use_constraints,
+                        version_set: None,
                     };
                     let vs_id = ctx.pool.intern_version_set(name_id, constraint);
                     mark_trigger(vs_id);
@@ -1202,6 +1207,7 @@ impl PortageDependencyProvider {
                                 subslot: None,
                                 repo,
                                 use_constraints: use_constraints.clone(),
+                                version_set: None,
                             };
                             ctx.pool.intern_version_set(name_id, constraint)
                         })
@@ -1377,6 +1383,7 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo: None,
                     use_constraints: vec![],
+                    version_set: None,
                 },
             );
             requirements.push(ConditionalRequirement {
@@ -1515,28 +1522,22 @@ impl PortageDependencyProvider {
             dep.glob,
             dep.repo,
             use_constraints,
+            None,
         )
     }
 
     /// Intern a [`TargetSpec`] as a root requirement, without going through an atom.
     pub fn intern_target(&mut self, spec: &TargetSpec) -> ConditionalRequirement {
-        let (op, version) = match (&spec.op, &spec.version) {
-            (Some(op), Some(version)) => (*op, version.clone()),
-            (_, Some(version)) => (Operator::Equal, version.clone()),
-            _ => (
-                Operator::GreaterOrEqual,
-                Version::parse("0").expect("0 is a valid version"),
-            ),
-        };
         self.intern_requirement_parts(
             spec.cpn,
             spec.slot,
             None,
-            op,
-            version,
-            spec.glob,
+            Operator::GreaterOrEqual,
+            Version::parse("0").expect("0 is a valid version"),
+            false,
             None,
             Vec::new(),
+            Some(spec.version_set.clone()),
         )
     }
 
@@ -1552,6 +1553,7 @@ impl PortageDependencyProvider {
         glob: bool,
         repo: Option<Interned<DefaultInterner>>,
         use_constraints: Vec<(Interned<DefaultInterner>, bool)>,
+        version_set: Option<Ranges<Version>>,
     ) -> ConditionalRequirement {
         if let Some(slot_val) = slot {
             // Slotted — single NameId.
@@ -1568,6 +1570,7 @@ impl PortageDependencyProvider {
                 subslot,
                 repo,
                 use_constraints,
+                version_set: version_set.clone(),
             };
             let vs_id = self.pool.intern_version_set(name_id, constraint);
             return ConditionalRequirement {
@@ -1588,6 +1591,7 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo,
                     use_constraints,
+                    version_set: version_set.clone(),
                 };
                 let vs_id = self.pool.intern_version_set(names[0], constraint);
                 ConditionalRequirement {
@@ -1608,6 +1612,7 @@ impl PortageDependencyProvider {
                             subslot: None,
                             repo,
                             use_constraints: use_constraints.clone(),
+                            version_set: version_set.clone(),
                         };
                         self.pool.intern_version_set(name_id, constraint)
                     })
@@ -1630,6 +1635,7 @@ impl PortageDependencyProvider {
                     subslot: None,
                     repo,
                     use_constraints,
+                    version_set: version_set.clone(),
                 };
                 let vs_id = self.pool.intern_version_set(name_id, constraint);
                 ConditionalRequirement {
@@ -1709,12 +1715,8 @@ impl PortageDependencyProvider {
                     let bound = solution.iter().find(|&&sol| {
                         self.pool.solvable_name(sol) == name && {
                             let m = self.pool.resolve_solvable(sol);
-                            version_matches(
-                                &m.cpv.version,
-                                &constraint.operator,
-                                constraint.glob,
-                                &constraint.version,
-                            ) && slot_matches(m, constraint)
+                            Self::constraint_version_matches(&m.cpv.version, constraint)
+                                && slot_matches(m, constraint)
                         }
                     });
                     let Some(&target) = bound else {
@@ -2772,16 +2774,25 @@ impl PortageDependencyProvider {
         }
     }
 
+    /// Whether `version` satisfies the version part of `constraint`
+    fn constraint_version_matches(version: &Version, constraint: &VersionConstraint) -> bool {
+        match &constraint.version_set {
+            Some(set) => set.contains(version),
+            None => version_matches(
+                version,
+                &constraint.operator,
+                constraint.glob,
+                &constraint.version,
+            ),
+        }
+    }
+
     /// Whether `sid` lies in the version and slot range of `vs`
     fn solvable_matches(&self, sid: SolvableId, vs: VersionSetId) -> bool {
         let constraint = self.pool.resolve_version_set(vs);
         let meta = self.pool.resolve_solvable(sid);
-        version_matches(
-            &meta.cpv.version,
-            &constraint.operator,
-            constraint.glob,
-            &constraint.version,
-        ) && slot_matches(meta, constraint)
+        Self::constraint_version_matches(&meta.cpv.version, constraint)
+            && slot_matches(meta, constraint)
     }
 
     /// Per `||` group with no installed branch, its first-ranked branch the plan already holds
@@ -3317,10 +3328,14 @@ fn requirement_text(provider: &PortageDependencyProvider, requirement: &Requirem
 /// A version constraint as an atom; an unconstrained `>=cpn-0` is just the CPN.
 fn version_set_text(pool: &PortagePool, vs: VersionSetId) -> String {
     let constraint = pool.resolve_version_set(vs);
-    let unconstrained = constraint.operator == Operator::GreaterOrEqual
-        && !constraint.glob
-        && constraint.version.to_string() == "0"
-        && constraint.slot.is_none()
+    let unconstrained = match &constraint.version_set {
+        Some(set) => *set == Ranges::full(),
+        None => {
+            constraint.operator == Operator::GreaterOrEqual
+                && !constraint.glob
+                && constraint.version.to_string() == "0"
+        }
+    } && constraint.slot.is_none()
         && constraint.subslot.is_none()
         && constraint.repo.is_none()
         && constraint.use_constraints.is_empty();

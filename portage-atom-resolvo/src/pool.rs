@@ -15,6 +15,7 @@ use portage_solver::{
 use resolvo::{
     ConditionId, DenseIndex, NameId, SolvableId, StringId, VersionSetId, VersionSetUnionId,
 };
+use version_ranges::Ranges;
 
 /// A labeled dependency edge between two solvables in a solution
 ///
@@ -97,6 +98,9 @@ pub struct VersionConstraint {
     pub version: Version,
     /// Whether the version operand is a `=*` glob (`=foo-1.2*`)
     pub glob: bool,
+    /// Exact version range; when set it decides version matching instead of
+    /// `operator`/`glob`/`version`
+    pub version_set: Option<Ranges<Version>>,
     /// Required slot, if the atom pins one
     pub slot: Option<Interned<DefaultInterner>>,
     /// Required subslot, if the atom pins one
@@ -109,9 +113,14 @@ pub struct VersionConstraint {
 
 impl std::fmt::Display for VersionConstraint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}{}-{}", self.operator, self.cpn, self.version)?;
-        if self.glob {
-            write!(f, "*")?;
+        match &self.version_set {
+            Some(set) => write!(f, "{}-{}", self.cpn, set)?,
+            None => {
+                write!(f, "{}{}-{}", self.operator, self.cpn, self.version)?;
+                if self.glob {
+                    write!(f, "*")?;
+                }
+            }
         }
         if let Some(slot) = &self.slot {
             write!(f, ":{}", slot)?;
@@ -442,6 +451,7 @@ mod tests {
             subslot: None,
             repo: None,
             use_constraints: vec![],
+            version_set: None,
         };
         let id1 = pool.intern_version_set(name_id, c.clone());
         let id2 = pool.intern_version_set(name_id, c);

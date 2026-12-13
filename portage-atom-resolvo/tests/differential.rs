@@ -18,6 +18,7 @@ use portage_solver::{
     DepClass, IUseDefault, InstalledPackage, InstalledPolicy, Plan, RequiredUse, SelectedPackage,
     SolveError, Solver, TargetSpec, Violation,
 };
+use version_ranges::Ranges;
 
 /// One package version in a scenario.
 struct Pkg {
@@ -761,13 +762,12 @@ fn any_slot(name: &str, slot: &str) -> TargetSpec {
 }
 
 fn target(name: &str, op: Operator, version: &str) -> TargetSpec {
-    TargetSpec {
-        cpn: cpn(name),
-        slot: None,
-        op: Some(op),
-        version: Some(Version::parse(version).unwrap()),
-        glob: false,
-    }
+    let set = portage_atom_pubgrub::PortageVersionSet::from_operator(
+        op,
+        false,
+        Version::parse(version).unwrap(),
+    );
+    TargetSpec::in_range(cpn(name), None, set.as_ranges().clone())
 }
 
 fn dep(atom: &str) -> DepEntry {
@@ -824,6 +824,21 @@ fn differential_explicit_equal_target() {
         .package(pkg("dev-lang/rust-1.75.0", "0"))
         .package(pkg("dev-lang/rust-1.76.0", "0"))
         .target(target("dev-lang/rust", Operator::Equal, "1.75.0"))
+        .run();
+}
+
+#[test]
+fn differential_target_version_range() {
+    let v = |s: &str| Version::parse(s).unwrap();
+    Scenario::new("target narrowed to a range")
+        .package(pkg("dev-lang/rust-1.74.0", "0"))
+        .package(pkg("dev-lang/rust-1.75.0", "0"))
+        .package(pkg("dev-lang/rust-1.76.0", "0"))
+        .target(TargetSpec::in_range(
+            cpn("dev-lang/rust"),
+            None,
+            Ranges::between(v("1.75.0"), v("1.76.0")),
+        ))
         .run();
 }
 

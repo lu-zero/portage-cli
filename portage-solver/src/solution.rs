@@ -6,8 +6,9 @@
 //! algorithm produced them.
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Dep, Operator, Version};
+use portage_atom::{Cpn, Dep, Version};
 use thiserror::Error;
+use version_ranges::Ranges;
 
 /// Where a real package instance is merged — host `BROOT`, the shared
 /// toolchain sysroot, or target `ROOT`
@@ -167,24 +168,27 @@ pub struct TargetSpec {
     pub cpn: Cpn,
     /// Bound slot the target pins, if any
     pub slot: Option<Interned<DefaultInterner>>,
-    /// Version operator for `version`, or `None` for "any"
-    pub op: Option<Operator>,
-    /// Version operand for `op`, or `None` for "any"
-    pub version: Option<Version>,
-    /// Whether `version` is a `=*` glob (only meaningful with
-    /// [`Operator::Equal`]).
-    pub glob: bool,
+    /// Versions the target admits, already narrowed by the caller's
+    /// slot/sub-slot/IUSE-aware selection
+    pub version_set: Ranges<Version>,
 }
 
 impl TargetSpec {
     /// Any version of `cpn` (optionally in `slot`)
     pub fn any_in(cpn: Cpn, slot: Option<Interned<DefaultInterner>>) -> Self {
+        Self::in_range(cpn, slot, Ranges::full())
+    }
+
+    /// Only the versions of `cpn` in `version_set` (optionally in `slot`)
+    pub fn in_range(
+        cpn: Cpn,
+        slot: Option<Interned<DefaultInterner>>,
+        version_set: Ranges<Version>,
+    ) -> Self {
         Self {
             cpn,
             slot,
-            op: None,
-            version: None,
-            glob: false,
+            version_set,
         }
     }
 }

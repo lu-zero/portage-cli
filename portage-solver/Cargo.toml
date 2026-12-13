@@ -19,3 +19,4 @@ symbol-table = ["portage-atom/symbol-table"]
 gentoo-core = { workspace = true }
 portage-atom = { workspace = true }
 thiserror = { workspace = true }
+version-ranges = { workspace = true }

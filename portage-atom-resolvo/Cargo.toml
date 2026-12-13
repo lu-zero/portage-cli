@@ -19,6 +19,7 @@ symbol-table = ["portage-atom/symbol-table"]
 portage-atom = { workspace = true }
 portage-solver = { workspace = true }
 resolvo = { workspace = true }
+version-ranges = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

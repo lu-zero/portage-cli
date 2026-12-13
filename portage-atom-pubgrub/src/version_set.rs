@@ -29,6 +29,11 @@ impl PortageVersionSet {
         self.0.contains(v)
     }
 
+    /// The underlying version ranges
+    pub fn as_ranges(&self) -> &Ranges<Version> {
+        &self.0
+    }
+
     /// Convert a PMS operator, glob flag, and version to a version set
     ///
     /// See [PMS 8.3.1](https://projects.gentoo.org/pms/9/pms.html#version_specs).
@@ -87,6 +92,12 @@ impl PortageVersionSet {
             }
         }
         set
+    }
+}
+
+impl From<Ranges<Version>> for PortageVersionSet {
+    fn from(ranges: Ranges<Version>) -> Self {
+        Self(ranges)
     }
 }
 
