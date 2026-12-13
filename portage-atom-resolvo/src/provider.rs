@@ -346,7 +346,6 @@ impl PortageDependencyProvider {
         let mut real_solvables: Vec<SolvableId> = Vec::new();
         let rebuild_triggers: HashSet<VersionSetId> = HashSet::new();
         // Phase 1: intern all real solvables.
-        let mut solvable_meta: Vec<(SolvableId, PackageDeps)> = Vec::new();
 
         // (cpn, flag) -> whether any ceding version prefers the flag on.
         let mut solver_flags: HashMap<(Cpn, Interned<DefaultInterner>), bool> = HashMap::new();
@@ -439,7 +438,6 @@ impl PortageDependencyProvider {
                 {
                     enqueue_dep_cpns(&pkg_deps, &kept.built_use, &mut seen, &mut queue);
                 }
-                solvable_meta.push((sid, pkg_deps));
             }
         }
 
@@ -573,7 +571,7 @@ impl PortageDependencyProvider {
             );
         }
 
-        let mut provider = Self {
+        Self {
             pool,
             candidates,
             dependencies: dep_map,
@@ -610,35 +608,13 @@ impl PortageDependencyProvider {
             real_solvables,
             host_solvables: Vec::new(),
             host_mirrored: HashSet::new(),
-            conversion: Some(ConversionMode {
-                cross: false,
-                cross_arch: false,
-                rdeps: false,
-                host_build_deps: false,
-                prefer_update: false,
-                walk_satisfied_build_deps: false,
-                rebuild_tree: false,
-                hosts: 0,
-                installed: 0,
-            }),
+            conversion: None,
             slot_unions: Vec::new(),
             xof_counter: 0,
             dropped_deps: Vec::new(),
             dropped_parents: Vec::new(),
             branch_blockers: HashMap::new(),
-        };
-
-        // Installed solvables first: their names must be visible when the
-        // repository's dependency trees are converted.
-        provider.materialize_installed();
-
-        // Phase 2: convert dependency trees into resolvo requirements.
-        for (sid, pkg_deps) in solvable_meta {
-            provider.convert_solvable(sid, pkg_deps);
         }
-
-        provider.order_slot_unions();
-        provider
     }
 
     /// Convert one solvable's dependency tree into requirements.
@@ -1512,6 +1488,7 @@ impl PortageDependencyProvider {
     /// then pass the resulting [`ConditionalRequirement`]s to
     /// [`resolvo::Problem::requirements`].
     pub fn intern_requirement(&mut self, dep: &Dep) -> ConditionalRequirement {
+        self.prepare();
         let (slot, subslot) = extract_slot(dep);
         let (op, version) = dep_op_version(dep);
         let use_constraints = resolve_use_deps(dep, &UseConfig::default());
@@ -2016,10 +1993,20 @@ impl PortageDependencyProvider {
             self.materialize_entry(entry);
         }
         self.materialized = Some((knobs, self.installed_entries.len()));
+        self.conversion = None;
     }
 
     /// Create the host-root nodes and convert every dependency tree under the
     /// current cross mode.
+    /// Materialize the installed solvables, then convert every dependency tree once for the current knobs
+    ///
+    /// Installed solvables come first: their names must be visible when the repository's trees are converted.
+    fn prepare(&mut self) {
+        self.materialize_installed();
+        self.refresh_cross();
+        self.order_slot_unions();
+    }
+
     fn refresh_cross(&mut self) {
         if self.cross_active {
             self.mirror_host_names();
@@ -2238,7 +2225,6 @@ impl PortageDependencyProvider {
             .or_insert_with(|| (package.version.clone(), location.subslot));
         self.candidates.entry(name_id).or_default().push(sid);
         self.installed_solvables.insert(sid);
-        self.convert_solvable(sid, deps);
         sid
     }
 
@@ -3013,9 +2999,7 @@ impl PortageDependencyProvider {
         targets: &[TargetSpec],
         repairs: &[TargetSpec],
     ) -> Result<Plan, SolveError> {
-        self.materialize_installed();
-        self.refresh_cross();
-        self.order_slot_unions();
+        self.prepare();
         let requirements: Vec<ConditionalRequirement> = targets
             .iter()
             .map(|target| self.intern_target(target))
