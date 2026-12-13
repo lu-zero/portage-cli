@@ -95,6 +95,7 @@ impl InstallOrderResult {
     ///
     /// A cycle of RDEPEND edges only is left out: dropping a runtime edge is how such a cycle
     /// is ordered. Candidates rank build-time edges first, then by package key, then by flag.
+    /// Cycles come in install order: by the dependency's position, then the dependent's.
     pub fn cycle_splits(&self) -> Vec<CycleSplit> {
         let pos: HashMap<(&PortagePackage, &Version), usize> = self
             .order
@@ -130,11 +131,34 @@ impl InstallOrderResult {
         let is_hard =
             |e: usize| matches!(self.edges[e].class, DepClass::Depend | DepClass::Bdepend);
 
-        let mut splits = Vec::new();
-        for (broken, &end) in ends.iter().enumerate() {
-            let Some((dep, consumer)) = end.filter(|(u, v)| u > v) else {
-                continue;
+        // `edges` arrives in solution HashMap order, so visit broken edges by
+        // install position (class and flag only break exact position ties).
+        let mut broken: Vec<(usize, usize, usize)> = ends
+            .iter()
+            .enumerate()
+            .filter_map(|(e, end)| {
+                let (dep, consumer) = (*end)?;
+                (dep > consumer).then_some((dep, consumer, e))
+            })
+            .collect();
+        broken.sort_by_cached_key(|&(dep, consumer, e)| {
+            let class = match self.edges[e].class {
+                DepClass::Depend => 0u8,
+                DepClass::Bdepend => 1,
+                DepClass::Rdepend => 2,
+                DepClass::Pdepend => 3,
+                DepClass::Idepend => 4,
             };
+            (
+                dep,
+                consumer,
+                class,
+                self.edges[e].via_use_flag.map(|f| f.to_string()),
+            )
+        });
+
+        let mut splits = Vec::new();
+        for &(dep, consumer, broken) in &broken {
             let from_consumer = reachable(consumer, n, |u| adj[u].iter().map(|&(v, _)| v));
             let to_dep = reachable(dep, n, |v| radj[v].iter().copied());
             if !from_consumer[dep] {
@@ -2194,6 +2218,50 @@ mod tests {
         let splits = docbook_cycle(deps("app-text/po4a", "nls? ( app-text/po4a )")).cycle_splits();
         assert_eq!(splits.len(), 1, "{splits:?}");
         assert!(splits[0].candidates.is_empty(), "{splits:?}");
+    }
+
+    #[test]
+    fn cycle_splits_order_does_not_depend_on_edge_order() {
+        let node = |name: &str| {
+            (
+                PortagePackage::unslotted(Cpn::parse(&format!("app-misc/{name}")).unwrap()),
+                Version::parse("1").unwrap(),
+            )
+        };
+        let (a, b, c, d) = (node("a"), node("b"), node("c"), node("d"));
+        let edge = |from: &(PortagePackage, Version),
+                    to: &(PortagePackage, Version),
+                    class: DepClass,
+                    flag: Option<&str>| DepEdge {
+            from: from.clone(),
+            to: to.clone(),
+            class,
+            via_use_flag: flag.map(Interned::intern),
+        };
+        let cycle1 = vec![
+            edge(&a, &b, DepClass::Depend, Some("nls")),
+            edge(&b, &a, DepClass::Rdepend, None),
+        ];
+        let cycle2 = vec![
+            edge(&c, &d, DepClass::Depend, Some("xattr")),
+            edge(&d, &c, DepClass::Rdepend, None),
+        ];
+        let result = |edges: Vec<DepEdge>| InstallOrderResult {
+            order: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+            edges,
+            stats: GraphStats::default(),
+        };
+
+        let forward = result(cycle1.iter().chain(&cycle2).cloned().collect());
+        let backward = result(cycle2.iter().chain(&cycle1).cloned().collect());
+
+        let splits = forward.cycle_splits();
+        assert_eq!(splits.len(), 2);
+        assert_eq!(splits[0].broken.from.0.cpn().package.as_str(), "a");
+        assert_eq!(
+            format!("{splits:?}"),
+            format!("{:?}", backward.cycle_splits())
+        );
     }
 
     #[test]
