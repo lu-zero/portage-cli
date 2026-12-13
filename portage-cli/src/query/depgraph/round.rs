@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use portage_atom_pubgrub::{
-    CededFlag, DepEdge, MergeRoot, PortageDependencyProvider, PortagePackage, PortageVersionSet,
-    SlotMap, UseFlagRequirement,
+    BlockerHit, CededFlag, DepEdge, DroppedDep, Error as PgError, HeldBackTarget, MergeRoot,
+    PortageDependencyProvider, PortagePackage, PortageVersionSet, SlotMap, UseFlagRequirement,
 };
 use portage_resolve::{conflicts, installed, repo, root_aware};
 
@@ -68,6 +68,7 @@ pub(super) struct RoundCtx<'a> {
     pub(super) update: bool,
     pub(super) deep: bool,
     pub(super) nodeps: bool,
+    pub(super) resolver: crate::cli::Resolver,
     pub(super) root_deps_rdeps: bool,
     pub(super) onlydeps: bool,
     pub(super) autosolve_use: bool,
@@ -78,14 +79,196 @@ pub(super) struct RoundCtx<'a> {
     pub(super) providers: &'a ProviderCache,
 }
 
-/// One solve round's provider, solution, and filtered install order.
+/// A round's settled solve, in the backend's own terms.
+pub(super) enum Settled {
+    /// PubGrub's provider and the solution it produced
+    Pubgrub {
+        provider: Box<PortageDependencyProvider>,
+        solution: Solution,
+    },
+    /// The resolvo bridge's owned plan
+    #[cfg(feature = "resolvo")]
+    Resolvo(portage_solver::Plan),
+}
+
+/// A PubGrub solution: selected packages and their versions
+pub(super) type Solution = pubgrub::SelectedDependencies<PortagePackage, Version>;
+
+impl Settled {
+    /// The selected real packages and versions.
+    pub(super) fn selected(&self) -> Vec<(PortagePackage, Version)> {
+        match self {
+            Self::Pubgrub { solution, .. } => solution
+                .iter()
+                .map(|(pkg, ver)| (pkg.clone(), ver.clone()))
+                .collect(),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan
+                .selected
+                .iter()
+                .map(|s| (to_pg(&s.package), s.package.version.clone()))
+                .collect(),
+        }
+    }
+
+    /// USE-flag requirements in PubGrub's concrete shape.
+    pub(super) fn use_flag_requirements(&self) -> Vec<UseFlagRequirement> {
+        match self {
+            Self::Pubgrub { provider, .. } => provider.use_flag_requirements().to_vec(),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan
+                .use_flag_requirements
+                .iter()
+                .map(|r| UseFlagRequirement {
+                    package: PortagePackage::unslotted(r.cpn),
+                    version: r.version.clone(),
+                    upgrade_to: r.upgrade_to.clone(),
+                    required_enabled: r.required_enabled.clone(),
+                    required_disabled: r.required_disabled.clone(),
+                    required_by: r.required_by.clone(),
+                    demands: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Every dropped dependency, before the `||`-sibling filter.
+    pub(super) fn dropped_deps(&self) -> Vec<DroppedDep> {
+        match self {
+            Self::Pubgrub { provider, .. } => provider.dropped_deps().to_vec(),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan.dropped_deps.iter().map(to_pg_dropped).collect(),
+        }
+    }
+
+    /// Dropped dependencies of selected versions, `||`-sibling filter applied.
+    pub(super) fn dropped_deps_of(&self) -> Vec<DroppedDep> {
+        match self {
+            Self::Pubgrub { provider, solution } => {
+                provider.dropped_deps_of(solution).cloned().collect()
+            }
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan.dropped_deps.iter().map(to_pg_dropped).collect(),
+        }
+    }
+
+    /// Structured blocker hits in PubGrub's concrete shape.
+    pub(super) fn blockers(&self) -> Vec<BlockerHit> {
+        match self {
+            Self::Pubgrub { provider, solution } => provider.check_blockers_detailed(solution),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan
+                .violations
+                .iter()
+                .filter_map(|v| match v {
+                    portage_solver::Violation::Blocker(hit) => Some(to_pg_blocker(hit)),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// `::repo` constraint violations; resolvo models repo as hard, so it has none to report.
+    pub(super) fn repo_violations(&self) -> Vec<PgError> {
+        match self {
+            Self::Pubgrub { provider, solution } => provider.check_repo_constraints(solution),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(_) => Vec::new(),
+        }
+    }
+
+    /// Held-back root targets in PubGrub's concrete shape.
+    pub(super) fn held_back(&self) -> Vec<HeldBackTarget> {
+        match self {
+            Self::Pubgrub { provider, solution } => provider.check_held_back_targets(solution),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan
+                .violations
+                .iter()
+                .filter_map(|v| match v {
+                    portage_solver::Violation::HeldBack(h) => Some(HeldBackTarget {
+                        package: to_pg(&h.package),
+                        selected: h.selected.clone(),
+                        newest: h.newest.clone(),
+                        blocked_by: h
+                            .blocked_by
+                            .as_ref()
+                            .map(|(pkg, ver)| (to_pg(pkg), ver.clone())),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether `pkg-ver` is an installed-only selection.
+    pub(super) fn selection_is_installed_only(&self, pkg: &PortagePackage, ver: &Version) -> bool {
+        match self {
+            Self::Pubgrub { provider, .. } => provider.selection_is_installed_only(pkg, ver),
+            #[cfg(feature = "resolvo")]
+            Self::Resolvo(plan) => plan
+                .selected
+                .iter()
+                .find(|s| to_pg(&s.package) == *pkg && s.package.version == *ver)
+                .is_some_and(|s| s.facts.installed_only),
+        }
+    }
+}
+
+/// A shared selected package as PubGrub's concrete package node.
+#[cfg(feature = "resolvo")]
+fn to_pg(pkg: &portage_solver::SelectedPackage) -> PortagePackage {
+    match pkg.slot {
+        Some(slot) => PortagePackage::slotted_at(pkg.cpn, slot, pkg.merge_root),
+        None => PortagePackage::unslotted_at(pkg.cpn, pkg.merge_root),
+    }
+}
+
+/// A shared dropped dep as PubGrub's concrete dropped dep.
+#[cfg(feature = "resolvo")]
+fn to_pg_dropped(dep: &portage_solver::DroppedDep) -> DroppedDep {
+    DroppedDep {
+        package: match dep.slot {
+            Some(slot) => PortagePackage::slotted(dep.cpn, slot),
+            None => PortagePackage::unslotted(dep.cpn),
+        },
+        version_set: PortageVersionSet::from(dep.version_set.clone()),
+        alternatives: dep
+            .alternatives
+            .iter()
+            .map(|cpn| PortagePackage::unslotted(*cpn))
+            .collect(),
+    }
+}
+
+/// A shared blocker hit as PubGrub's concrete blocker hit.
+#[cfg(feature = "resolvo")]
+fn to_pg_blocker(hit: &portage_solver::BlockerHit) -> BlockerHit {
+    BlockerHit {
+        owner: to_pg(&hit.owner),
+        owner_version: hit.owner.version.clone(),
+        owner_installed: hit.owner_installed,
+        atom: hit.atom.clone(),
+        victims: hit
+            .victims
+            .iter()
+            .map(|v| portage_atom_pubgrub::BlockerVictim {
+                package: to_pg(&v.package),
+                version: v.package.version.clone(),
+                retained_installed: v.retained_installed,
+            })
+            .collect(),
+    }
+}
+
+/// One solve round's settled solve and filtered install order.
 ///
 /// The `--complete-graph` repair loop re-runs this and keeps the last good
 /// attempt. Nothing is printed until the caller settles on a round.
 pub(super) struct RoundOutcome {
-    pub(super) provider: PortageDependencyProvider,
-    pub(super) provider_key: ProviderKey,
-    pub(super) solution: pubgrub::SelectedDependencies<PortagePackage, Version>,
+    pub(super) settled: Settled,
+    /// Key of the cached PubGrub provider; `None` on the resolvo path, which keeps none
+    pub(super) provider_key: Option<ProviderKey>,
     pub(super) order: Vec<(PortagePackage, Version)>,
     pub(super) edges: Vec<DepEdge>,
     // `--jobs N` blocker-only edges from `root_closure`'s synthetic
@@ -154,6 +337,19 @@ pub(super) fn solve_round(
     targets: Vec<(PortagePackage, PortageVersionSet)>,
     repairs: &[(PortagePackage, PortageVersionSet)],
 ) -> anyhow::Result<RoundOutcome> {
-    let solved = ctx.solve(&targets, repairs)?;
-    Ok(ctx.shape_plan(&targets, repairs, solved))
+    match ctx.resolver {
+        crate::cli::Resolver::Pubgrub => {
+            let solved = ctx.solve(&targets, repairs)?;
+            Ok(ctx.shape_plan(&targets, repairs, solved))
+        }
+        #[cfg(feature = "resolvo")]
+        crate::cli::Resolver::Resolvo => {
+            let plan = ctx.solve_resolvo(&targets, repairs)?;
+            Ok(ctx.shape_plan_resolvo(&targets, repairs, plan))
+        }
+        #[cfg(not(feature = "resolvo"))]
+        crate::cli::Resolver::Resolvo => {
+            anyhow::bail!("--resolver=resolvo requires the `resolvo` Cargo feature")
+        }
+    }
 }

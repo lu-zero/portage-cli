@@ -7,14 +7,13 @@ use std::time::Instant;
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use portage_atom_pubgrub::{
-    CededFlag, DepEdge, GraphStats, InstallOrderResult, InstalledPolicy, MergeRoot,
-    PortageDependencyProvider, PortagePackage, PortageVersionSet, SplitBuild, SplitCandidate,
-    SplitOrder,
+    CededFlag, DepEdge, GraphStats, InstallOrderResult, InstalledPolicy, MergeRoot, PortagePackage,
+    PortageVersionSet, SplitBuild, SplitCandidate, SplitOrder,
 };
 use portage_resolve::{bdepend_trim, cycle_split, depend_trim, repo, root_closure, subslot};
 
 use super::solve::Solved;
-use super::{RoundCtx, RoundOutcome};
+use super::{RoundCtx, RoundOutcome, Settled};
 use crate::query::depgraph::{
     ResolveMetrics, apply_order_filters, best_rebuild_version, installed_as_solved,
     target_conflicts, widened_autounmask_candidates,
@@ -44,7 +43,11 @@ impl RoundCtx<'_> {
         let mut metrics = ResolveMetrics::default();
 
         let ceded = provider.solved_use_decisions();
-        let package_use = fold_ceded_use(package_use, &ceded, &solution);
+        let selected: Vec<(PortagePackage, Version)> = solution
+            .iter()
+            .map(|(pkg, ver)| (pkg.clone(), ver.clone()))
+            .collect();
+        let package_use = fold_ceded_use(package_use, &ceded, &selected);
         let adapter = self.adapter(&package_use, false, false);
         let policy = adapter.policy();
 
@@ -58,7 +61,12 @@ impl RoundCtx<'_> {
             &policy,
             &autounmask_candidates,
         );
-        let (reinstall_cpns, upgrades) = rebuild_sets(&provider);
+        let reinstalls: Vec<super::super::Reinstall> = provider
+            .reinstall_deps()
+            .iter()
+            .map(|r| (r.package.clone(), r.version.clone(), r.upgrade_to.clone()))
+            .collect();
+        let (reinstall_cpns, upgrades) = rebuild_sets(&reinstalls);
 
         let install_order_start = Instant::now();
         let mut ordered = provider.install_order_with_stats(&solution);
@@ -84,10 +92,19 @@ impl RoundCtx<'_> {
         metrics.record("install_order", install_order_start.elapsed());
         metrics.record("dependency_graph", stats.graph_build_time);
 
-        let order = self.needing_merge(&full_order, &provider, &reinstall_cpns, &upgrades);
+        let order = self.needing_merge(
+            &full_order,
+            |pkg| {
+                provider
+                    .installed_policy(pkg)
+                    .is_some_and(|p| matches!(p, InstalledPolicy::Rebuild))
+            },
+            &reinstall_cpns,
+            &upgrades,
+        );
         let (order, exclude_omitted, resume_omitted) = apply_order_filters(
             order,
-            &provider.reinstall_deps(),
+            &reinstalls,
             self.exclude_atoms,
             self.resume_completed,
             self.host_config_stage && self.cross.is_cross_arch(),
@@ -130,14 +147,20 @@ impl RoundCtx<'_> {
         // Decided before anything is printed, so the repair loop can run another round.
         let (proposed, dep_conflicts) = target_conflicts(
             &order,
-            &installed_as_solved(self.target_installed, &provider, self.data),
+            &installed_as_solved(
+                self.target_installed,
+                |pkg, ver| provider.offers(pkg, ver),
+                self.data,
+            ),
             self.data,
         );
 
         RoundOutcome {
-            provider,
-            provider_key: key,
-            solution,
+            settled: Settled::Pubgrub {
+                provider: Box::new(provider),
+                solution,
+            },
+            provider_key: Some(key),
             order,
             edges,
             closure_blockers,
@@ -263,7 +286,7 @@ impl RoundCtx<'_> {
     fn needing_merge(
         &self,
         full_order: &[(PortagePackage, Version)],
-        provider: &PortageDependencyProvider,
+        is_rebuild: impl Fn(&PortagePackage) -> bool,
         reinstall_cpns: &HashSet<Cpn>,
         upgrades: &HashMap<Cpn, Version>,
     ) -> Order {
@@ -279,9 +302,7 @@ impl RoundCtx<'_> {
                             || self.provided_cpvs.contains(&cpv)
                     }
                 };
-                let use_rebuild = provider
-                    .installed_policy(pkg)
-                    .is_some_and(|p| matches!(p, InstalledPolicy::Rebuild));
+                let use_rebuild = is_rebuild(pkg);
                 // A target matches by slot: a sibling slot pulled in as a dep is not re-listed.
                 let root_target = !self.selective
                     && self
@@ -408,6 +429,166 @@ impl RoundCtx<'_> {
     }
 }
 
+#[cfg(feature = "resolvo")]
+impl RoundCtx<'_> {
+    /// Turn a resolvo plan into the same merge plan a PubGrub round produces.
+    ///
+    /// Cycle splitting, the USE co-solve fixpoint and the widened retry are
+    /// not wired on this path; `depgraph` warns once per run.
+    pub(super) fn shape_plan_resolvo(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+        plan: portage_solver::Plan,
+    ) -> RoundOutcome {
+        let mut metrics = ResolveMetrics::default();
+        let selected: Vec<(PortagePackage, Version)> = plan
+            .selected
+            .iter()
+            .map(|s| (super::to_pg(&s.package), s.package.version.clone()))
+            .collect();
+        let ceded: Vec<CededFlag> = plan
+            .ceded_flags
+            .iter()
+            .map(|c| CededFlag {
+                cpn: c.cpn,
+                flag: c.flag,
+                value: c.value,
+                flipped: c.flipped,
+            })
+            .collect();
+        let package_use = fold_ceded_use(self.package_use.clone(), &ceded, &selected);
+        let adapter = self.adapter(&package_use, false, false);
+        let policy = adapter.policy();
+
+        let dropped: Vec<portage_atom_pubgrub::DroppedDep> =
+            plan.dropped_deps.iter().map(super::to_pg_dropped).collect();
+        let autounmask_candidates = repo::find_autounmask_candidates(self.data, &dropped, &policy);
+
+        let reinstalls: Vec<super::super::Reinstall> = plan
+            .use_flag_requirements
+            .iter()
+            .map(|r| {
+                (
+                    PortagePackage::unslotted(r.cpn),
+                    r.version.clone(),
+                    r.upgrade_to.clone(),
+                )
+            })
+            .collect();
+        let (reinstall_cpns, upgrades) = rebuild_sets(&reinstalls);
+
+        let policies: HashMap<
+            (
+                Cpn,
+                Option<Interned<portage_atom::interner::DefaultInterner>>,
+            ),
+            bool,
+        > = self
+            .target_installed
+            .iter()
+            .map(|e| {
+                let slot = e.slot.filter(|s| !s.is_empty());
+                let pkg = match slot {
+                    Some(s) => PortagePackage::slotted(e.cpn, s),
+                    None => PortagePackage::unslotted(e.cpn),
+                };
+                let rebuild = self.emptytree_native
+                    || self.rebuilt_for_use(e, &pkg, &policy, self.pending_rebuilds);
+                ((e.cpn, slot), rebuild)
+            })
+            .collect();
+
+        let install_order_start = Instant::now();
+        let full_order: Order = plan
+            .install_order
+            .iter()
+            .map(|p| (super::to_pg(p), p.version.clone()))
+            .collect();
+        let edges: Vec<DepEdge> = plan
+            .graph
+            .iter()
+            .map(|e| DepEdge {
+                from: (super::to_pg(&e.from), e.from.version.clone()),
+                to: (super::to_pg(&e.to), e.to.version.clone()),
+                class: e.class,
+                via_use_flag: e.via_use_flag,
+            })
+            .collect();
+        metrics.record("install_order", install_order_start.elapsed());
+
+        let order = self.needing_merge(
+            &full_order,
+            |pkg| {
+                policies
+                    .get(&(*pkg.cpn(), pkg.slot()))
+                    .copied()
+                    .unwrap_or(false)
+            },
+            &reinstall_cpns,
+            &upgrades,
+        );
+        let (order, exclude_omitted, resume_omitted) = apply_order_filters(
+            order,
+            &reinstalls,
+            self.exclude_atoms,
+            self.resume_completed,
+            self.host_config_stage && self.cross.is_cross_arch(),
+        );
+        let solve_cpns: HashSet<Cpn> = self
+            .root_cpns
+            .iter()
+            .copied()
+            .chain(targets.iter().chain(repairs).map(|(pkg, _)| *pkg.cpn()))
+            .collect();
+        let trim_ctx = bdepend_trim::TrimCtx {
+            broot_snapshot: self.broot_snapshot,
+            data: self.data,
+            policy,
+            root_cpns: &solve_cpns,
+            reinstall_cpns: &reinstall_cpns,
+        };
+        let order = self.trim(order, &full_order, &trim_ctx, &mut metrics);
+        let mut order = self.targets_last(order, &edges);
+        if self.onlydeps {
+            order.retain(|(pkg, _)| !self.root_cpns.contains(pkg.cpn()));
+        }
+        let slot_op_cpns = self.slot_operator_rebuilds(&mut order);
+        let (order, closure_blockers) = self.root_closures(order, &adapter);
+        let (proposed, dep_conflicts) = target_conflicts(
+            &order,
+            &installed_as_solved(
+                self.target_installed,
+                |pkg, ver| repo::find_cache(self.data, pkg, ver).is_some(),
+                self.data,
+            ),
+            self.data,
+        );
+
+        RoundOutcome {
+            settled: super::Settled::Resolvo(plan),
+            provider_key: None,
+            order,
+            edges,
+            closure_blockers,
+            package_use,
+            applied_reqs: Vec::new(),
+            matched_flags: Vec::new(),
+            use_conflicts: Vec::new(),
+            ceded,
+            autounmask_candidates,
+            widened_autounmask_candidates: Vec::new(),
+            slot_op_cpns,
+            dep_conflicts,
+            proposed,
+            exclude_omitted,
+            resume_omitted,
+            split_builds: Vec::new(),
+            round_metrics: metrics,
+        }
+    }
+}
+
 /// Whether both builds of `build`'s package are still in the trimmed `order`
 fn survived(order: &Order, build: &SplitBuild) -> bool {
     order.iter().filter(|n| **n == build.package).count() == 2
@@ -417,7 +598,7 @@ fn survived(order: &Order, build: &SplitBuild) -> bool {
 fn fold_ceded_use(
     package_use: Vec<(Dep, Vec<UseToken>)>,
     ceded: &[CededFlag],
-    solution: &pubgrub::SelectedDependencies<PortagePackage, Version>,
+    solution: &[(PortagePackage, Version)],
 ) -> Vec<(Dep, Vec<UseToken>)> {
     if ceded.is_empty() {
         return package_use;
@@ -427,7 +608,7 @@ fn fold_ceded_use(
         by_cpn.entry(c.cpn).or_default().push(c);
     }
     let mut combined = package_use;
-    for (pkg, ver) in solution.iter() {
+    for (pkg, ver) in solution {
         if pkg.is_virtual() {
             continue;
         }
@@ -450,12 +631,11 @@ fn fold_ceded_use(
 
 /// Packages rebuilt at their installed version for a USE change, and the newer version a forced
 /// rebuild takes instead when the tree has one
-fn rebuild_sets(provider: &PortageDependencyProvider) -> (HashSet<Cpn>, HashMap<Cpn, Version>) {
-    let reinstall_deps = provider.reinstall_deps();
-    let reinstall = reinstall_deps.iter().map(|r| *r.package.cpn()).collect();
-    let upgrades = reinstall_deps
+fn rebuild_sets(reinstalls: &[super::super::Reinstall]) -> (HashSet<Cpn>, HashMap<Cpn, Version>) {
+    let reinstall = reinstalls.iter().map(|(pkg, _, _)| *pkg.cpn()).collect();
+    let upgrades = reinstalls
         .iter()
-        .filter_map(|r| r.upgrade_to.as_ref().map(|v| (*r.package.cpn(), v.clone())))
+        .filter_map(|(pkg, _, upgrade_to)| upgrade_to.as_ref().map(|v| (*pkg.cpn(), v.clone())))
         .collect();
     (reinstall, upgrades)
 }

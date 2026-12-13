@@ -24,7 +24,7 @@ path = "src/main.rs"
 [features]
 default = ["mimalloc", "pseudoroot", "hakoniwa"]
 # The resolvo SAT backend, selectable at runtime with `--resolver=resolvo`.
-resolvo = []
+resolvo = ["dep:portage-atom-resolvo", "dep:portage-solver"]
 mimalloc = ["dep:mimalloc"]
 # Off by default, investigation-only: swaps in dhat's counting allocator and
 # writes dhat-heap.json on exit (view at https://nnethercote.github.io/dh_view/dh_view.html).
@@ -77,6 +77,8 @@ ldconfig = { workspace = true }
 gentoo-core = { workspace = true }
 portage-atom = { workspace = true, features = ["serde"] }
 portage-atom-pubgrub = { workspace = true }
+portage-atom-resolvo = { workspace = true, optional = true }
+portage-solver = { workspace = true, optional = true }
 pubgrub = { workspace = true }
 portage-metadata = { workspace = true }
 portage-repo = { workspace = true }

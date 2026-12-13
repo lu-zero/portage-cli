@@ -20,7 +20,7 @@ use crate::query::depgraph::package_use::{
 };
 use crate::query::depgraph::provider_cache::ProviderKey;
 
-type Solution = pubgrub::SelectedDependencies<PortagePackage, Version>;
+use super::Solution;
 type Targets = [(PortagePackage, PortageVersionSet)];
 /// Installed packages solved as rebuilt because their recorded USE breaks a USE dependency
 type UseRebuilds = HashSet<PortagePackage>;
@@ -389,7 +389,7 @@ impl RoundCtx<'_> {
     /// The VDB's installed packages, with their blockers, as Favor or Rebuild
     /// Whether an installed package is solved as rebuilt for USE: `-N`/`-U` drift, or a USE
     /// dependency its recorded USE breaks
-    fn rebuilt_for_use(
+    pub(super) fn rebuilt_for_use(
         &self,
         e: &installed::VdbEntry,
         pkg: &PortagePackage,
@@ -553,6 +553,187 @@ fn recorded_meta(
         deps,
         required_use: None,
         empty_any_of_matches,
+        needs_unmask: false,
+        live: false,
+    }
+}
+
+#[cfg(feature = "resolvo")]
+impl RoundCtx<'_> {
+    /// Solve `targets` plus `repairs` through the resolvo bridge.
+    ///
+    /// The USE co-solve fixpoint and the widened retry are not wired on this
+    /// path yet; [`super::super::depgraph`] warns once per run.
+    pub(super) fn solve_resolvo(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+    ) -> anyhow::Result<portage_solver::Plan> {
+        use portage_solver::Solver as _;
+
+        let mut provider = self.build_resolvo_provider(targets, repairs);
+        let specs: Vec<portage_solver::TargetSpec> = targets
+            .iter()
+            .map(|(pkg, vs)| target_spec(pkg, vs))
+            .collect();
+        let repair_specs: Vec<portage_solver::TargetSpec> = repairs
+            .iter()
+            .map(|(pkg, vs)| target_spec(pkg, vs))
+            .collect();
+        let start = Instant::now();
+        let plan = provider
+            .resolve_targets_with_repairs(&specs, &repair_specs)
+            .map_err(|e| crate::error::ResolveFailed(format!("resolution failed:\n{e}")))?;
+        tracing::debug!(
+            elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            "resolvo resolve"
+        );
+        Ok(plan)
+    }
+
+    /// A fresh resolvo provider configured like [`Self::build_provider`].
+    ///
+    /// No provider cache on this path: each solve builds its own.
+    fn build_resolvo_provider(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+    ) -> portage_atom_resolvo::PortageDependencyProvider {
+        use portage_atom_resolvo::{InstalledSet, PortageDependencyProvider as ResProvider};
+        use portage_solver::Solver as _;
+
+        let adapter = self.adapter(self.package_use, self.autosolve_use, false);
+        let policy = adapter.policy();
+        let mut installed = InstalledSet::new();
+        for (e, blockers) in self.target_installed.iter().zip(self.installed_blockers) {
+            let slot = e.slot.filter(|s| !s.is_empty());
+            let pkg = match slot {
+                Some(s) => PortagePackage::slotted(e.cpn, s),
+                None => PortagePackage::unslotted(e.cpn),
+            };
+            let rebuild = self.emptytree_native
+                || self.rebuilt_for_use(e, &pkg, &policy, self.pending_rebuilds);
+            let installed_policy = if rebuild {
+                portage_solver::InstalledPolicy::Rebuild
+            } else {
+                portage_solver::InstalledPolicy::Favor
+            };
+            installed.add(
+                portage_solver::InstalledPackage {
+                    cpn: e.cpn,
+                    version: e.version.clone(),
+                    slot,
+                    policy: installed_policy,
+                    active_use: e.active_use.clone(),
+                    iuse: e.iuse.clone(),
+                    blockers: blockers.clone(),
+                },
+                Some(installed_facts(e, slot)),
+            );
+        }
+
+        let mut seeds: Vec<Cpn> = targets
+            .iter()
+            .chain(repairs)
+            .filter(|(pkg, _)| !pkg.is_virtual())
+            .map(|(pkg, _)| *pkg.cpn())
+            .collect();
+        if !self.emptytree_native {
+            seeds.extend(self.target_installed.iter().map(|e| e.cpn));
+        }
+        seeds.extend(self.provided.iter().map(|cpv| cpv.cpn));
+
+        let mut provider = ResProvider::with_installed_seeded(&adapter, &installed, seeds);
+
+        // `package.provided`: installed on ROOT unless the VDB has that slot, and on the build host.
+        let in_vdb: HashSet<(Cpn, Option<String>)> = self
+            .target_installed
+            .iter()
+            .map(|e| (e.cpn, e.slot.map(|s| s.to_string())))
+            .collect();
+        for (cpv, slot) in self.provided_avail {
+            let slot = slot.as_deref().map(Interned::intern);
+            let pkg = match slot {
+                Some(s) => PortagePackage::slotted(cpv.cpn, s),
+                None => PortagePackage::unslotted(cpv.cpn),
+            };
+            let in_vdb = in_vdb.contains(&(cpv.cpn, slot.map(|s| s.to_string())));
+            if !in_vdb {
+                let (active_use, iuse) = self.provided_use(&pkg, &cpv.version, &policy);
+                provider.add_installed(portage_solver::InstalledPackage {
+                    cpn: cpv.cpn,
+                    version: cpv.version.clone(),
+                    slot,
+                    policy: portage_solver::InstalledPolicy::Favor,
+                    active_use,
+                    iuse,
+                    blockers: Vec::new(),
+                });
+            }
+            provider.add_host_installed(portage_solver::InstalledPackage {
+                cpn: cpv.cpn,
+                version: cpv.version.clone(),
+                slot,
+                policy: portage_solver::InstalledPolicy::Favor,
+                active_use: Vec::new(),
+                iuse: Vec::new(),
+                blockers: Vec::new(),
+            });
+        }
+
+        for e in self.host_installed {
+            provider.add_host_installed(portage_solver::InstalledPackage {
+                cpn: *e.package.cpn(),
+                version: e.version.clone(),
+                slot: e.package.slot(),
+                policy: portage_solver::InstalledPolicy::Favor,
+                active_use: e.active_use.clone(),
+                iuse: e.iuse.clone(),
+                blockers: Vec::new(),
+            });
+        }
+
+        provider.set_cross_active(self.cross.active);
+        provider.set_is_cross_arch(self.cross.is_cross_arch());
+        provider.set_root_deps_rdeps(self.root_deps_rdeps);
+        for (package, versions, use_deps, label) in self.root_use_deps {
+            let spec = target_spec(package, versions);
+            provider.add_root_use_deps(&spec, use_deps.clone(), format!("{label} (argument)"));
+        }
+        provider.set_nodeps(self.nodeps);
+        provider.set_rebuild_tree(self.emptytree_native);
+        provider.set_prefer_newest_slot((self.deep && self.update) || self.emptytree_native);
+        provider.set_prefer_update(self.update && self.deep && !self.emptytree_native);
+        provider.set_walk_satisfied_build_deps(
+            self.use_reinstall_mode.is_some() && self.deep && !self.emptytree_native,
+        );
+        provider.set_with_bdeps(self.solve_with_bdeps && self.deep);
+        provider.set_selective_no_update(self.selective && !self.update);
+        provider
+    }
+}
+
+/// A solver target from em's concrete `(package, version set)` root.
+#[cfg(feature = "resolvo")]
+fn target_spec(pkg: &PortagePackage, vs: &PortageVersionSet) -> portage_solver::TargetSpec {
+    portage_solver::TargetSpec::in_range(*pkg.cpn(), pkg.slot(), vs.as_ranges().clone())
+}
+
+/// The facts a VDB record gives for a version the repository may not offer.
+#[cfg(feature = "resolvo")]
+fn installed_facts(
+    e: &installed::VdbEntry,
+    slot: Option<Interned<DefaultInterner>>,
+) -> portage_solver::VersionFacts {
+    portage_solver::VersionFacts {
+        slot,
+        subslot: e.subslot,
+        repo: None,
+        iuse: e.iuse.clone(),
+        iuse_defaults: HashMap::new(),
+        deps: e.deps.clone(),
+        required_use: None,
+        empty_any_of_matches: e.eapi.empty_any_of_matches(),
         needs_unmask: false,
         live: false,
     }

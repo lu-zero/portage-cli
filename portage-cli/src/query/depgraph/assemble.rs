@@ -80,8 +80,7 @@ pub(super) fn assemble(
     } = resolved;
 
     let round::RoundOutcome {
-        provider,
-        solution,
+        settled,
         order,
         edges,
         closure_blockers,
@@ -102,6 +101,14 @@ pub(super) fn assemble(
         provider_key: _,
     } = outcome;
 
+    let solved_selected = settled.selected();
+    let use_flag_reqs = settled.use_flag_requirements();
+    let dropped_deps = settled.dropped_deps();
+    let dropped_deps_of = settled.dropped_deps_of();
+    let blockers = settled.blockers();
+    let repo_violations = settled.repo_violations();
+    let held_back = settled.held_back();
+
     if exclude_omitted > 0 {
         println!(
             ">>> --exclude: omitted {exclude_omitted} package{} from the plan",
@@ -116,7 +123,7 @@ pub(super) fn assemble(
     }
 
     if verbose >= 3 {
-        output::report_dropped_deps(provider.dropped_deps(), &data, arch.as_str());
+        output::report_dropped_deps(&dropped_deps, &data, arch.as_str());
     }
 
     // `package_use` is settled from here on (no further rebind below), so this
@@ -139,11 +146,8 @@ pub(super) fn assemble(
     }
     .with_package_use(&policy_facts, &package_use);
 
-    let flag_reqs: HashMap<&PortagePackage, &UseFlagRequirement> = provider
-        .use_flag_requirements()
-        .iter()
-        .map(|r| (&r.package, r))
-        .collect();
+    let flag_reqs: HashMap<&PortagePackage, &UseFlagRequirement> =
+        use_flag_reqs.iter().map(|r| (&r.package, r)).collect();
 
     let portage_dir = config_root
         .unwrap_or(camino::Utf8Path::new("/"))
@@ -152,7 +156,7 @@ pub(super) fn assemble(
     let dropped_autounmask = actionable_autounmask_candidates(
         autounmask_candidates,
         &widened_autounmask_candidates,
-        &solution,
+        &solved_selected,
         &order,
         &data,
     );
@@ -166,7 +170,7 @@ pub(super) fn assemble(
     // non-zero when changes are required.
     let use_change_entries = {
         let mut combined: Vec<_> = applied_reqs;
-        combined.extend(provider.use_flag_requirements().to_vec());
+        combined.extend(use_flag_reqs.iter().cloned());
         let root_atoms: Vec<String> = atoms.iter().map(|t| t.atom.clone()).collect();
         // What the user asked for, not what it expanded to: `@world` names
         // itself once instead of listing every atom it pulled in.
@@ -242,8 +246,16 @@ pub(super) fn assemble(
     // Computed before the plan prints so a plan that cannot be merged as it stands is always shown:
     // emerge's display_problems() lists the merge list ahead of blockers, slot conflicts and the
     // needed config changes even on a run that would otherwise not print it.
-    let installed_solved = super::installed_as_solved(&target_installed, &provider, &data);
-    let hits = provider.check_blockers_detailed(&solution);
+    let installed_solved = super::installed_as_solved(
+        &target_installed,
+        |pkg, ver| match &settled {
+            round::Settled::Pubgrub { provider, .. } => provider.offers(pkg, ver),
+            #[cfg(feature = "resolvo")]
+            round::Settled::Resolvo(_) => repo::find_cache(&data, pkg, ver).is_some(),
+        },
+        &data,
+    );
+    let hits = blockers;
     let classified = conflicts::classify_blockers(&hits, &installed_solved, &proposed);
     let ru_violations = required_use::find_violations(&data, &order, &final_policy, &ceded);
     let not_installable = !use_change_entries.is_empty()
@@ -319,21 +331,35 @@ pub(super) fn assemble(
         let hard_conflict = conflicts::is_hard_conflict(&classified);
         let unmerges = conflicts::planned_unmerges(&classified);
 
-        let repo_violations = provider.check_repo_constraints(&solution);
         if !repo_violations.is_empty() {
             output::report_repo_constraint_violations(&repo_violations);
         }
 
-        let held_back = provider.check_held_back_targets(&solution);
         if !held_back.is_empty() {
             output::report_held_back_targets(&held_back);
         }
 
         let masked = super::masked_installed_kept(
-            &solution,
+            super::MaskedSolve {
+                solution: &solved_selected,
+                installed_only: &|pkg, ver| settled.selection_is_installed_only(pkg, ver),
+                dropped: &dropped_deps_of,
+                installed_versions: &|pkg| match &settled {
+                    round::Settled::Pubgrub { provider, .. } => {
+                        provider.installed_versions(pkg).cloned().collect()
+                    }
+                    #[cfg(feature = "resolvo")]
+                    round::Settled::Resolvo(_) => target_installed
+                        .iter()
+                        .filter(|e| {
+                            e.cpn == *pkg.cpn() && (pkg.slot().is_none() || e.slot == pkg.slot())
+                        })
+                        .map(|e| e.version.clone())
+                        .collect(),
+                },
+            },
             &order,
             &masked_root_targets,
-            &provider,
             &data,
             &final_policy,
         );
@@ -356,12 +382,17 @@ pub(super) fn assemble(
         let flips: Vec<&portage_atom_pubgrub::CededFlag> =
             ceded.iter().filter(|c| c.flipped).collect();
         if !flips.is_empty() {
-            output::report_autosolved_use(&flips, solution.iter(), &data);
+            output::report_autosolved_use(
+                &flips,
+                solved_selected.iter().map(|(p, v)| (p, v)),
+                &data,
+            );
         }
 
         // C5 advisory: a UseDecision is keyed per (cpn, flag), so when several
         // slots of one package are in the plan the same value bound all of them.
-        let shared = output::shared_slot_decisions(&ceded, solution.iter());
+        let shared =
+            output::shared_slot_decisions(&ceded, solved_selected.iter().map(|(p, v)| (p, v)));
         if !shared.is_empty() {
             output::report_shared_slot_use_decisions(&shared);
         }
@@ -610,7 +641,13 @@ pub(super) fn assemble(
     };
     // Freeing the loaded tree and the solver's package table takes ~0.1 s on ::gentoo, and em
     // usually exits right after: free them off the caller's path.
-    std::thread::spawn(move || drop((data, provider)));
+    match settled {
+        round::Settled::Pubgrub { provider, .. } => {
+            std::thread::spawn(move || drop((data, provider)));
+        }
+        #[cfg(feature = "resolvo")]
+        round::Settled::Resolvo(plan) => drop((data, plan)),
+    }
     Ok(outcome)
 }
 

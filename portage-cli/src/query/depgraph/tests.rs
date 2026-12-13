@@ -8,7 +8,7 @@ use camino::Utf8PathBuf;
 use gentoo_core::Arch;
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Dep, Version};
-use portage_atom_pubgrub::{MergeRoot, PortagePackage, UseFlagRequirement};
+use portage_atom_pubgrub::{MergeRoot, PortagePackage};
 use portage_repo::RepoSet;
 
 use super::targets::TargetAtom;
@@ -51,6 +51,7 @@ struct Solve<'a> {
     resume: HashSet<(MergeRoot, Cpv)>,
     pending_rebuilds: HashSet<(MergeRoot, Cpv)>,
     cycle_split: bool,
+    resolver: Resolver,
 }
 
 impl<'a> Solve<'a> {
@@ -70,7 +71,14 @@ impl<'a> Solve<'a> {
             resume: HashSet::new(),
             pending_rebuilds: HashSet::new(),
             cycle_split: true,
+            resolver: Resolver::Pubgrub,
         }
+    }
+
+    #[cfg(feature = "resolvo")]
+    fn resolver(mut self, resolver: Resolver) -> Self {
+        self.resolver = resolver;
+        self
     }
 }
 
@@ -191,11 +199,13 @@ fn fixture(pkgs: &[Pkg], installed: &[&str]) -> Fix {
 #[test]
 fn resolvo_resolver_is_gated_on_the_feature() {
     assert!(check_resolver(Resolver::Pubgrub).is_ok());
-    let err = check_resolver(Resolver::Resolvo).unwrap_err().to_string();
     #[cfg(feature = "resolvo")]
-    assert!(err.contains("not wired yet"), "{err}");
+    assert!(check_resolver(Resolver::Resolvo).is_ok());
     #[cfg(not(feature = "resolvo"))]
-    assert!(err.contains("`resolvo` Cargo feature"), "{err}");
+    {
+        let err = check_resolver(Resolver::Resolvo).unwrap_err().to_string();
+        assert!(err.contains("`resolvo` Cargo feature"), "{err}");
+    }
 }
 
 fn solve(fix: &Fix, opts: Solve<'_>) -> super::DepgraphOutcome {
@@ -223,6 +233,7 @@ fn try_solve(fix: &Fix, opts: Solve<'_>) -> anyhow::Result<super::DepgraphOutcom
         ask: false,
         autosolve_use: false,
         cycle_split: opts.cycle_split,
+        resolver: opts.resolver,
         autounmask_widen: opts.widen,
         roots: &fix.roots,
         host_merge_root: &fix.root,
@@ -233,7 +244,6 @@ fn try_solve(fix: &Fix, opts: Solve<'_>) -> anyhow::Result<super::DepgraphOutcom
         update: opts.update,
         newuse: opts.newuse,
         changed_use: false,
-        resolver: crate::cli::Resolver::Pubgrub,
         selective: opts.selective,
         nodeps: false,
         extra_use_override: None,
@@ -1048,22 +1058,35 @@ fn a_missing_world_member_does_not_abort() {
     assert_eq!(outcome.exit_code, 0);
 }
 
+#[cfg(feature = "resolvo")]
+#[test]
+fn resolvo_resolver_shapes_a_plan() {
+    let fix = fixture(&pair(), &[]);
+    let atoms = [TargetAtom::explicit("app-misc/foo")];
+    let outcome = solve(&fix, Solve::new(&atoms).resolver(Resolver::Resolvo));
+    let names: Vec<&str> = outcome
+        .plan
+        .iter()
+        .map(|m| m.cpv.cpn.package.as_str())
+        .collect();
+    assert!(
+        names.contains(&"foo") && names.contains(&"bar"),
+        "{names:?}"
+    );
+}
+
 #[test]
 fn apply_order_filters_reappends_a_reinstall_missing_from_the_order() {
     let cpn = Cpn::parse("app-misc/re").unwrap();
     let pkg = PortagePackage::slotted(cpn, Interned::intern("0"));
     let ver = Version::parse("1").unwrap();
-    let req = UseFlagRequirement {
-        package: pkg.clone(),
-        version: ver.clone(),
-        upgrade_to: None,
-        required_enabled: Vec::new(),
-        required_disabled: Vec::new(),
-        required_by: Vec::new(),
-        demands: Vec::new(),
-    };
-    let (order, excluded, resumed) =
-        apply_order_filters(Vec::new(), &[&req], &[], &HashSet::new(), false);
+    let (order, excluded, resumed) = apply_order_filters(
+        Vec::new(),
+        &[(pkg.clone(), ver.clone(), None)],
+        &[],
+        &HashSet::new(),
+        false,
+    );
     assert_eq!(order, vec![(pkg, ver)]);
     assert_eq!((excluded, resumed), (0, 0));
 }

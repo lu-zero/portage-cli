@@ -34,9 +34,7 @@ use camino::Utf8Path;
 use gentoo_core::Arch;
 use portage_atom::interner::{DefaultInterner, Interned};
 use portage_atom::{Cpn, Cpv, Dep, Operator, Version};
-use portage_atom_pubgrub::{
-    PortageDependencyProvider, PortagePackage, PortageVersionSet, UseFlagRequirement,
-};
+use portage_atom_pubgrub::{PortageDependencyProvider, PortagePackage, PortageVersionSet};
 
 use crate::cli::DepgraphFormat;
 
@@ -392,6 +390,12 @@ pub(super) struct HeldBack {
 
 pub async fn depgraph(opts: DepgraphOpts<'_>) -> anyhow::Result<DepgraphOutcome> {
     check_resolver(opts.resolver)?;
+    #[cfg(feature = "resolvo")]
+    if matches!(opts.resolver, crate::cli::Resolver::Resolvo) {
+        crate::style::warn_line!(
+            "--resolver=resolvo: the USE co-solve fixpoint, widened retry and cycle splitting are not wired yet"
+        );
+    }
     let mut metrics = ResolveMetrics::default();
     let prepared = prepare::prepare(opts, &mut metrics).await?;
     let resolved = resolve(&prepared, &mut metrics)?;
@@ -402,11 +406,11 @@ pub async fn depgraph(opts: DepgraphOpts<'_>) -> anyhow::Result<DepgraphOutcome>
 fn check_resolver(resolver: crate::cli::Resolver) -> anyhow::Result<()> {
     match resolver {
         crate::cli::Resolver::Pubgrub => Ok(()),
+        #[cfg(feature = "resolvo")]
+        crate::cli::Resolver::Resolvo => Ok(()),
+        #[cfg(not(feature = "resolvo"))]
         crate::cli::Resolver::Resolvo => {
-            #[cfg(feature = "resolvo")]
-            anyhow::bail!("--resolver=resolvo is not wired yet");
-            #[cfg(not(feature = "resolvo"))]
-            anyhow::bail!("--resolver=resolvo requires the `resolvo` Cargo feature");
+            anyhow::bail!("--resolver=resolvo requires the `resolvo` Cargo feature")
         }
     }
 }
@@ -475,6 +479,7 @@ fn resolve(
         update: prepared.update,
         deep: prepared.deep,
         nodeps: prepared.nodeps,
+        resolver: prepared.resolver,
         root_deps_rdeps: prepared.root_deps_rdeps,
         onlydeps: prepared.onlydeps,
         autosolve_use: prepared.autosolve_use,
@@ -534,7 +539,15 @@ fn resolve(
             let mut next_repairs = repairs.clone();
             next_repairs.extend(candidates.iter().cloned());
             metrics.solve_rounds += 1;
-            providers.put(outcome.provider_key, outcome.provider);
+            match outcome.settled {
+                round::Settled::Pubgrub { provider, .. } => {
+                    if let Some(key) = outcome.provider_key {
+                        providers.put(key, *provider);
+                    }
+                }
+                #[cfg(feature = "resolvo")]
+                round::Settled::Resolvo(_) => {}
+            }
             match round::solve_round(&round_ctx, root_deps.clone(), &next_repairs) {
                 Ok(next) => {
                     metrics.merge(&next.round_metrics);
@@ -602,7 +615,7 @@ fn settle_repairs(
 fn actionable_autounmask_candidates(
     candidates: Vec<repo::AutounmaskCandidate>,
     widened: &[repo::AutounmaskCandidate],
-    solution: &pubgrub::SelectedDependencies<PortagePackage, Version>,
+    solution: &[(PortagePackage, Version)],
     order: &[(PortagePackage, Version)],
     data: &repo::RepoData,
 ) -> Vec<repo::AutounmaskCandidate> {
@@ -648,7 +661,7 @@ fn actionable_autounmask_candidates(
 /// dynamic deps), the recorded ones otherwise. Built USE and the rest of the record are kept.
 fn installed_as_solved(
     installed: &[installed::VdbEntry],
-    provider: &PortageDependencyProvider,
+    offers: impl Fn(&PortagePackage, &Version) -> bool,
     data: &repo::RepoData,
 ) -> Vec<installed::VdbEntry> {
     installed
@@ -658,8 +671,7 @@ fn installed_as_solved(
                 Some(s) => PortagePackage::slotted(e.cpn, s),
                 None => PortagePackage::unslotted(e.cpn),
             };
-            let current = provider
-                .offers(&pkg, &e.version)
+            let current = offers(&pkg, &e.version)
                 .then(|| repo::ebuild_deps(data, &e.cpn, &e.version))
                 .flatten();
             match current {
@@ -696,9 +708,13 @@ fn target_conflicts(
 /// The exclusions run against `order` itself, before any display path
 /// (Pretty/JSON/Tree) or the final `PlannedMerge` list is built from it, so
 /// every consumer agrees on what will happen — not just the merge loop.
+/// A reinstall the solve asked for: package, solved version, and the version
+/// to upgrade to instead, if any.
+type Reinstall = (PortagePackage, Version, Option<Version>);
+
 fn apply_order_filters(
     mut order: Vec<(PortagePackage, Version)>,
-    reinstall_deps: &[&UseFlagRequirement],
+    reinstall_deps: &[Reinstall],
     exclude_atoms: &[Dep],
     resume_completed: &std::collections::HashSet<(MergeRoot, Cpv)>,
     cross_arch_host_stage: bool,
@@ -709,11 +725,8 @@ fn apply_order_filters(
         order.iter().map(|(pkg, _)| *pkg.cpn()).collect();
     let to_reinstall: Vec<(PortagePackage, Version)> = reinstall_deps
         .iter()
-        .filter(|r| !in_order.contains(r.package.cpn()))
-        .map(|r| {
-            let ver = r.upgrade_to.as_ref().unwrap_or(&r.version).clone();
-            (r.package.clone(), ver)
-        })
+        .filter(|(pkg, _, _)| !in_order.contains(pkg.cpn()))
+        .map(|(pkg, ver, upgrade_to)| (pkg.clone(), upgrade_to.as_ref().unwrap_or(ver).clone()))
         .collect();
     order.extend(to_reinstall);
 
@@ -754,6 +767,15 @@ fn apply_order_filters(
     (order, exclude_omitted, resume_omitted)
 }
 
+/// The settled solve, as [`masked_installed_kept`] reads it: what it selected
+/// and the backend-neutral queries that explain a policy-filtered keep.
+struct MaskedSolve<'a> {
+    solution: &'a [(PortagePackage, Version)],
+    installed_only: &'a dyn Fn(&PortagePackage, &Version) -> bool,
+    dropped: &'a [portage_atom_pubgrub::DroppedDep],
+    installed_versions: &'a dyn Fn(&PortagePackage) -> Vec<Version>,
+}
+
 /// Installed versions the solution keeps although policy filters them out,
 /// each with the reason, sorted by package.
 ///
@@ -761,29 +783,32 @@ fn apply_order_filters(
 /// is not listed. A kept version whose ebuild is gone, or whose slot has no
 /// filtered ebuild, is not listed either.
 fn masked_installed_kept(
-    solution: &pubgrub::SelectedDependencies<PortagePackage, Version>,
+    solve: MaskedSolve<'_>,
     order: &[(PortagePackage, Version)],
     dropped_roots: &[(Cpv, Option<Interned<DefaultInterner>>, String)],
-    provider: &PortageDependencyProvider,
     data: &repo::RepoData,
     final_policy: &repo::ResolvePolicy,
 ) -> Vec<(Cpv, String)> {
+    let MaskedSolve {
+        solution,
+        installed_only,
+        dropped,
+        installed_versions,
+    } = solve;
     let planned: HashSet<(Cpn, Option<Interned<DefaultInterner>>, MergeRoot)> = order
         .iter()
         .map(|(pkg, _)| (*pkg.cpn(), pkg.slot(), pkg.merge_root()))
         .collect();
     let mut pairs: Vec<(PortagePackage, Version)> = solution
         .iter()
-        .filter(|(pkg, ver)| !pkg.is_virtual() && provider.selection_is_installed_only(pkg, ver))
+        .filter(|(pkg, ver)| !pkg.is_virtual() && installed_only(pkg, ver))
         .filter(|(pkg, _)| !planned.contains(&(*pkg.cpn(), pkg.slot(), pkg.merge_root())))
-        .map(|(pkg, ver)| (pkg.clone(), ver.clone()))
+        .cloned()
         .collect();
     // With no visible version at all the package never enters the solve: a
     // dependency on it is dropped, a root target is left out (`dropped_roots`),
-    // and the installed version satisfies either silently. Collect the dropped
-    // deps first: `installed_versions` borrows the provider those deps borrow.
-    let dropped: Vec<_> = provider.dropped_deps_of(solution).cloned().collect();
-    for dep in &dropped {
+    // and the installed version satisfies either silently.
+    for dep in dropped {
         if planned.contains(&(
             *dep.package.cpn(),
             dep.package.slot(),
@@ -791,9 +816,9 @@ fn masked_installed_kept(
         )) {
             continue;
         }
-        for ver in provider.installed_versions(&dep.package) {
-            if dep.version_set.contains(ver) {
-                pairs.push((dep.package.clone(), ver.clone()));
+        for ver in installed_versions(&dep.package) {
+            if dep.version_set.contains(&ver) {
+                pairs.push((dep.package.clone(), ver));
             }
         }
     }
