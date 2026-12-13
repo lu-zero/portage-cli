@@ -15,8 +15,8 @@ use portage_atom::{
 };
 use portage_solver::{
     CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, InstalledVersion,
-    MergeRoot, PackageDeps, PackageRepository, Plan, RequiredUse, SelectedPackage,
-    SlotOperatorBinding, SolveError, Solver as SolverTrait, TargetSpec, UseConfig,
+    MergeRoot, PackageDeps, PackageRepository, Plan, RequiredUse, SelectedPackage, Selection,
+    SelectionFacts, SlotOperatorBinding, SolveError, Solver as SolverTrait, TargetSpec, UseConfig,
     UseFlagRequirement, UseFlagState, VersionFacts, Violation,
 };
 use resolvo::{
@@ -415,6 +415,9 @@ impl PortageDependencyProvider {
                         dependencies: facts.deps,
                         desired_use: desired_use.clone(),
                         required_use: facts.required_use,
+                        needs_unmask: facts.needs_unmask,
+                        live: facts.live,
+                        installed_only: false,
                     },
                 );
                 candidates.entry(name_id).or_default().push(sid);
@@ -499,6 +502,9 @@ impl PortageDependencyProvider {
                         dependencies: PackageDeps::default(),
                         desired_use: UseConfig::default(),
                         required_use: None,
+                        needs_unmask: false,
+                        live: false,
+                        installed_only: false,
                     },
                 );
                 candidates.entry(name_id).or_default().push(sid);
@@ -1335,6 +1341,9 @@ impl PortageDependencyProvider {
                     dependencies: PackageDeps::default(),
                     desired_use: UseConfig::default(),
                     required_use: None,
+                    needs_unmask: false,
+                    live: false,
+                    installed_only: false,
                 };
                 let sid = ctx.pool.intern_solvable(name_id, meta);
                 ctx.candidates.entry(name_id).or_default().push(sid);
@@ -2110,7 +2119,7 @@ impl PortageDependencyProvider {
             // version needs no installed twin.
             if repo_offered.is_none() {
                 let deps = facts.as_ref().map(|f| f.deps.clone()).unwrap_or_default();
-                let sid = self.intern_installed(entry, deps, None);
+                let sid = self.intern_installed(entry, deps, None, true);
                 self.installed_only_solvables.insert(sid);
             }
             return;
@@ -2149,6 +2158,7 @@ impl PortageDependencyProvider {
                 subslot,
                 repo: repo_name,
             }),
+            unoffered,
         );
         if unoffered {
             self.installed_only_solvables.insert(sid);
@@ -2171,6 +2181,7 @@ impl PortageDependencyProvider {
         entry: &InstalledEntry,
         deps: PackageDeps,
         location: Option<InstalledLocation>,
+        installed_only: bool,
     ) -> SolvableId {
         let package = &entry.package;
         let location = location.unwrap_or_else(|| InstalledLocation {
@@ -2212,6 +2223,9 @@ impl PortageDependencyProvider {
                 dependencies: deps.clone(),
                 desired_use,
                 required_use: None,
+                needs_unmask: false,
+                live: false,
+                installed_only,
             },
         );
         self.installed_at
@@ -2221,6 +2235,35 @@ impl PortageDependencyProvider {
         self.installed_solvables.insert(sid);
         self.convert_solvable(sid, deps);
         sid
+    }
+
+    /// Pubgrub's widened-supply tier: untagged candidates beat `needs_unmask`
+    /// ones; when every candidate is tagged, live ebuilds are dropped unless
+    /// the name is a root target and not a repair target.
+    fn acceptance_tier(&self, name: NameId, matching: Vec<SolvableId>) -> Vec<SolvableId> {
+        let untagged: Vec<SolvableId> = matching
+            .iter()
+            .copied()
+            .filter(|sid| !self.pool.resolve_solvable(*sid).needs_unmask)
+            .collect();
+        if !untagged.is_empty() {
+            return if untagged.len() == matching.len() {
+                matching
+            } else {
+                untagged
+            };
+        }
+        let allow_live = self.target_names.contains(&name) && !self.repair_names.contains(&name);
+        let release_only: Vec<SolvableId> = matching
+            .iter()
+            .copied()
+            .filter(|sid| !self.pool.resolve_solvable(*sid).live)
+            .collect();
+        if allow_live && release_only.is_empty() {
+            matching
+        } else {
+            release_only
+        }
     }
 
     /// Pubgrub's repair branch: the newest same-sub-slot version at or above
@@ -2318,6 +2361,20 @@ impl PortageDependencyProvider {
             version: meta.cpv.version.clone(),
             slot: meta.slot,
             merge_root: self.pool.name_root(self.pool.solvable_name(sid)),
+        })
+    }
+
+    /// A plan entry with its acceptance facts, unless `sid` is synthetic.
+    fn selection(&self, sid: SolvableId) -> Option<Selection> {
+        let package = self.selected(sid)?;
+        let meta = self.pool.resolve_solvable(sid);
+        Some(Selection {
+            package,
+            facts: SelectionFacts {
+                needs_unmask: meta.needs_unmask,
+                live: meta.live,
+                installed_only: meta.installed_only,
+            },
         })
     }
 
@@ -2869,9 +2926,13 @@ impl PortageDependencyProvider {
                 Err(_) => self.preferred_branches.clear(),
             }
         }
-        let selected: Vec<SelectedPackage> = solution
+        let selections: Vec<Selection> = solution
             .iter()
-            .filter_map(|&sid| self.selected(sid))
+            .filter_map(|&sid| self.selection(sid))
+            .collect();
+        let selected: Vec<SelectedPackage> = selections
+            .iter()
+            .map(|selection| selection.package.clone())
             .collect();
         debug_assert!(
             {
@@ -2925,7 +2986,7 @@ impl PortageDependencyProvider {
         let use_flag_requirements = self.compute_use_flag_requirements(&real_selected, &decided);
         let violations = self.blocker_violations(&solution);
         Ok(Plan {
-            selected,
+            selected: selections,
             graph,
             install_order: ordered.order,
             violations,
@@ -3185,7 +3246,9 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
         if inverse {
             return matching;
         }
-        self.repair_pick(self.pool.version_set_name(version_set), matching)
+        let name = self.pool.version_set_name(version_set);
+        let matching = self.acceptance_tier(name, matching);
+        self.repair_pick(name, matching)
     }
 
     async fn get_dependencies(&self, solvable: SolvableId) -> Dependencies {

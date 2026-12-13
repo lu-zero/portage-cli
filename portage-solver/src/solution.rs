@@ -81,6 +81,29 @@ impl std::fmt::Display for SelectedPackage {
     }
 }
 
+/// Acceptance facts for one selected package
+///
+/// All-false for a version the solver accepted strictly.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct SelectionFacts {
+    /// Selected from widened supply (outside keyword/mask/license acceptance)
+    pub needs_unmask: bool,
+    /// Live ebuild (`*9999` shape, or `PROPERTIES=live`)
+    pub live: bool,
+    /// Installed version the repository does not offer, kept because it is
+    /// already installed
+    pub installed_only: bool,
+}
+
+/// A selected package with the facts behind its selection
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Selection {
+    /// The resolved package
+    pub package: SelectedPackage,
+    /// Why the solver accepted this version
+    pub facts: SelectionFacts,
+}
+
 /// A labeled dependency edge in the plan graph
 ///
 /// Solver-agnostic counterpart of pubgrub's `DepEdge`, keyed on
@@ -258,9 +281,9 @@ pub enum Violation {
 /// solver having to cache per-accessor state.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
-    /// Selected real packages (virtual/decision nodes stripped), in no
-    /// guaranteed order.
-    pub selected: Vec<SelectedPackage>,
+    /// Selected real packages (virtual/decision nodes stripped) with their
+    /// acceptance facts, in no guaranteed order.
+    pub selected: Vec<Selection>,
     /// The labelled dependency graph (edges with both endpoints selected)
     pub graph: Vec<DepEdge>,
     /// The selected packages in topological install order: a dependency is

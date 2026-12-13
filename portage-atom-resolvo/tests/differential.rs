@@ -5,7 +5,7 @@
 //! and checking each plan's install order against its own graph (exactly where
 //! the order is total, by SCC constraints where it has cycles).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use portage_atom::{Cpn, Cpv, DepEntry, Operator, Version};
 use portage_atom_pubgrub::{
@@ -27,6 +27,8 @@ struct Pkg {
     iuse: Vec<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     deps: PackageDeps,
     required_use: Option<RequiredUse>,
+    needs_unmask: bool,
+    live: bool,
     iuse_defaults: HashMap<
         portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>,
         IUseDefault,
@@ -41,6 +43,8 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
         iuse: vec![],
         deps: PackageDeps::default(),
         required_use: None,
+        needs_unmask: false,
+        live: false,
         iuse_defaults: HashMap::new(),
     }
 }
@@ -90,6 +94,17 @@ impl Pkg {
         self.iuse_defaults.insert(flag.into(), default);
         self
     }
+
+    /// Outside the caller's keyword/mask/license acceptance.
+    fn needs_unmask(mut self) -> Self {
+        self.needs_unmask = true;
+        self
+    }
+
+    fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
 }
 
 /// A problem run through both backends.
@@ -116,6 +131,7 @@ struct Scenario {
     host_build_deps: Option<bool>,
     host_installed: Vec<InstalledPackage>,
     compare_roots: bool,
+    compare_facts: bool,
     order_check: OrderCheck,
 }
 
@@ -153,6 +169,7 @@ impl Scenario {
             host_build_deps: None,
             host_installed: vec![],
             compare_roots: false,
+            compare_facts: false,
             order_check: OrderCheck::Topological,
         }
     }
@@ -328,6 +345,12 @@ impl Scenario {
         self
     }
 
+    /// Compare each selection's acceptance facts as well.
+    fn compare_selection_facts(mut self) -> Self {
+        self.compare_facts = true;
+        self
+    }
+
     fn order_check(mut self, check: OrderCheck) -> Self {
         self.order_check = check;
         self
@@ -351,7 +374,8 @@ impl Scenario {
                     deps: pkg.deps.clone(),
                     required_use: pkg.required_use.clone(),
                     empty_any_of_matches: true,
-                    ..VersionFacts::default()
+                    needs_unmask: pkg.needs_unmask,
+                    live: pkg.live,
                 },
             );
         }
@@ -412,7 +436,8 @@ impl Scenario {
                 deps: pkg.deps.clone(),
                 required_use: pkg.required_use.clone(),
                 empty_any_of_matches: true,
-                ..VersionFacts::default()
+                needs_unmask: pkg.needs_unmask,
+                live: pkg.live,
             },
             None => VersionFacts {
                 slot: package.slot,
@@ -526,6 +551,16 @@ impl Scenario {
                     let (oa, ob) = (order_keys(a), order_keys(b));
                     assert_eq!(oa, ob, "install order diverged\n{}", side_by_side());
                 }
+                if self.compare_facts {
+                    let facts =
+                        |plan: &Plan| -> BTreeMap<OrderKey, portage_solver::SelectionFacts> {
+                            plan.selected
+                                .iter()
+                                .map(|s| (order_key(&s.package), s.facts))
+                                .collect()
+                        };
+                    assert_eq!(facts(a), facts(b), "{}", side_by_side());
+                }
                 if let Some(count) = self.blocker_violations {
                     let (ba, bb) = (blocker_violations(a), blocker_violations(b));
                     assert_eq!(
@@ -564,15 +599,15 @@ fn key(pkg: &SelectedPackage) -> (String, String, String) {
 }
 
 fn keys(plan: &Plan) -> BTreeSet<(String, String, String)> {
-    plan.selected.iter().map(key).collect()
+    plan.selected.iter().map(|s| key(&s.package)).collect()
 }
 
 fn keys_with_root(plan: &Plan) -> BTreeSet<OrderKey> {
     plan.selected
         .iter()
-        .map(|p| {
-            let (cpn, slot, version) = key(p);
-            (cpn, slot, version, p.merge_root)
+        .map(|s| {
+            let (cpn, slot, version) = key(&s.package);
+            (cpn, slot, version, s.package.merge_root)
         })
         .collect()
 }
@@ -624,7 +659,11 @@ fn relaxed(class: DepClass) -> bool {
 
 fn assert_order(plan: &Plan, backend: &str, check: OrderCheck) {
     // Every selected package appears exactly once in the order.
-    let mut selected: Vec<_> = plan.selected.iter().map(order_key).collect();
+    let mut selected: Vec<_> = plan
+        .selected
+        .iter()
+        .map(|s| order_key(&s.package))
+        .collect();
     let mut ordered = order_keys(plan);
     selected.sort();
     ordered.sort();
@@ -775,9 +814,9 @@ fn differential_prefer_newest_slot() {
         let python = plan
             .selected
             .iter()
-            .find(|p| p.cpn.package == "python")
+            .find(|s| s.package.cpn.package == "python")
             .expect("python is selected");
-        assert_eq!(python.version.to_string(), expected, "knob={knob}");
+        assert_eq!(python.package.version.to_string(), expected, "knob={knob}");
     }
 }
 
@@ -818,7 +857,7 @@ fn differential_any_of_prefers_a_branch_already_in_the_plan() {
         !plan
             .selected
             .iter()
-            .any(|p| p.cpn.to_string() == "dev-libs/a")
+            .any(|s| s.package.cpn.to_string() == "dev-libs/a")
     );
 }
 
@@ -1083,9 +1122,9 @@ fn differential_implicit_subslot_defaults_to_slot() {
     let elfutils = plan
         .selected
         .iter()
-        .find(|p| p.cpn.package == "elfutils")
+        .find(|s| s.package.cpn.package == "elfutils")
         .expect("elfutils is selected");
-    assert_eq!(elfutils.version.to_string(), "0.194");
+    assert_eq!(elfutils.package.version.to_string(), "0.194");
 }
 
 #[test]
@@ -1112,7 +1151,11 @@ fn differential_conditional_branch_inside_any_of() {
         .target(any("app-misc/foo"));
     scenario.run();
     let plan = scenario.resolvo().unwrap();
-    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    let selected: BTreeSet<String> = plan
+        .selected
+        .iter()
+        .map(|s| s.package.cpn.to_string())
+        .collect();
     assert!(!selected.contains("app-misc/b"), "{selected:?}");
     assert!(!selected.contains("app-misc/c"), "{selected:?}");
 
@@ -1139,7 +1182,11 @@ fn differential_conditional_branch_inside_any_of() {
         .target(any("app-misc/foo"));
     scenario.run();
     let plan = scenario.resolvo().unwrap();
-    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    let selected: BTreeSet<String> = plan
+        .selected
+        .iter()
+        .map(|s| s.package.cpn.to_string())
+        .collect();
     assert!(!selected.contains("app-misc/b"), "{selected:?}");
     assert!(!selected.contains("app-misc/c"), "{selected:?}");
 }
@@ -1178,7 +1225,11 @@ fn differential_any_of_prefers_a_use_satisfied_installed_branch() {
         .target(any("app-portage/portage-utils"));
     scenario.run();
     let plan = scenario.resolvo().unwrap();
-    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    let selected: BTreeSet<String> = plan
+        .selected
+        .iter()
+        .map(|s| s.package.cpn.to_string())
+        .collect();
     assert!(selected.contains("llvm-runtimes/openmp"), "{selected:?}");
     assert!(!selected.contains("sys-devel/gcc"), "{selected:?}");
 }
@@ -1218,10 +1269,10 @@ fn differential_unoffered_installed_dependency() {
         let tree = plan
             .selected
             .iter()
-            .find(|p| p.cpn.package == "tree")
+            .find(|s| s.package.cpn.package == "tree")
             .expect("tree is selected");
         assert_eq!(
-            tree.version.to_string(),
+            tree.package.version.to_string(),
             expected,
             "prefer_update={prefer_update}"
         );
@@ -1265,7 +1316,8 @@ fn differential_installed_favor_rebuild_tree() {
             "pubgrub keeps the installed version (runtime deps only) under rebuild_tree; resolvo rebuilds the full closure",
         );
     scenario.run();
-    let selects = |plan: &Plan, name: &str| plan.selected.iter().any(|p| p.cpn.package == name);
+    let selects =
+        |plan: &Plan, name: &str| plan.selected.iter().any(|s| s.package.cpn.package == name);
     let pubgrub = scenario.pubgrub().unwrap();
     let resolvo = scenario.resolvo().unwrap();
     assert!(
@@ -1306,7 +1358,7 @@ fn differential_or_branch_unknown_is_dropped() {
         .target(any("app-misc/foo"));
     scenario.run();
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
-        assert!(plan.selected.iter().any(|p| p.cpn.package == "b"));
+        assert!(plan.selected.iter().any(|s| s.package.cpn.package == "b"));
         let dropped = plan
             .dropped_deps
             .iter()
@@ -1348,8 +1400,10 @@ fn ru_cond(name: &str, negated: bool, entries: Vec<RequiredUse>) -> RequiredUse 
 fn markers(plan: &Plan) -> BTreeSet<String> {
     plan.selected
         .iter()
-        .filter(|p| p.cpn.category.as_str() == "dev-libs" && p.cpn.package.starts_with('p'))
-        .map(|p| p.cpn.package.to_string())
+        .filter(|s| {
+            s.package.cpn.category.as_str() == "dev-libs" && s.package.cpn.package.starts_with('p')
+        })
+        .map(|s| s.package.cpn.package.to_string())
         .collect()
 }
 
@@ -1999,7 +2053,7 @@ fn differential_kept_twin_ignores_ceded_flags() {
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
         assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
         assert!(
-            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            !plan.selected.iter().any(|s| s.package.cpn.package == "b"),
             "a kept twin must not pull a ceded-flag dep"
         );
     }
@@ -2013,7 +2067,7 @@ fn differential_named_target_keeps_twin() {
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
         assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
         assert!(
-            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            !plan.selected.iter().any(|s| s.package.cpn.package == "b"),
             "a kept twin must not pull a ceded-flag dep"
         );
     }
@@ -2028,7 +2082,7 @@ fn differential_named_target_lock_keeps_twin() {
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
         assert!(plan.ceded_flags.is_empty(), "{:?}", plan.ceded_flags);
         assert!(
-            !plan.selected.iter().any(|p| p.cpn.package == "b"),
+            !plan.selected.iter().any(|s| s.package.cpn.package == "b"),
             "a locked twin keeps its built USE"
         );
     }
@@ -2376,7 +2430,11 @@ fn differential_any_of_prefers_an_installed_branch() {
         .target(any("app-misc/foo"));
     scenario.run();
     let plan = scenario.resolvo().unwrap();
-    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    let selected: BTreeSet<String> = plan
+        .selected
+        .iter()
+        .map(|s| s.package.cpn.to_string())
+        .collect();
     assert!(selected.contains("app-editors/nano"), "{selected:?}");
 
     // An installed branch in the wrong slot needs a new one: the branch that
@@ -2396,7 +2454,11 @@ fn differential_any_of_prefers_an_installed_branch() {
         .target(any("app-misc/foo"));
     scenario.run();
     let plan = scenario.resolvo().unwrap();
-    let selected: BTreeSet<String> = plan.selected.iter().map(|p| p.cpn.to_string()).collect();
+    let selected: BTreeSet<String> = plan
+        .selected
+        .iter()
+        .map(|s| s.package.cpn.to_string())
+        .collect();
     assert!(selected.contains("app-misc/b"), "{selected:?}");
     assert!(!selected.contains("app-misc/a"), "{selected:?}");
 }
@@ -2447,7 +2509,10 @@ fn differential_any_of_unslotted_installed_branch() {
         .expect_divergence("pubgrub counts an unslotted gcc:* branch as not installed");
     scenario.run();
     let names = |plan: Plan| -> BTreeSet<String> {
-        plan.selected.iter().map(|p| p.cpn.to_string()).collect()
+        plan.selected
+            .iter()
+            .map(|s| s.package.cpn.to_string())
+            .collect()
     };
     assert!(
         names(scenario.pubgrub().unwrap()).contains("llvm-runtimes/openmp"),
@@ -2485,8 +2550,8 @@ fn differential_selective_no_update_keeps_an_installed_root() {
     let version = |plan: Plan| -> String {
         plan.selected
             .iter()
-            .find(|p| p.cpn.package.as_str() == "openssl")
-            .map(|p| p.version.to_string())
+            .find(|s| s.package.cpn.package.as_str() == "openssl")
+            .map(|s| s.package.version.to_string())
             .expect("openssl selected")
     };
     assert_eq!(version(scenario(true).resolvo().unwrap()), "3.0.0");
@@ -2510,8 +2575,8 @@ fn differential_repair_keeps_the_installed_subslot() {
         .unwrap()
         .selected
         .into_iter()
-        .find(|p| p.cpn.package.as_str() == "clang")
-        .map(|p| p.version.to_string());
+        .find(|s| s.package.cpn.package.as_str() == "clang")
+        .map(|s| s.package.version.to_string());
     assert_eq!(picked.as_deref(), Some("23.1.7"));
 }
 
@@ -2530,8 +2595,8 @@ fn differential_repair_falls_back_to_the_oldest_at_or_above_installed() {
         .unwrap()
         .selected
         .into_iter()
-        .find(|p| p.cpn.package.as_str() == "clang")
-        .map(|p| p.version.to_string());
+        .find(|s| s.package.cpn.package.as_str() == "clang")
+        .map(|s| s.package.version.to_string());
     assert_eq!(picked.as_deref(), Some("23.1.5"));
 }
 
@@ -2582,4 +2647,56 @@ fn differential_root_use_deps_report_a_requirement() {
         ))
     );
     assert_eq!(resolvo, pubgrub);
+}
+
+#[test]
+fn differential_masked_newest_yields_to_an_accepted_older() {
+    Scenario::new("masked newest yields to an accepted older")
+        .package(pkg("dev-libs/tool-1.0", "0"))
+        .package(pkg("dev-libs/tool-2.0", "0").needs_unmask())
+        .target(any("dev-libs/tool"))
+        .compare_selection_facts()
+        .run();
+}
+
+#[test]
+fn differential_masked_only_version_is_picked_and_flagged() {
+    let scenario = Scenario::new("masked only version is picked and flagged")
+        .package(pkg("dev-libs/tool-2.0", "0").needs_unmask())
+        .target(any("dev-libs/tool"))
+        .compare_selection_facts();
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert_eq!(plan.selected.len(), 1);
+    assert!(plan.selected[0].facts.needs_unmask);
+}
+
+#[test]
+fn differential_live_version_is_flagged() {
+    let scenario = Scenario::new("live version is flagged")
+        .package(pkg("dev-libs/tool-9999", "0").live())
+        .target(any("dev-libs/tool"))
+        .compare_selection_facts();
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert_eq!(plan.selected.len(), 1);
+    assert!(plan.selected[0].facts.live);
+}
+
+#[test]
+fn differential_installed_only_version_is_flagged() {
+    let scenario = Scenario::new("installed-only version is flagged")
+        .package(pkg("app-admin/pass-1.0", "0").rdepend(vec![dep("app-text/tree")]))
+        .package(pkg("app-text/tree-1.0", "0"))
+        .installed("app-text/tree-2.0", "0", InstalledPolicy::Favor)
+        .target(any("app-admin/pass"))
+        .compare_selection_facts();
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    let tree = plan
+        .selected
+        .iter()
+        .find(|s| s.package.cpn.package == "tree")
+        .expect("tree selected");
+    assert!(tree.facts.installed_only);
 }

@@ -14,7 +14,8 @@
 
 use portage_solver::{
     CededFlag, DepEdge, DroppedDep, InstalledPackage as SolverInstalled, Plan, SelectedPackage,
-    SolveError, Solver, TargetSpec, UseDep, UseFlagRequirement, Violation, install_order,
+    Selection, SelectionFacts, SolveError, Solver, TargetSpec, UseDep, UseFlagRequirement,
+    Violation, install_order,
 };
 use pubgrub::PubGrubError;
 
@@ -150,10 +151,19 @@ impl PortageDependencyProvider {
                 .map(map_violation),
         );
 
-        let selected: Vec<SelectedPackage> = solution
+        let entries: Vec<(SelectedPackage, SelectionFacts)> = solution
             .iter()
-            .filter_map(|(p, v)| to_selected(p, v))
+            .filter_map(|(p, v)| {
+                let package = to_selected(p, v)?;
+                let facts = SelectionFacts {
+                    needs_unmask: self.selection_needs_unmask(p, v),
+                    live: self.selection_is_live(p, v),
+                    installed_only: self.selection_is_installed_only(p, v),
+                };
+                Some((package, facts))
+            })
             .collect();
+        let selected: Vec<SelectedPackage> = entries.iter().map(|(p, _)| p.clone()).collect();
         let graph: Vec<DepEdge> = self
             .dependency_graph(&solution)
             .iter()
@@ -161,7 +171,10 @@ impl PortageDependencyProvider {
             .collect();
         let ordered = install_order(&selected, &graph);
         Ok(Plan {
-            selected,
+            selected: entries
+                .into_iter()
+                .map(|(package, facts)| Selection { package, facts })
+                .collect(),
             graph,
             install_order: ordered.order,
             dropped_deps: self
@@ -379,7 +392,7 @@ mod tests {
         let selected: Vec<&str> = plan
             .selected
             .iter()
-            .map(|p| p.cpn.package.as_str())
+            .map(|s| s.package.cpn.package.as_str())
             .collect();
         assert!(selected.contains(&"rust"), "rust selected: {selected:?}");
         assert!(
@@ -514,7 +527,7 @@ mod tests {
         let selected: Vec<&str> = plan
             .selected
             .iter()
-            .map(|p| p.cpn.package.as_str())
+            .map(|s| s.package.cpn.package.as_str())
             .collect();
         assert!(selected.contains(&"leaf"), "leaf resolves: {selected:?}");
         assert!(

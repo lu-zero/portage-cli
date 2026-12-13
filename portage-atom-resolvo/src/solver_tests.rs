@@ -1689,7 +1689,7 @@ fn solver_trait_round_trips_a_simple_plan() {
     let selected: Vec<&str> = plan
         .selected
         .iter()
-        .map(|p| p.cpn.package.as_str())
+        .map(|s| s.package.cpn.package.as_str())
         .collect();
     assert!(selected.contains(&"rust"), "rust selected: {selected:?}");
     assert!(
@@ -1750,7 +1750,10 @@ fn solver_trait_adds_installed_after_construction() {
     let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
     let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
     assert_eq!(plan.selected.len(), 1);
-    assert_eq!(plan.selected[0].version, Version::parse("1.75.0").unwrap());
+    assert_eq!(
+        plan.selected[0].package.version,
+        Version::parse("1.75.0").unwrap()
+    );
 }
 
 #[test]
@@ -1782,10 +1785,10 @@ fn prefer_update_controls_favoring() {
         let rust = plan
             .selected
             .iter()
-            .find(|p| p.cpn.package == "rust")
+            .find(|s| s.package.cpn.package == "rust")
             .unwrap();
         assert_eq!(
-            rust.version,
+            rust.package.version,
             Version::parse(expected).unwrap(),
             "prefer_update={prefer}"
         );
@@ -1796,7 +1799,10 @@ fn prefer_update_controls_favoring() {
     SolverTrait::add_installed(&mut provider, installed);
     let target = portage_solver::TargetSpec::any_in(Cpn::new("dev-lang", "rust"), None);
     let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
-    assert_eq!(plan.selected[0].version, Version::parse("1.76.0").unwrap());
+    assert_eq!(
+        plan.selected[0].package.version,
+        Version::parse("1.76.0").unwrap()
+    );
 }
 
 // ── R5: installed-package semantics through the Solver trait ─────
@@ -1825,7 +1831,9 @@ fn app_with_build_tool() -> InMemoryRepository {
 }
 
 fn selects(plan: &portage_solver::Plan, package: &str) -> bool {
-    plan.selected.iter().any(|p| p.cpn.package == package)
+    plan.selected
+        .iter()
+        .any(|s| s.package.cpn.package == package)
 }
 
 #[test]

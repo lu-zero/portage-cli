@@ -74,6 +74,12 @@ pub(crate) struct Candidate {
     pub desired_use: UseConfig,
     /// `REQUIRED_USE`, encoded only for flags the caller ceded
     pub required_use: Option<RequiredUse>,
+    /// Outside the caller's keyword/mask/license acceptance
+    pub needs_unmask: bool,
+    /// Live ebuild (`*9999` shape, or `PROPERTIES=live`)
+    pub live: bool,
+    /// Installed version the repository does not offer
+    pub installed_only: bool,
 }
 
 /// Version constraint derived from a [`portage_atom::DepEntry`]
@@ -408,6 +414,9 @@ mod tests {
             dependencies: PackageDeps::default(),
             desired_use: UseConfig::default(),
             required_use: None,
+            needs_unmask: false,
+            live: false,
+            installed_only: false,
         };
         let sid = pool.intern_solvable(name_id, meta);
         assert_eq!(pool.solvable_name(sid), name_id);
