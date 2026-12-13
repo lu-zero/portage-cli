@@ -1236,6 +1236,8 @@ impl PortageDependencyProvider {
                     // and keep solving, as pubgrub does.
                     ctx.dropped_deps.push(DroppedDep {
                         cpn: dep.cpn,
+                        slot: None,
+                        version_set: portage_solver::version_range(op, dep.glob, version),
                         alternatives: Vec::new(),
                     });
                     ctx.dropped_parents.push(ctx.parent_sid);

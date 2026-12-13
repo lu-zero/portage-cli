@@ -1413,6 +1413,25 @@ fn differential_dropped_hard_dep() {
 }
 
 #[test]
+fn differential_dropped_dep_carries_its_version_set() {
+    let scenario = Scenario::new("dropped dep keeps its version range")
+        .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep(">=dev-libs/missing-2")]))
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let expected = Ranges::higher_than(Version::parse("2").unwrap());
+    for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
+        let dep = plan
+            .dropped_deps
+            .iter()
+            .find(|d| d.cpn == cpn("dev-libs/missing"))
+            .unwrap_or_else(|| panic!("missing dropped dep: {:?}", plan.dropped_deps));
+        assert_eq!(dep.slot, None);
+        assert_eq!(dep.version_set, expected);
+        assert!(dep.alternatives.is_empty());
+    }
+}
+
+#[test]
 fn differential_or_branch_unknown_is_dropped() {
     let scenario = Scenario::new("|| with an unknown branch")
         .package(pkg("dev-libs/b-1.0", "0"))

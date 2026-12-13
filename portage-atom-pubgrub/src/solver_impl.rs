@@ -200,6 +200,8 @@ impl PortageDependencyProvider {
                     alternatives.dedup();
                     DroppedDep {
                         cpn: *d.package.cpn(),
+                        slot: d.package.slot(),
+                        version_set: d.version_set.as_ranges().clone(),
                         alternatives,
                     }
                 })

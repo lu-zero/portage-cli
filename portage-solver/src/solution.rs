@@ -6,9 +6,33 @@
 //! algorithm produced them.
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Dep, Version};
+use portage_atom::{Cpn, Dep, Operator, Version};
 use thiserror::Error;
 use version_ranges::Ranges;
+
+/// The PMS version range for one dependency operator
+///
+/// See [PMS 8.3.1](https://projects.gentoo.org/pms/9/pms.html#version_specs).
+pub fn version_range(op: Operator, glob: bool, version: Version) -> Ranges<Version> {
+    match op {
+        Operator::GreaterOrEqual => Ranges::higher_than(version),
+        Operator::Greater => Ranges::strictly_higher_than(version),
+        Operator::LessOrEqual => Ranges::lower_than(version),
+        Operator::Less => Ranges::strictly_lower_than(version),
+        Operator::Equal if glob => {
+            let (lower, upper) = version.glob_bounds();
+            match upper {
+                Some(upper) => Ranges::between(lower, upper),
+                None => Ranges::higher_than(lower),
+            }
+        }
+        Operator::Equal => Ranges::singleton(version),
+        Operator::Approximate => {
+            let (base, bumped) = version.approximate_bounds();
+            Ranges::between(base, bumped)
+        }
+    }
+}
 
 /// Where a real package instance is merged — host `BROOT`, the shared
 /// toolchain sysroot, or target `ROOT`
@@ -200,6 +224,10 @@ impl TargetSpec {
 pub struct DroppedDep {
     /// CPN of the dropped dependency
     pub cpn: Cpn,
+    /// Slot the dropped dependency pinned, if any
+    pub slot: Option<Interned<DefaultInterner>>,
+    /// Versions the dropped dependency admitted
+    pub version_set: Ranges<Version>,
     /// Available sibling branches of the same `||` group
     ///
     /// Empty when the dep was not inside a `||`, or when no sibling is

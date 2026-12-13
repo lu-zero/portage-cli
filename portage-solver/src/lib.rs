@@ -44,7 +44,7 @@ pub use required_use::RequiredUse;
 pub use solution::{
     BlockerHit, BlockerVictim, CededFlag, DepEdge, DroppedDep, HeldBackTarget, InstalledPackage,
     InstalledPolicy, MergeRoot, Plan, SelectedPackage, Selection, SelectionFacts,
-    SlotOperatorBinding, SolveError, TargetSpec, UseFlagRequirement, Violation,
+    SlotOperatorBinding, SolveError, TargetSpec, UseFlagRequirement, Violation, version_range,
 };
 pub use solver::Solver;
 pub use use_config::{

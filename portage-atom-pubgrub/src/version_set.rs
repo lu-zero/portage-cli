@@ -38,24 +38,7 @@ impl PortageVersionSet {
     ///
     /// See [PMS 8.3.1](https://projects.gentoo.org/pms/9/pms.html#version_specs).
     pub fn from_operator(op: Operator, glob: bool, v: Version) -> Self {
-        match op {
-            Operator::GreaterOrEqual => Self(Ranges::higher_than(v)),
-            Operator::Greater => Self(Ranges::strictly_higher_than(v)),
-            Operator::LessOrEqual => Self(Ranges::lower_than(v)),
-            Operator::Less => Self(Ranges::strictly_lower_than(v)),
-            Operator::Equal if glob => {
-                let (lower, upper) = v.glob_bounds();
-                match upper {
-                    Some(upper) => Self(Ranges::between(lower, upper)),
-                    None => Self(Ranges::higher_than(lower)),
-                }
-            }
-            Operator::Equal => Self(Ranges::singleton(v)),
-            Operator::Approximate => {
-                let (base, bumped) = v.approximate_bounds();
-                Self(Ranges::between(base, bumped))
-            }
-        }
+        Self(portage_solver::version_range(op, glob, v))
     }
 
     /// [`Self::from_operator`] with the known versions of the target in hand
