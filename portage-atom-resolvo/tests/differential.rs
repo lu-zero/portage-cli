@@ -2851,3 +2851,30 @@ fn differential_dropped_deps_skip_an_or_branch_with_a_sibling() {
     assert_eq!(dropped(&scenario.pubgrub().unwrap()), expected);
     assert_eq!(dropped(&scenario.resolvo().unwrap()), expected);
 }
+
+#[test]
+fn differential_no_solution_text_is_human_readable() {
+    // Both `||` branches need a newer c than the pinned root target allows.
+    let scenario = Scenario::new("no solution through a || group")
+        .package(
+            pkg("app-misc/foo-1.0", "0").rdepend(vec![DepEntry::AnyOf(vec![
+                dep("dev-libs/a"),
+                dep("dev-libs/b"),
+            ])]),
+        )
+        .package(pkg("dev-libs/a-1.0", "0").rdepend(vec![dep(">=dev-libs/c-2")]))
+        .package(pkg("dev-libs/b-1.0", "0").rdepend(vec![dep(">=dev-libs/c-3")]))
+        .package(pkg("dev-libs/c-1.0", "0"))
+        .package(pkg("dev-libs/c-2.0", "0"))
+        .target(any("app-misc/foo"))
+        .target(target("dev-libs/c", Operator::Equal, "1.0"));
+    scenario.run();
+    let text = |result: Result<Plan, SolveError>| match result {
+        Err(SolveError::NoSolution(text)) => text,
+        other => panic!("expected no solution, got {other:?}"),
+    };
+    let pubgrub = text(scenario.pubgrub());
+    let resolvo = text(scenario.resolvo());
+    eprintln!("pubgrub:\n{pubgrub}\nresolvo:\n{resolvo}");
+    assert!(!resolvo.contains("__internal__"), "{resolvo}");
+}

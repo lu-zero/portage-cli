@@ -3187,11 +3187,34 @@ impl resolvo::DependencyProvider for &PortageDependencyProvider {
 
 // --- Display wrappers ---
 
-struct DisplaySolvable<'a>(&'a PortagePool, SolvableId);
+struct DisplaySolvable<'a>(&'a PortageDependencyProvider, SolvableId);
 
 impl fmt::Display for DisplaySolvable<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let meta = self.0.resolve_solvable(self.1);
+        let meta = self.0.pool.resolve_solvable(self.1);
+        if let Some(group) = any_of_text(
+            self.0,
+            self.0.pool.solvable_name(self.1),
+            self.0.pool.resolve_name(self.0.pool.solvable_name(self.1)),
+        ) {
+            let branch = self
+                .0
+                .dependencies
+                .get(&self.1)
+                .map(|deps| {
+                    deps.requirements
+                        .iter()
+                        .map(|req| requirement_text(self.0, &req.requirement))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            return if branch.is_empty() {
+                write!(f, "{group}")
+            } else {
+                write!(f, "{branch}")
+            };
+        }
         write!(f, "{}", meta.cpv)?;
         if let Some(slot) = &meta.slot {
             write!(f, ":{}", slot)?;
@@ -3205,6 +3228,9 @@ struct DisplayName<'a>(&'a PortageDependencyProvider, NameId);
 impl fmt::Display for DisplayName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pkg_name = self.0.pool.resolve_name(self.1);
+        if let Some(text) = any_of_text(self.0, self.1, pkg_name) {
+            return write!(f, "{text}");
+        }
         write!(f, "{}", pkg_name)?;
 
         // When a slotted name has no candidates but other slots of the same
@@ -3248,11 +3274,72 @@ impl fmt::Display for DisplayName<'_> {
     }
 }
 
-struct DisplayVersionSet<'a>(&'a PortagePool, VersionSetId);
+/// Human text for an internal `||` group name: its branches' atoms.
+fn any_of_text(
+    provider: &PortageDependencyProvider,
+    name: NameId,
+    pkg_name: &PackageName,
+) -> Option<String> {
+    if pkg_name.cpn.category != INTERNAL_CATEGORY || !pkg_name.cpn.package.starts_with("anyof_") {
+        return None;
+    }
+    let mut branches = Vec::new();
+    for &sid in provider.candidates.get(&name)? {
+        let Some(deps) = provider.dependencies.get(&sid) else {
+            continue;
+        };
+        let parts: Vec<String> = deps
+            .requirements
+            .iter()
+            .map(|req| requirement_text(provider, &req.requirement))
+            .collect();
+        if !parts.is_empty() {
+            branches.push(parts.join(" "));
+        }
+    }
+    (!branches.is_empty()).then(|| format!("any of ({})", branches.join(" | ")))
+}
+
+/// Readable text for one requirement's version sets.
+fn requirement_text(provider: &PortageDependencyProvider, requirement: &Requirement) -> String {
+    match requirement {
+        Requirement::Single(vs) => version_set_text(&provider.pool, *vs),
+        Requirement::Union(union) => provider
+            .pool
+            .resolve_version_set_union(*union)
+            .iter()
+            .map(|vs| version_set_text(&provider.pool, *vs))
+            .collect::<Vec<_>>()
+            .join(" | "),
+    }
+}
+
+/// A version constraint as an atom; an unconstrained `>=cpn-0` is just the CPN.
+fn version_set_text(pool: &PortagePool, vs: VersionSetId) -> String {
+    let constraint = pool.resolve_version_set(vs);
+    let unconstrained = constraint.operator == Operator::GreaterOrEqual
+        && !constraint.glob
+        && constraint.version.to_string() == "0"
+        && constraint.slot.is_none()
+        && constraint.subslot.is_none()
+        && constraint.repo.is_none()
+        && constraint.use_constraints.is_empty();
+    if unconstrained {
+        constraint.cpn.to_string()
+    } else {
+        constraint.to_string()
+    }
+}
+
+struct DisplayVersionSet<'a>(&'a PortageDependencyProvider, VersionSetId);
 
 impl fmt::Display for DisplayVersionSet<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.resolve_version_set(self.1))
+        let name = self.0.pool.version_set_name(self.1);
+        if let Some(text) = any_of_text(self.0, name, self.0.pool.resolve_name(name)) {
+            return write!(f, "{text}");
+        }
+        write!(f, "{}", self.0.pool.resolve_version_set(self.1))
     }
 }
 
@@ -3271,7 +3358,7 @@ impl resolvo::Interner for PortageDependencyProvider {
     type SolvableId = SolvableId;
 
     fn display_solvable(&self, solvable: SolvableId) -> impl fmt::Display + '_ {
-        DisplaySolvable(&self.pool, solvable)
+        DisplaySolvable(self, solvable)
     }
 
     fn display_name(&self, name: NameId) -> impl fmt::Display + '_ {
@@ -3279,7 +3366,7 @@ impl resolvo::Interner for PortageDependencyProvider {
     }
 
     fn display_version_set(&self, version_set: VersionSetId) -> impl fmt::Display + '_ {
-        DisplayVersionSet(&self.pool, version_set)
+        DisplayVersionSet(self, version_set)
     }
 
     fn display_string(&self, string_id: StringId) -> impl fmt::Display + '_ {
