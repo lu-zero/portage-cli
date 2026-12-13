@@ -104,6 +104,7 @@ struct Scenario {
     nodeps: Option<bool>,
     selective_no_update: Option<bool>,
     targets: Vec<TargetSpec>,
+    repairs: Vec<TargetSpec>,
     divergence: Option<&'static str>,
     blocker_violations: Option<usize>,
     cross: Option<bool>,
@@ -139,6 +140,7 @@ impl Scenario {
             nodeps: None,
             selective_no_update: None,
             targets: vec![],
+            repairs: vec![],
             divergence: None,
             blocker_violations: None,
             cross: None,
@@ -218,6 +220,11 @@ impl Scenario {
 
     fn target(mut self, target: TargetSpec) -> Self {
         self.targets.push(target);
+        self
+    }
+
+    fn repair(mut self, target: TargetSpec) -> Self {
+        self.repairs.push(target);
         self
     }
 
@@ -456,7 +463,11 @@ impl Scenario {
         for pkg in &self.host_installed {
             provider.add_host_installed(pkg.clone());
         }
-        provider.resolve_targets(&self.targets)
+        if self.repairs.is_empty() {
+            provider.resolve_targets(&self.targets)
+        } else {
+            provider.resolve_targets_with_repairs(&self.targets, &self.repairs)
+        }
     }
 
     fn run(&self) {
@@ -637,6 +648,10 @@ fn cpn(name: &str) -> Cpn {
 
 fn any(name: &str) -> TargetSpec {
     TargetSpec::any_in(cpn(name), None)
+}
+
+fn any_slot(name: &str, slot: &str) -> TargetSpec {
+    TargetSpec::any_in(cpn(name), Some(slot.into()))
 }
 
 fn target(name: &str, op: Operator, version: &str) -> TargetSpec {
@@ -2459,4 +2474,57 @@ fn differential_selective_no_update_keeps_an_installed_root() {
     };
     assert_eq!(version(scenario(true).resolvo().unwrap()), "3.0.0");
     assert_eq!(version(scenario(false).resolvo().unwrap()), "3.1.0");
+}
+
+#[test]
+fn differential_repair_keeps_the_installed_subslot() {
+    // 23.1.4 installed, same-subslot 23.1.6/23.1.7 offered, 23.2.0 in a new
+    // subslot: the repair takes the newest same-subslot version.
+    let scenario = Scenario::new("repair keeps the installed subslot")
+        .package(pkg("llvm-core/clang-23.1.4", "0").subslot("0"))
+        .package(pkg("llvm-core/clang-23.1.6", "0").subslot("0"))
+        .package(pkg("llvm-core/clang-23.1.7", "0").subslot("0"))
+        .package(pkg("llvm-core/clang-23.2.0", "0").subslot("1"))
+        .installed("llvm-core/clang-23.1.4", "0", InstalledPolicy::Favor)
+        .repair(any_slot("llvm-core/clang", "0"));
+    scenario.run();
+    let picked = scenario
+        .resolvo()
+        .unwrap()
+        .selected
+        .into_iter()
+        .find(|p| p.cpn.package.as_str() == "clang")
+        .map(|p| p.version.to_string());
+    assert_eq!(picked.as_deref(), Some("23.1.7"));
+}
+
+#[test]
+fn differential_repair_falls_back_to_the_oldest_at_or_above_installed() {
+    // No same-subslot candidate: the oldest offered version at or above the
+    // installed one wins over the newest.
+    let scenario = Scenario::new("repair takes the oldest at or above installed")
+        .package(pkg("llvm-core/clang-23.1.5", "0").subslot("1"))
+        .package(pkg("llvm-core/clang-23.2.0", "0").subslot("1"))
+        .installed("llvm-core/clang-23.1.4", "0", InstalledPolicy::Favor)
+        .repair(any_slot("llvm-core/clang", "0"));
+    scenario.run();
+    let picked = scenario
+        .resolvo()
+        .unwrap()
+        .selected
+        .into_iter()
+        .find(|p| p.cpn.package.as_str() == "clang")
+        .map(|p| p.version.to_string());
+    assert_eq!(picked.as_deref(), Some("23.1.5"));
+}
+
+#[test]
+fn differential_repair_prefer_update_takes_the_newest() {
+    let scenario = Scenario::new("repair under prefer_update takes the newest")
+        .package(pkg("llvm-core/clang-23.1.5", "0").subslot("1"))
+        .package(pkg("llvm-core/clang-23.2.0", "0").subslot("1"))
+        .installed("llvm-core/clang-23.1.4", "0", InstalledPolicy::Favor)
+        .repair(any_slot("llvm-core/clang", "0"))
+        .prefer_update(true);
+    scenario.run();
 }

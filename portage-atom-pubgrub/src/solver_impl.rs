@@ -92,14 +92,37 @@ impl Solver for PortageDependencyProvider {
     }
 
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {
+        self.resolve_targets_and_repairs(targets, &[])
+    }
+
+    fn resolve_targets_with_repairs(
+        &mut self,
+        targets: &[TargetSpec],
+        repairs: &[TargetSpec],
+    ) -> Result<Plan, SolveError> {
+        self.resolve_targets_and_repairs(targets, repairs)
+    }
+}
+
+impl PortageDependencyProvider {
+    fn resolve_targets_and_repairs(
+        &mut self,
+        targets: &[TargetSpec],
+        repairs: &[TargetSpec],
+    ) -> Result<Plan, SolveError> {
         let pg_targets: Vec<(PortagePackage, PortageVersionSet)> = targets
             .iter()
             .flat_map(|spec| self.to_portage_targets(spec))
             .collect();
+        let pg_repairs: Vec<(PortagePackage, PortageVersionSet)> = repairs
+            .iter()
+            .flat_map(|spec| self.to_portage_targets(spec))
+            .collect();
 
-        // UFCS to disambiguate from this trait method of the same name.
+        // UFCS to disambiguate from the provider method of the same name.
         let solution =
-            PortageDependencyProvider::resolve_targets(self, pg_targets).map_err(map_error)?;
+            PortageDependencyProvider::resolve_with_repairs(self, pg_targets, pg_repairs)
+                .map_err(map_error)?;
 
         // Advisory violations: blockers + repo constraints (USE-dep surfacing is
         // the consumer's separate autounmask path, not a violation here).

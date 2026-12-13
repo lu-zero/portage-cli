@@ -198,6 +198,10 @@ pub struct PortageDependencyProvider {
     selective_no_update: bool,
     /// Names named by the current target set; they are never favored
     target_names: HashSet<NameId>,
+    /// Repair targets: installed packages the plan must keep satisfied
+    repair_names: HashSet<NameId>,
+    /// Installed version and sub-slot per name, for repair target ordering
+    installed_at: HashMap<NameId, (Version, Option<Interned<DefaultInterner>>)>,
     /// `||` branch solvables a re-solve tries first, because the plan already holds them
     preferred_branches: HashSet<SolvableId>,
     /// Installed packages registered by the caller, materialized on demand
@@ -554,6 +558,8 @@ impl PortageDependencyProvider {
             locked: HashMap::new(),
             prefer_update: false,
             target_names: HashSet::new(),
+            repair_names: HashSet::new(),
+            installed_at: HashMap::new(),
             preferred_branches: HashSet::new(),
             installed_entries: installed.entries.clone(),
             repo_installed,
@@ -2195,10 +2201,46 @@ impl PortageDependencyProvider {
                 required_use: None,
             },
         );
+        self.installed_at
+            .entry(name_id)
+            .or_insert_with(|| (package.version.clone(), location.subslot));
         self.candidates.entry(name_id).or_default().push(sid);
         self.installed_solvables.insert(sid);
         self.convert_solvable(sid, deps);
         sid
+    }
+
+    /// Pubgrub's repair branch: the newest same-sub-slot version at or above
+    /// the installed one, else the oldest at or above it, else the newest.
+    /// `prefer_update` keeps the default newest-first order.
+    fn repair_pick(&self, name: NameId, matching: Vec<SolvableId>) -> Vec<SolvableId> {
+        if self.prefer_update || !self.repair_names.contains(&name) {
+            return matching;
+        }
+        let Some((installed, installed_subslot)) = self.installed_at.get(&name) else {
+            return matching;
+        };
+        let version = |sid: &SolvableId| &self.pool.resolve_solvable(*sid).cpv.version;
+        let newest_same_subslot = (*installed_subslot).and_then(|sub| {
+            matching
+                .iter()
+                .filter(|sid| {
+                    let candidate = self.pool.resolve_solvable(**sid);
+                    candidate.cpv.version >= *installed && candidate.subslot == Some(sub)
+                })
+                .max_by(|a, b| version(a).cmp(version(b)))
+        });
+        let oldest_at_least = matching
+            .iter()
+            .filter(|sid| version(sid) >= installed)
+            .min_by(|a, b| version(a).cmp(version(b)));
+        let newest = matching.iter().max_by(|a, b| version(a).cmp(version(b)));
+        newest_same_subslot
+            .or(oldest_at_least)
+            .or(newest)
+            .copied()
+            .into_iter()
+            .collect()
     }
 
     /// Newest first; at the same version the installed solvable wins so a
@@ -2687,6 +2729,25 @@ impl SolverTrait for PortageDependencyProvider {
     }
 
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError> {
+        self.resolve_with(targets, &[])
+    }
+
+    fn resolve_targets_with_repairs(
+        &mut self,
+        targets: &[TargetSpec],
+        repairs: &[TargetSpec],
+    ) -> Result<Plan, SolveError> {
+        self.resolve_with(targets, repairs)
+    }
+}
+
+impl PortageDependencyProvider {
+    /// Solve `targets` plus `repairs` in one joint solve.
+    fn resolve_with(
+        &mut self,
+        targets: &[TargetSpec],
+        repairs: &[TargetSpec],
+    ) -> Result<Plan, SolveError> {
         self.materialize_installed();
         self.refresh_cross();
         self.order_slot_unions();
@@ -2694,20 +2755,30 @@ impl SolverTrait for PortageDependencyProvider {
             .iter()
             .map(|target| self.intern_target(target))
             .collect();
-        self.target_names = requirements
+        let repair_requirements: Vec<ConditionalRequirement> = repairs
             .iter()
-            .flat_map(|req| match &req.requirement {
-                Requirement::Single(vs) => vec![*vs],
-                Requirement::Union(union) => self.pool.resolve_version_set_union(*union).to_vec(),
-            })
-            .map(|vs| self.pool.version_set_name(vs))
+            .map(|target| self.intern_target(target))
             .collect();
+        let names = |pool: &PortagePool, reqs: &[ConditionalRequirement]| -> HashSet<NameId> {
+            reqs.iter()
+                .flat_map(|req| match &req.requirement {
+                    Requirement::Single(vs) => vec![*vs],
+                    Requirement::Union(union) => pool.resolve_version_set_union(*union).to_vec(),
+                })
+                .map(|vs| pool.version_set_name(vs))
+                .collect()
+        };
+        self.repair_names = names(&self.pool, &repair_requirements);
+        self.target_names = names(&self.pool, &requirements);
+        self.target_names.extend(self.repair_names.iter().copied());
+        let mut all = requirements;
+        all.extend(repair_requirements);
         self.preferred_branches.clear();
-        let mut solution = self.solve_requirements(&requirements)?;
+        let mut solution = self.solve_requirements(&all)?;
         let in_graph = self.in_graph_branches(&solution);
         if !in_graph.is_empty() {
             self.preferred_branches.extend(in_graph);
-            match self.solve_requirements(&requirements) {
+            match self.solve_requirements(&all) {
                 Ok(next) => solution = next,
                 Err(_) => self.preferred_branches.clear(),
             }
@@ -3020,11 +3091,15 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
         version_set: VersionSetId,
         inverse: bool,
     ) -> Vec<SolvableId> {
-        candidates
+        let matching: Vec<SolvableId> = candidates
             .iter()
             .copied()
             .filter(|&sid| self.solvable_matches(sid, version_set) != inverse)
-            .collect()
+            .collect();
+        if inverse {
+            return matching;
+        }
+        self.repair_pick(self.pool.version_set_name(version_set), matching)
     }
 
     async fn get_dependencies(&self, solvable: SolvableId) -> Dependencies {

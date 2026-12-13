@@ -92,4 +92,19 @@ pub trait Solver {
     /// ceded USE decisions, USE-flag requirements, violations). On error the
     /// solver state is unchanged.
     fn resolve_targets(&mut self, targets: &[TargetSpec]) -> Result<Plan, SolveError>;
+
+    /// Solve `targets`, plus `repairs`: installed packages the plan must keep satisfied.
+    ///
+    /// A repair moves to the newest offered version keeping its installed sub-slot, else the
+    /// oldest at or above the installed one (else, and under prefer-update, the newest), and is
+    /// never reported as held back. The default keeps repairs satisfied as plain targets.
+    fn resolve_targets_with_repairs(
+        &mut self,
+        targets: &[TargetSpec],
+        repairs: &[TargetSpec],
+    ) -> Result<Plan, SolveError> {
+        let mut all = targets.to_vec();
+        all.extend_from_slice(repairs);
+        self.resolve_targets(&all)
+    }
 }
