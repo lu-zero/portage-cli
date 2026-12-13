@@ -424,6 +424,20 @@ fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
         ends[e] = Some((u, v));
     }
     let is_hard = |e: usize| matches!(result.edges[e].class, DepClass::Depend | DepClass::Bdepend);
+    // A cycle never leaves its strongly connected component, so every search below stays inside one.
+    let succ: Vec<Vec<usize>> = adj
+        .iter()
+        .map(|a| a.iter().map(|&(v, _)| v).collect())
+        .collect();
+    let comp = tarjan_scc(&succ);
+    let mut comp_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (e, end) in ends.iter().enumerate() {
+        if let Some((u, v)) = *end
+            && comp[u] == comp[v]
+        {
+            comp_edges[comp[u]].push(e);
+        }
+    }
 
     // `edges` arrives in plan order, so visit broken edges by install
     // position (class and flag only break exact position ties).
@@ -453,20 +467,21 @@ fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
 
     let mut splits = Vec::new();
     for &(dep, consumer, broken) in &broken {
-        let from_consumer = reachable(consumer, n, |u| adj[u].iter().map(|&(v, _)| v));
-        let to_dep = reachable(dep, n, |v| radj[v].iter().copied());
-        if !from_consumer[dep] {
+        let c = comp[dep];
+        if comp[consumer] != c {
             continue;
         }
+        let inside = |w: &usize| comp[*w] == c;
+        let from_consumer = reachable(consumer, n, |u| {
+            adj[u].iter().map(|&(v, _)| v).filter(inside)
+        });
+        let to_dep = reachable(dep, n, |v| radj[v].iter().copied().filter(inside));
         // Every edge on some path consumer ⇝ dep, plus the broken edge that
         // closes it.
-        let on_cycle: Vec<usize> = ends
+        let on_cycle: Vec<usize> = comp_edges[c]
             .iter()
-            .enumerate()
-            .filter_map(|(e, end)| {
-                let (u, v) = (*end)?;
-                (from_consumer[u] && to_dep[v]).then_some(e)
-            })
+            .copied()
+            .filter(|&e| ends[e].is_some_and(|(u, v)| from_consumer[u] && to_dep[v]))
             .collect();
         if !on_cycle.iter().any(|&e| is_hard(e)) {
             continue;
@@ -478,8 +493,23 @@ fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
             .collect();
         groups.sort_unstable_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
         groups.dedup();
+        // A flag only opens the cycle if its package sits on every consumer ⇝ dep path.
+        let idom = dominators(
+            consumer,
+            n,
+            |u| adj[u].iter().map(|&(v, _)| v).filter(inside),
+            |v| radj[v].iter().copied().filter(inside),
+        );
+        let mut on_every_path = vec![false; n];
+        let mut x = dep;
+        on_every_path[x] = true;
+        while x != consumer {
+            x = idom[x];
+            on_every_path[x] = true;
+        }
         let mut candidates: Vec<SplitCandidate> = groups
             .into_iter()
+            .filter(|&(node, _)| on_every_path[node])
             .filter_map(|(node, flag)| {
                 let dropped = |e: usize| {
                     ends[e].is_some_and(|(_, v)| v == node)
@@ -491,6 +521,7 @@ fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
                             .iter()
                             .filter(|&&(_, e)| !dropped(e))
                             .map(|&(v, _)| v)
+                            .filter(inside)
                     })[dep];
                 (!still_closed).then(|| SplitCandidate {
                     package: result.order[node].clone(),
@@ -509,6 +540,72 @@ fn cycle_splits(result: &InstallOrderResult) -> Vec<CycleSplit> {
         });
     }
     splits
+}
+
+/// Immediate dominator of every node reachable from `root` (`root` for itself, `usize::MAX` when unreachable)
+///
+/// Cooper, Harvey and Kennedy's iterative algorithm over reverse postorder.
+fn dominators<I, J>(
+    root: usize,
+    n: usize,
+    succ: impl Fn(usize) -> I,
+    pred: impl Fn(usize) -> J,
+) -> Vec<usize>
+where
+    I: Iterator<Item = usize>,
+    J: Iterator<Item = usize>,
+{
+    let mut post = vec![usize::MAX; n];
+    let mut order = Vec::new();
+    let mut visited = vec![false; n];
+    visited[root] = true;
+    let mut stack = vec![(root, succ(root))];
+    while let Some((node, children)) = stack.last_mut() {
+        let node = *node;
+        match children.find(|&c| !visited[c]) {
+            Some(child) => {
+                visited[child] = true;
+                stack.push((child, succ(child)));
+            }
+            None => {
+                post[node] = order.len();
+                order.push(node);
+                stack.pop();
+            }
+        }
+    }
+    let mut idom = vec![usize::MAX; n];
+    idom[root] = root;
+    let intersect = |idom: &[usize], mut a: usize, mut b: usize| {
+        while a != b {
+            while post[a] < post[b] {
+                a = idom[a];
+            }
+            while post[b] < post[a] {
+                b = idom[b];
+            }
+        }
+        a
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &node in order.iter().rev().filter(|&&v| v != root) {
+            let mut next = usize::MAX;
+            for p in pred(node).filter(|&p| idom[p] != usize::MAX) {
+                next = if next == usize::MAX {
+                    p
+                } else {
+                    intersect(&idom, p, next)
+                };
+            }
+            if next != usize::MAX && idom[node] != next {
+                idom[node] = next;
+                changed = true;
+            }
+        }
+    }
+    idom
 }
 
 /// Component id of every node; `succ[node]` lists nodes that come after it.
@@ -659,5 +756,35 @@ mod tests {
         assert_eq!(forward.len(), 2);
         assert_eq!(forward[0].broken.from.cpn.package.as_str(), "a");
         assert_eq!(format!("{forward:?}"), format!("{backward:?}"));
+    }
+
+    #[test]
+    fn a_flag_on_one_of_two_paths_does_not_split_the_cycle() {
+        let (c, p, q, d) = (node("c"), node("p"), node("q"), node("d"));
+        let gated = DepEdge {
+            via_use_flag: Some(Interned::intern("y")),
+            ..edge(&p, &c, DepClass::Depend)
+        };
+        let mut edges = vec![
+            edge(&c, &d, DepClass::Depend),
+            gated,
+            edge(&d, &p, DepClass::Rdepend),
+        ];
+        let result = |edges: Vec<DepEdge>| InstallOrderResult {
+            order: vec![c.clone(), p.clone(), q.clone(), d.clone()],
+            edges,
+            cycle_splits: Vec::new(),
+        };
+
+        let one_path = cycle_splits(&result(edges.clone()));
+        assert_eq!(one_path.len(), 1);
+        assert_eq!(one_path[0].candidates.len(), 1, "{one_path:?}");
+        assert_eq!(one_path[0].candidates[0].package, p);
+
+        edges.push(edge(&q, &c, DepClass::Rdepend));
+        edges.push(edge(&d, &q, DepClass::Rdepend));
+        let two_paths = cycle_splits(&result(edges));
+        assert_eq!(two_paths.len(), 1);
+        assert!(two_paths[0].candidates.is_empty(), "{two_paths:?}");
     }
 }
