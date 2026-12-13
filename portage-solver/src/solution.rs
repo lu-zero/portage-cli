@@ -6,7 +6,7 @@
 //! algorithm produced them.
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Operator, Version};
+use portage_atom::{Cpn, Dep, Operator, Version};
 use thiserror::Error;
 
 /// Where a real package instance is merged — host `BROOT`, the shared
@@ -254,25 +254,74 @@ pub struct UseFlagRequirement {
     pub required_by: Vec<String>,
 }
 
+/// One package satisfied by a blocker's atom after the plan
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockerVictim {
+    /// The package satisfying the blocker atom
+    pub package: SelectedPackage,
+    /// `true`: an installed package the plan retains (a removal candidate);
+    /// `false`: a solution member (a hard conflict regardless of strength)
+    pub retained_installed: bool,
+}
+
+/// One blocker atom satisfied by at least one package present after the plan
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockerHit {
+    /// The package declaring the blocker
+    pub owner: SelectedPackage,
+    /// `true` when the owner is a retained installed package, not a solution
+    /// member
+    pub owner_installed: bool,
+    /// The blocker atom; its `blocker` field carries the weak/strong strength
+    pub atom: Dep,
+    /// Every package the atom matched, post-plan
+    pub victims: Vec<BlockerVictim>,
+}
+
+impl std::fmt::Display for BlockerHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} blocks {}", self.owner, self.atom)
+    }
+}
+
+/// A root target held back below its newest visible version
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldBackTarget {
+    /// The held-back root target
+    pub package: SelectedPackage,
+    /// The version the solver actually selected
+    pub selected: Version,
+    /// The newest version visible to the solver, regardless of constraints
+    pub newest: Version,
+    /// Best effort: the edge on `newest` the solution violates
+    pub blocked_by: Option<(SelectedPackage, Version)>,
+}
+
+impl std::fmt::Display for HeldBackTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} held back at {} (newest {})",
+            self.package, self.selected, self.newest
+        )
+    }
+}
+
 /// A post-solve advisory violation (reported after the plan, as portage does)
 #[derive(Clone, Debug, Error)]
 pub enum Violation {
     /// A blocker (`!foo` / `!!foo`) conflict
-    #[error("{strength} blocker conflict: {pkg} blocks {blocker}")]
-    Blocker {
-        /// The package declaring the blocker
-        pkg: String,
-        /// The blocker atom string
-        blocker: String,
-        /// `"weak"` for `!`, `"strong"` for `!!`
-        strength: &'static str,
-    },
+    #[error("blocker conflict: {0}")]
+    Blocker(BlockerHit),
     /// A USE-dep constraint (`[flag]` etc.) was violated
     #[error("USE-dep conflict: {0}: {1}")]
     UseDep(String, String),
     /// A `::repo` constraint was violated
     #[error("repo constraint conflict: {0}: {1}")]
     Repo(String, String),
+    /// A root target stayed below its newest visible version
+    #[error("target held back: {0}")]
+    HeldBack(HeldBackTarget),
 }
 
 /// The full result of a resolve: the plan plus the solver's advisory output,

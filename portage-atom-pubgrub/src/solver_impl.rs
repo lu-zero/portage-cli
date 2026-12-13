@@ -13,9 +13,10 @@
 //! their plain `Cpn`/[`SelectedPackage`] counterparts.
 
 use portage_solver::{
-    CededFlag, DepEdge, DroppedDep, InstalledPackage as SolverInstalled, Plan, SelectedPackage,
-    Selection, SelectionFacts, SolveError, Solver, TargetSpec, UseDep, UseFlagRequirement,
-    Violation, install_order,
+    BlockerHit as SharedBlockerHit, BlockerVictim as SharedBlockerVictim, CededFlag, DepEdge,
+    DroppedDep, HeldBackTarget as SharedHeldBackTarget, InstalledPackage as SolverInstalled, Plan,
+    SelectedPackage, Selection, SelectionFacts, SolveError, Solver, TargetSpec, UseDep,
+    UseFlagRequirement, Violation, install_order,
 };
 use pubgrub::PubGrubError;
 
@@ -137,18 +138,26 @@ impl PortageDependencyProvider {
             PortageDependencyProvider::resolve_with_repairs(self, pg_targets, pg_repairs)
                 .map_err(map_error)?;
 
-        // Advisory violations: blockers + repo constraints (USE-dep surfacing is
-        // the consumer's separate autounmask path, not a violation here).
+        // Advisory violations: structured blockers, repo constraints, and
+        // held-back root targets (USE-dep surfacing is the consumer's separate
+        // autounmask path, not a violation here). Branch-gated blockers stay
+        // out of the shared report.
         let mut violations: Vec<Violation> = self
-            .check_blockers(&solution)
+            .check_blockers_detailed(&solution)
             .into_iter()
-            .chain(self.check_branch_blockers(&solution))
-            .map(map_violation)
+            .filter_map(map_blocker_hit)
+            .map(Violation::Blocker)
             .collect();
         violations.extend(
             self.check_repo_constraints(&solution)
                 .into_iter()
-                .map(map_violation),
+                .filter_map(map_violation),
+        );
+        violations.extend(
+            self.check_held_back_targets(&solution)
+                .into_iter()
+                .filter_map(map_held_back)
+                .map(Violation::HeldBack),
         );
 
         let entries: Vec<(SelectedPackage, SelectionFacts)> = solution
@@ -324,20 +333,46 @@ fn map_installed_policy(policy: portage_solver::InstalledPolicy) -> InstalledPol
 }
 
 /// Map a PubGrub advisory [`PgError`] into the solver-agnostic [`Violation`]
-fn map_violation(error: PgError) -> Violation {
+///
+/// Blockers take the structured [`SharedBlockerHit`] path instead, so the
+/// flattened `BlockerConflict` strings are dropped here.
+fn map_violation(error: PgError) -> Option<Violation> {
     match error {
-        PgError::BlockerConflict {
-            pkg,
-            blocker,
-            strength,
-        } => Violation::Blocker {
-            pkg,
-            blocker,
-            strength,
-        },
-        PgError::UseDepConflict(a, b) => Violation::UseDep(a, b),
-        PgError::RepoConstraintConflict(a, b) => Violation::Repo(a, b),
+        PgError::BlockerConflict { .. } => None,
+        PgError::UseDepConflict(a, b) => Some(Violation::UseDep(a, b)),
+        PgError::RepoConstraintConflict(a, b) => Some(Violation::Repo(a, b)),
     }
+}
+
+/// Map a structured PubGrub blocker hit onto the shared twin
+fn map_blocker_hit(hit: crate::BlockerHit) -> Option<SharedBlockerHit> {
+    Some(SharedBlockerHit {
+        owner: to_selected(&hit.owner, &hit.owner_version)?,
+        owner_installed: hit.owner_installed,
+        atom: hit.atom,
+        victims: hit
+            .victims
+            .into_iter()
+            .filter_map(|victim| {
+                Some(SharedBlockerVictim {
+                    package: to_selected(&victim.package, &victim.version)?,
+                    retained_installed: victim.retained_installed,
+                })
+            })
+            .collect(),
+    })
+}
+
+/// Map a PubGrub held-back target onto the shared twin
+fn map_held_back(target: crate::HeldBackTarget) -> Option<SharedHeldBackTarget> {
+    Some(SharedHeldBackTarget {
+        package: to_selected(&target.package, &target.selected)?,
+        selected: target.selected,
+        newest: target.newest,
+        blocked_by: target
+            .blocked_by
+            .and_then(|(pkg, ver)| Some((to_selected(&pkg, &ver)?, ver))),
+    })
 }
 
 fn map_error(error: PubGrubError<PortageDependencyProvider>) -> SolveError {
@@ -411,82 +446,6 @@ mod tests {
             matches!((oi, ri), (Some(o), Some(r)) if o < r),
             "openssl installs before rust: {order:?}"
         );
-    }
-
-    // A blocker inside a `||` branch is reported only when the solver selected
-    // that branch: the branch virtual is stripped from the plan, so the gate is
-    // read back from the provider's selected virtuals.
-    #[test]
-    fn solver_trait_reports_blockers_from_the_selected_any_of_branch() {
-        let slot0 = Some(Interned::intern("0"));
-        let any_of = || {
-            DepEntry::AnyOf(vec![
-                DepEntry::Atom(portage_atom::Dep::parse("dev-libs/b").unwrap()),
-                DepEntry::AllOf(vec![
-                    DepEntry::Atom(portage_atom::Dep::parse("dev-libs/d").unwrap()),
-                    DepEntry::Atom(portage_atom::Dep::parse("!app-misc/c").unwrap()),
-                ]),
-            ])
-        };
-        let repo = |with_b: bool| {
-            let mut repo = InMemoryRepository::new();
-            if with_b {
-                repo.add_version(
-                    Cpv::parse("dev-libs/b-1.0").unwrap(),
-                    slot0,
-                    None,
-                    deps("", ""),
-                );
-            }
-            repo.add_version(
-                Cpv::parse("dev-libs/d-1.0").unwrap(),
-                slot0,
-                None,
-                deps("", ""),
-            );
-            repo.add_version(
-                Cpv::parse("app-misc/c-1.0").unwrap(),
-                slot0,
-                None,
-                deps("", ""),
-            );
-            repo.add_version(
-                Cpv::parse("app-misc/a-1.0").unwrap(),
-                slot0,
-                None,
-                PackageDeps::new(
-                    Vec::<DepEntry>::new(),
-                    vec![any_of()],
-                    Vec::<DepEntry>::new(),
-                    Vec::<DepEntry>::new(),
-                    Vec::<DepEntry>::new(),
-                ),
-            );
-            repo
-        };
-        let targets = [
-            TargetSpec::any_in(Cpn::parse("app-misc/a").unwrap(), None),
-            TargetSpec::any_in(Cpn::parse("app-misc/c").unwrap(), None),
-        ];
-
-        // Both branches available: the first-listed `b` wins, so the `!c`
-        // blocker in the other branch is not active.
-        let mut provider = PortageDependencyProvider::new(repo(true));
-        let plan = Solver::resolve_targets(&mut provider, &targets).unwrap();
-        assert!(plan.violations.is_empty(), "{:?}", plan.violations);
-
-        // Only the blocking branch is satisfiable: it is selected and the
-        // blocker fires, attributed to the real owner package.
-        let mut provider = PortageDependencyProvider::new(repo(false));
-        let plan = Solver::resolve_targets(&mut provider, &targets).unwrap();
-        assert_eq!(plan.violations.len(), 1, "{:?}", plan.violations);
-        match &plan.violations[0] {
-            Violation::Blocker { pkg, blocker, .. } => {
-                assert_eq!(pkg, "app-misc/a:0-1.0");
-                assert_eq!(blocker, "!app-misc/c");
-            }
-            other => panic!("unexpected violation: {other:?}"),
-        }
     }
 
     // Cross config + resolve driven entirely through the `Solver` trait:

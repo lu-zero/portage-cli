@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::interner::Interned;
-use portage_atom::{Cpn, Cpv, Dep, DepEntry, Version};
+use portage_atom::{Blocker, Cpn, Cpv, Dep, DepEntry, Version};
 use resolvo::{DenseIndex, Problem, Solver, VersionSetId};
 
 use crate::{
@@ -405,16 +405,18 @@ fn blocker_violations_are_advisory() {
     assert!(
         violations.iter().any(|v| matches!(
             v,
-            portage_solver::Violation::Blocker { strength: "weak(!)", blocker, .. }
-                if blocker.contains("dev-lib/bar")
+            portage_solver::Violation::Blocker(hit)
+                if hit.atom.blocker == Some(Blocker::Weak)
+                    && hit.atom.to_string().contains("dev-lib/bar")
         )),
         "{violations:?}"
     );
     assert!(
         violations.iter().any(|v| matches!(
             v,
-            portage_solver::Violation::Blocker { strength: "strong(!!)", blocker, .. }
-                if blocker.contains("dev-lib/baz")
+            portage_solver::Violation::Blocker(hit)
+                if hit.atom.blocker == Some(Blocker::Strong)
+                    && hit.atom.to_string().contains("dev-lib/baz")
         )),
         "{violations:?}"
     );

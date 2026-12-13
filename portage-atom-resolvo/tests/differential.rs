@@ -29,6 +29,7 @@ struct Pkg {
     required_use: Option<RequiredUse>,
     needs_unmask: bool,
     live: bool,
+    repo: Option<portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>>,
     iuse_defaults: HashMap<
         portage_atom::interner::Interned<portage_atom::interner::DefaultInterner>,
         IUseDefault,
@@ -45,6 +46,7 @@ fn pkg(cpv: &str, slot: &str) -> Pkg {
         required_use: None,
         needs_unmask: false,
         live: false,
+        repo: None,
         iuse_defaults: HashMap::new(),
     }
 }
@@ -103,6 +105,11 @@ impl Pkg {
 
     fn live(mut self) -> Self {
         self.live = true;
+        self
+    }
+
+    fn repo(mut self, repo: &str) -> Self {
+        self.repo = Some(repo.into());
         self
     }
 }
@@ -368,7 +375,7 @@ impl Scenario {
                 VersionFacts {
                     slot: pkg.slot,
                     subslot: pkg.subslot,
-                    repo: None,
+                    repo: pkg.repo,
                     iuse: pkg.iuse.clone(),
                     iuse_defaults: pkg.iuse_defaults.clone(),
                     deps: pkg.deps.clone(),
@@ -430,7 +437,7 @@ impl Scenario {
             Some(pkg) => VersionFacts {
                 slot: pkg.slot,
                 subslot: pkg.subslot,
-                repo: None,
+                repo: pkg.repo,
                 iuse: pkg.iuse.clone(),
                 iuse_defaults: pkg.iuse_defaults.clone(),
                 deps: pkg.deps.clone(),
@@ -612,17 +619,60 @@ fn keys_with_root(plan: &Plan) -> BTreeSet<OrderKey> {
         .collect()
 }
 
-/// The plan's blocker violations as `(owner, atom, strength)`, sorted.
-fn blocker_violations(plan: &Plan) -> Vec<(String, String, &'static str)> {
+/// The plan's blocker violations as
+/// `(owner, atom, owner_installed, sorted victims)`, sorted.
+type BlockerKey = (String, String, bool, Vec<(String, bool)>);
+
+fn blocker_violations(plan: &Plan) -> Vec<BlockerKey> {
     let mut out: Vec<_> = plan
         .violations
         .iter()
         .filter_map(|v| match v {
-            Violation::Blocker {
-                pkg,
-                blocker,
-                strength,
-            } => Some((pkg.clone(), blocker.clone(), *strength)),
+            Violation::Blocker(hit) => {
+                let mut victims: Vec<(String, bool)> = hit
+                    .victims
+                    .iter()
+                    .map(|victim| (victim.package.to_string(), victim.retained_installed))
+                    .collect();
+                victims.sort();
+                Some((
+                    hit.owner.to_string(),
+                    hit.atom.to_string(),
+                    hit.owner_installed,
+                    victims,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A held-back target flattened for comparison.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct HeldBackKey {
+    package: String,
+    selected: String,
+    newest: String,
+    blocked_by: Option<(String, String)>,
+}
+
+/// The plan's held-back targets, sorted.
+fn held_back(plan: &Plan) -> Vec<HeldBackKey> {
+    let mut out: Vec<_> = plan
+        .violations
+        .iter()
+        .filter_map(|v| match v {
+            Violation::HeldBack(hit) => Some(HeldBackKey {
+                package: hit.package.to_string(),
+                selected: hit.selected.to_string(),
+                newest: hit.newest.to_string(),
+                blocked_by: hit
+                    .blocked_by
+                    .as_ref()
+                    .map(|(pkg, ver)| (pkg.to_string(), ver.to_string())),
+            }),
             _ => None,
         })
         .collect();
@@ -1021,9 +1071,9 @@ fn differential_blockers_in_fixed_use_branches() {
 
 #[test]
 fn differential_blockers_in_ceded_use_branch() {
-    // Ceded with prefer off, but REQUIRED_USE forces it on: the blocker must
-    // fire, and the decision is read back from the plan (c is pulled only
-    // when ssl is on).
+    // Ceded with prefer off, but REQUIRED_USE forces it on: the decision is
+    // read back from the plan (c is pulled only when ssl is on). The blocker
+    // sits in a USE branch, so the shared report leaves it out.
     Scenario::new("blocker under a ceded flag the solver turns on")
         .package(
             pkg("app-misc/a-1.0", "0")
@@ -1040,7 +1090,7 @@ fn differential_blockers_in_ceded_use_branch() {
         .cede("ssl", false)
         .target(any("app-misc/a"))
         .target(any("app-misc/b"))
-        .expect_blocker_violations(1)
+        .expect_blocker_violations(0)
         .run();
 
     Scenario::new("blocker under a ceded flag left off")
@@ -2699,4 +2749,74 @@ fn differential_installed_only_version_is_flagged() {
         .find(|s| s.package.cpn.package == "tree")
         .expect("tree selected");
     assert!(tree.facts.installed_only);
+}
+
+#[test]
+fn differential_blocker_against_a_retained_installed_package() {
+    // The blocker's victim is installed but not pulled into the solve, so it
+    // stays after the plan: a removal candidate, not a solution member.
+    Scenario::new("blocker against a retained installed package")
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("!app-misc/b")]))
+        .installed("app-misc/b-1.0", "0", InstalledPolicy::Favor)
+        .target(any("app-misc/a"))
+        .expect_blocker_violations(1)
+        .run();
+}
+
+#[test]
+fn differential_held_back_target_names_the_blocking_edge() {
+    let scenario = Scenario::new("held back target names the blocking edge")
+        .package(pkg("app-misc/foo-1.0", "0"))
+        .package(pkg("app-misc/foo-2.0", "0").rdepend(vec![dep(">=dev-libs/bar-2")]))
+        .package(pkg("dev-libs/bar-1.0", "0"))
+        .package(pkg("dev-libs/bar-2.0", "0"))
+        .target(any("app-misc/foo"))
+        .target(target("dev-libs/bar", Operator::Equal, "1.0"));
+    scenario.run();
+    let expected = vec![HeldBackKey {
+        package: "app-misc/foo-1.0:0".to_string(),
+        selected: "1.0".to_string(),
+        newest: "2.0".to_string(),
+        blocked_by: Some(("dev-libs/bar-1.0:0".to_string(), "1.0".to_string())),
+    }];
+    assert_eq!(held_back(&scenario.pubgrub().unwrap()), expected);
+    assert_eq!(held_back(&scenario.resolvo().unwrap()), expected);
+}
+
+#[test]
+fn differential_repo_constraint_is_advisory_in_pubgrub_and_hard_in_resolvo() {
+    // Documented divergence: pubgrub's solver does not model `::repo`, so it
+    // picks the newest candidate and reports the conflict; resolvo treats the
+    // repo pin as a hard candidate constraint and picks the right repo.
+    let scenario = Scenario::new("::repo constraint")
+        .package(pkg("dev-libs/b-1.0", "0").repo("repo1"))
+        .package(pkg("dev-libs/b-2.0", "0").repo("repo2"))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![dep("dev-libs/b::repo1")]))
+        .target(any("app-misc/a"))
+        .expect_divergence("pubgrub reports the ::repo conflict, resolvo enforces it");
+    scenario.run();
+    let pubgrub = scenario.pubgrub().unwrap();
+    assert!(
+        pubgrub
+            .selected
+            .iter()
+            .any(|s| s.package.version.to_string() == "2.0"),
+        "{pubgrub:?}"
+    );
+    assert!(
+        pubgrub
+            .violations
+            .iter()
+            .any(|v| matches!(v, Violation::Repo(..))),
+        "{pubgrub:?}"
+    );
+    let resolvo = scenario.resolvo().unwrap();
+    assert!(
+        resolvo
+            .selected
+            .iter()
+            .any(|s| s.package.version.to_string() == "1.0"),
+        "{resolvo:?}"
+    );
+    assert!(resolvo.violations.is_empty(), "{resolvo:?}");
 }

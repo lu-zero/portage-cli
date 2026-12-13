@@ -42,9 +42,9 @@ pub use facts::{
 pub use order::{CycleSplit, InstallOrderResult, SplitCandidate, install_order};
 pub use required_use::RequiredUse;
 pub use solution::{
-    CededFlag, DepEdge, DroppedDep, InstalledPackage, InstalledPolicy, MergeRoot, Plan,
-    SelectedPackage, Selection, SelectionFacts, SlotOperatorBinding, SolveError, TargetSpec,
-    UseFlagRequirement, Violation,
+    BlockerHit, BlockerVictim, CededFlag, DepEdge, DroppedDep, HeldBackTarget, InstalledPackage,
+    InstalledPolicy, MergeRoot, Plan, SelectedPackage, Selection, SelectionFacts,
+    SlotOperatorBinding, SolveError, TargetSpec, UseFlagRequirement, Violation,
 };
 pub use solver::Solver;
 pub use use_config::{

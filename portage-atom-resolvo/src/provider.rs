@@ -14,10 +14,11 @@ use portage_atom::{
     UseDepKind, Version,
 };
 use portage_solver::{
-    CededFlag, DepClass, DroppedDep, InstalledPackage, InstalledPolicy, InstalledVersion,
-    MergeRoot, PackageDeps, PackageRepository, Plan, RequiredUse, SelectedPackage, Selection,
-    SelectionFacts, SlotOperatorBinding, SolveError, Solver as SolverTrait, TargetSpec, UseConfig,
-    UseFlagRequirement, UseFlagState, VersionFacts, Violation,
+    BlockerHit, BlockerVictim, CededFlag, DepClass, DroppedDep, HeldBackTarget, InstalledPackage,
+    InstalledPolicy, InstalledVersion, MergeRoot, PackageDeps, PackageRepository, Plan,
+    RequiredUse, SelectedPackage, Selection, SelectionFacts, SlotOperatorBinding, SolveError,
+    Solver as SolverTrait, TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, VersionFacts,
+    Violation,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, DenseIndex, Dependencies,
@@ -1769,8 +1770,10 @@ impl PortageDependencyProvider {
                 cpn: meta.cpv.cpn,
                 version: &meta.cpv.version,
                 slot: meta.slot,
+                merge_root: self.pool.name_root(self.pool.solvable_name(sid)),
                 desired_use: Some(&meta.desired_use),
                 active_use: &[],
+                retained_installed: false,
             });
         }
         for entry in &retained {
@@ -1778,22 +1781,25 @@ impl PortageDependencyProvider {
                 cpn: entry.package.cpn,
                 version: &entry.package.version,
                 slot: entry.package.slot,
+                merge_root: MergeRoot::Target,
                 desired_use: None,
                 active_use: &entry.package.active_use,
+                retained_installed: true,
             });
         }
 
         let mut violations = Vec::new();
-        let mut seen = HashSet::new();
         for &sid in solution {
             let meta = self.pool.resolve_solvable(sid);
             let owner = Owner {
                 cpn: meta.cpv.cpn,
                 version: &meta.cpv.version,
                 slot: meta.slot,
+                merge_root: self.pool.name_root(self.pool.solvable_name(sid)),
+                installed: false,
             };
-            for blocker in self.active_blockers(sid, solution) {
-                push_blocker(&mut violations, &mut seen, &owner, blocker, &present);
+            for blocker in self.active_blockers(sid) {
+                push_blocker(&mut violations, &owner, blocker, &present);
             }
         }
         for entry in &retained {
@@ -1801,46 +1807,30 @@ impl PortageDependencyProvider {
                 cpn: entry.package.cpn,
                 version: &entry.package.version,
                 slot: entry.package.slot,
+                merge_root: MergeRoot::Target,
+                installed: true,
             };
             for blocker in &entry.package.blockers {
-                push_blocker(&mut violations, &mut seen, &owner, blocker, &present);
+                push_blocker(&mut violations, &owner, blocker, &present);
             }
         }
         violations
     }
 
-    /// Blockers of `owner` whose branch gates the solution satisfies.
-    fn active_blockers(&self, owner: SolvableId, solution: &[SolvableId]) -> Vec<&Dep> {
+    /// Ungated blockers of `owner`.
+    ///
+    /// Branch-gated ones (inside a USE / `||` / `^^` branch) stay out of the
+    /// shared report, matching pubgrub's `check_blockers_detailed`; the
+    /// concrete providers still report them separately.
+    fn active_blockers(&self, owner: SolvableId) -> Vec<&Dep> {
         let Some(gated) = self.branch_blockers.get(&owner) else {
             return Vec::new();
         };
         gated
             .iter()
-            .filter(|gb| {
-                gb.gates
-                    .iter()
-                    .all(|&vs| self.version_set_satisfied(vs, solution))
-            })
+            .filter(|gb| gb.gates.is_empty())
             .map(|gb| &gb.blocker)
             .collect()
-    }
-
-    /// Whether some solvable in `solution` matches `version_set`.
-    fn version_set_satisfied(&self, version_set: VersionSetId, solution: &[SolvableId]) -> bool {
-        let name = self.pool.version_set_name(version_set);
-        let constraint = self.pool.resolve_version_set(version_set);
-        solution.iter().any(|&sid| {
-            if self.pool.solvable_name(sid) != name {
-                return false;
-            }
-            let meta = self.pool.resolve_solvable(sid);
-            version_matches(
-                &meta.cpv.version,
-                &constraint.operator,
-                constraint.glob,
-                &constraint.version,
-            ) && slot_matches(meta, constraint)
-        })
     }
 
     /// The resolvo condition that holds when `flag` is enabled for `cpn`, if
@@ -2637,6 +2627,111 @@ impl PortageDependencyProvider {
             .max()
     }
 
+    /// Root targets that landed below their newest visible version.
+    ///
+    /// Mirrors pubgrub's `check_held_back_targets`: repair targets, and an
+    /// installed target kept by a selective resolve or a lock, are not held
+    /// back; `blocked_by` is best effort.
+    fn held_back_targets(
+        &self,
+        requirements: &[ConditionalRequirement],
+        solution: &[SolvableId],
+    ) -> Vec<HeldBackTarget> {
+        let mut out = Vec::new();
+        for requirement in requirements {
+            let sets: Vec<VersionSetId> = match &requirement.requirement {
+                Requirement::Single(vs) => vec![*vs],
+                Requirement::Union(union) => self.pool.resolve_version_set_union(*union).to_vec(),
+            };
+            for vs in sets {
+                let name = self.pool.version_set_name(vs);
+                if self.repair_names.contains(&name) {
+                    continue;
+                }
+                let Some(&selected_sid) = solution.iter().find(|&&sid| {
+                    self.pool.solvable_name(sid) == name && self.solvable_matches(sid, vs)
+                }) else {
+                    continue;
+                };
+                let selected_version = &self.pool.resolve_solvable(selected_sid).cpv.version;
+                let newest = self
+                    .candidates
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .filter(|&&sid| {
+                        let candidate = self.pool.resolve_solvable(sid);
+                        !candidate.installed_only
+                            && !candidate.needs_unmask
+                            && self.solvable_matches(sid, vs)
+                    })
+                    .max_by(|a, b| {
+                        self.pool
+                            .resolve_solvable(**a)
+                            .cpv
+                            .version
+                            .cmp(&self.pool.resolve_solvable(**b).cpv.version)
+                    })
+                    .map(|&sid| (self.pool.resolve_solvable(sid).cpv.version.clone(), sid));
+                let Some((newest_version, newest_sid)) = newest else {
+                    continue;
+                };
+                if newest_version <= *selected_version {
+                    continue;
+                }
+                if self.installed_at.get(&name).is_some_and(|(installed, _)| {
+                    installed == selected_version
+                        && (self.selective_no_update || self.locked.contains_key(&name))
+                }) {
+                    continue;
+                }
+                let Some(package) = self.selected(selected_sid) else {
+                    continue;
+                };
+                out.push(HeldBackTarget {
+                    package,
+                    selected: selected_version.clone(),
+                    newest: newest_version,
+                    blocked_by: self.blocked_by(newest_sid, solution),
+                });
+            }
+        }
+        out
+    }
+
+    /// Best effort: a dependency of `newest` whose solved version its
+    /// version set rejects.
+    fn blocked_by(
+        &self,
+        newest: SolvableId,
+        solution: &[SolvableId],
+    ) -> Option<(SelectedPackage, Version)> {
+        for requirement in &self.dependencies.get(&newest)?.requirements {
+            let sets: Vec<VersionSetId> = match &requirement.requirement {
+                Requirement::Single(vs) => vec![*vs],
+                Requirement::Union(union) => self.pool.resolve_version_set_union(*union).to_vec(),
+            };
+            let Some(&first) = sets.first() else {
+                continue;
+            };
+            let name = self.pool.version_set_name(first);
+            let Some(&dep_sid) = solution
+                .iter()
+                .find(|&&sid| self.pool.solvable_name(sid) == name)
+            else {
+                continue;
+            };
+            if sets.iter().all(|vs| !self.solvable_matches(dep_sid, *vs)) {
+                let package = self.selected(dep_sid)?;
+                return Some((
+                    package,
+                    self.pool.resolve_solvable(dep_sid).cpv.version.clone(),
+                ));
+            }
+        }
+        None
+    }
+
     fn solve_requirements(
         &self,
         requirements: &[ConditionalRequirement],
@@ -2984,7 +3079,12 @@ impl PortageDependencyProvider {
             .filter(|&sid| self.selected(sid).is_some())
             .collect();
         let use_flag_requirements = self.compute_use_flag_requirements(&real_selected, &decided);
-        let violations = self.blocker_violations(&solution);
+        let mut violations = self.blocker_violations(&solution);
+        violations.extend(
+            self.held_back_targets(&all, &solution)
+                .into_iter()
+                .map(Violation::HeldBack),
+        );
         Ok(Plan {
             selected: selections,
             graph,
@@ -3518,8 +3618,11 @@ struct Present<'a> {
     cpn: Cpn,
     version: &'a Version,
     slot: Option<Interned<DefaultInterner>>,
+    merge_root: MergeRoot,
     desired_use: Option<&'a UseConfig>,
     active_use: &'a [Interned<DefaultInterner>],
+    /// An installed package the plan retains rather than a solution member
+    retained_installed: bool,
 }
 
 impl Present<'_> {
@@ -3538,6 +3641,8 @@ struct Owner<'a> {
     cpn: Cpn,
     version: &'a Version,
     slot: Option<Interned<DefaultInterner>>,
+    merge_root: MergeRoot,
+    installed: bool,
 }
 
 /// Whether `blocker` matches a package present after the plan.
@@ -3573,37 +3678,47 @@ fn blocker_matches(blocker: &Dep, present: &Present<'_>) -> bool {
     }
 }
 
-/// Record one blocker hit, deduplicated on `(owner, atom)`.
+/// Record one blocker hit with its victim identities.
 fn push_blocker(
     violations: &mut Vec<Violation>,
-    seen: &mut HashSet<(String, String)>,
     owner: &Owner<'_>,
     blocker: &Dep,
     present: &[Present<'_>],
 ) {
     let strong = blocker.blocker == Some(Blocker::Strong);
-    let hit = present.iter().any(|candidate| {
-        let is_self = !strong
-            && candidate.cpn == owner.cpn
-            && candidate.version == owner.version
-            && candidate.slot == owner.slot;
-        !is_self && blocker_matches(blocker, candidate)
-    });
-    if !hit {
+    let victims: Vec<BlockerVictim> = present
+        .iter()
+        .filter(|candidate| {
+            let is_self = !strong
+                && candidate.cpn == owner.cpn
+                && candidate.version == owner.version
+                && candidate.slot == owner.slot;
+            !is_self && blocker_matches(blocker, candidate)
+        })
+        .map(|candidate| BlockerVictim {
+            package: SelectedPackage {
+                cpn: candidate.cpn,
+                version: candidate.version.clone(),
+                slot: candidate.slot,
+                merge_root: candidate.merge_root,
+            },
+            retained_installed: candidate.retained_installed,
+        })
+        .collect();
+    if victims.is_empty() {
         return;
     }
-    let pkg = match owner.slot {
-        Some(slot) => format!("{}:{}-{}", owner.cpn, slot, owner.version),
-        None => format!("{}-{}", owner.cpn, owner.version),
-    };
-    let atom = blocker.to_string();
-    if seen.insert((pkg.clone(), atom.clone())) {
-        violations.push(Violation::Blocker {
-            pkg,
-            blocker: atom,
-            strength: if strong { "strong(!!)" } else { "weak(!)" },
-        });
-    }
+    violations.push(Violation::Blocker(BlockerHit {
+        owner: SelectedPackage {
+            cpn: owner.cpn,
+            version: owner.version.clone(),
+            slot: owner.slot,
+            merge_root: owner.merge_root,
+        },
+        owner_installed: owner.installed,
+        atom: blocker.clone(),
+        victims,
+    }));
 }
 
 /// Check whether a dependency atom matches a concrete package version
