@@ -187,8 +187,7 @@ impl PortageDependencyProvider {
             graph,
             install_order: ordered.order,
             dropped_deps: self
-                .dropped_deps()
-                .iter()
+                .dropped_deps_of(&solution)
                 .filter(|d| !d.package.is_virtual())
                 .map(|d| {
                     let mut alternatives: Vec<_> = d

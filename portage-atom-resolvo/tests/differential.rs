@@ -1409,12 +1409,12 @@ fn differential_or_branch_unknown_is_dropped() {
     scenario.run();
     for plan in [scenario.pubgrub().unwrap(), scenario.resolvo().unwrap()] {
         assert!(plan.selected.iter().any(|s| s.package.cpn.package == "b"));
-        let dropped = plan
-            .dropped_deps
-            .iter()
-            .find(|d| d.cpn == cpn("dev-libs/a"))
-            .expect("a is reported as dropped");
-        assert_eq!(dropped.alternatives, vec![cpn("dev-libs/b")]);
+        // `a` has an available sibling, so it is not a genuine drop.
+        assert!(
+            !plan.dropped_deps.iter().any(|d| d.cpn == cpn("dev-libs/a")),
+            "{:?}",
+            plan.dropped_deps
+        );
     }
 }
 
@@ -2819,4 +2819,35 @@ fn differential_repo_constraint_is_advisory_in_pubgrub_and_hard_in_resolvo() {
         "{resolvo:?}"
     );
     assert!(resolvo.violations.is_empty(), "{resolvo:?}");
+}
+
+/// The plan's dropped deps as `(cpn, sorted alternatives)`, sorted.
+fn dropped(plan: &Plan) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<_> = plan
+        .dropped_deps
+        .iter()
+        .map(|d| {
+            let mut alternatives: Vec<String> =
+                d.alternatives.iter().map(|c| c.to_string()).collect();
+            alternatives.sort();
+            (d.cpn.to_string(), alternatives)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn differential_dropped_deps_skip_an_or_branch_with_a_sibling() {
+    let scenario = Scenario::new("dropped deps skip an || branch with a sibling")
+        .package(pkg("dev-libs/ok-1.0", "0"))
+        .package(pkg("app-misc/a-1.0", "0").rdepend(vec![
+            DepEntry::AnyOf(vec![dep("dev-libs/typo"), dep("dev-libs/ok")]),
+            dep("dev-libs/typo2"),
+        ]))
+        .target(any("app-misc/a"));
+    scenario.run();
+    let expected = vec![("dev-libs/typo2".to_string(), vec![])];
+    assert_eq!(dropped(&scenario.pubgrub().unwrap()), expected);
+    assert_eq!(dropped(&scenario.resolvo().unwrap()), expected);
 }

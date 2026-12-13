@@ -85,6 +85,10 @@ struct ConvertContext<'a> {
     slot_unions: &'a mut Vec<VersionSetUnionId>,
     /// Dependencies whose package has no candidate at all
     dropped_deps: &'a mut Vec<DroppedDep>,
+    /// Parent solvable of each dropped dep, in the same order
+    dropped_parents: &'a mut Vec<SolvableId>,
+    /// The solvable whose dependency tree is being converted
+    parent_sid: SolvableId,
     /// Blockers met so far, with the branch gates that must hold for them
     gated_blockers: Vec<GatedBlocker>,
     /// Version sets of the branches enclosing the current position
@@ -265,6 +269,8 @@ pub struct PortageDependencyProvider {
     /// Dependencies dropped because their package has no candidate at all,
     /// with the available sibling branches of their `||` group
     dropped_deps: Vec<DroppedDep>,
+    /// The solvable each dropped dep was declared by, in the same order
+    dropped_parents: Vec<SolvableId>,
     /// Blockers per owning solvable, each with its branch gates
     branch_blockers: HashMap<SolvableId, Vec<GatedBlocker>>,
 }
@@ -615,6 +621,7 @@ impl PortageDependencyProvider {
             slot_unions: Vec::new(),
             xof_counter: 0,
             dropped_deps: Vec::new(),
+            dropped_parents: Vec::new(),
             branch_blockers: HashMap::new(),
         };
 
@@ -664,6 +671,8 @@ impl PortageDependencyProvider {
             xof_counter: &mut self.xof_counter,
             slot_unions: &mut self.slot_unions,
             dropped_deps: &mut self.dropped_deps,
+            dropped_parents: &mut self.dropped_parents,
+            parent_sid: sid,
             gated_blockers: Vec::new(),
             gates: Vec::new(),
             opaque_branch: 0,
@@ -1223,6 +1232,7 @@ impl PortageDependencyProvider {
                         cpn: dep.cpn,
                         alternatives: Vec::new(),
                     });
+                    ctx.dropped_parents.push(ctx.parent_sid);
                 }
             }
         }
@@ -2076,6 +2086,7 @@ impl PortageDependencyProvider {
         }
         self.slot_unions.clear();
         self.dropped_deps.clear();
+        self.dropped_parents.clear();
         let mut solvables = self.real_solvables.clone();
         solvables.extend(self.host_solvables.iter().copied());
         solvables.extend(self.installed_solvables.iter().copied());
@@ -2732,6 +2743,18 @@ impl PortageDependencyProvider {
         None
     }
 
+    /// Dropped deps of versions the solution selected, leaving out an `||`
+    /// branch that had an available sibling (pubgrub's `dropped_deps_of`).
+    fn dropped_deps_of(&self, solution: &[SolvableId]) -> Vec<DroppedDep> {
+        let chosen: HashSet<SolvableId> = solution.iter().copied().collect();
+        self.dropped_deps
+            .iter()
+            .zip(&self.dropped_parents)
+            .filter(|(dep, parent)| dep.alternatives.is_empty() && chosen.contains(parent))
+            .map(|(dep, _)| dep.clone())
+            .collect()
+    }
+
     fn solve_requirements(
         &self,
         requirements: &[ConditionalRequirement],
@@ -3090,7 +3113,7 @@ impl PortageDependencyProvider {
             graph,
             install_order: ordered.order,
             violations,
-            dropped_deps: self.dropped_deps.clone(),
+            dropped_deps: self.dropped_deps_of(&solution),
             ceded_flags,
             use_flag_requirements,
             slot_operator_bindings: self.slot_operator_bindings(&real_selected),
