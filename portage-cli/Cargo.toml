@@ -23,6 +23,8 @@ path = "src/main.rs"
 
 [features]
 default = ["mimalloc", "pseudoroot", "hakoniwa"]
+# The resolvo SAT backend, selectable at runtime with `--resolver=resolvo`.
+resolvo = []
 mimalloc = ["dep:mimalloc"]
 # Off by default, investigation-only: swaps in dhat's counting allocator and
 # writes dhat-heap.json on exit (view at https://nnethercote.github.io/dh_view/dh_view.html).

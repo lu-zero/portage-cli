@@ -19,7 +19,7 @@ pub use activity::ActivityArgs;
 pub use context::{
     ArchArg, FormatArg, OutputFormat, PretendArg, QuietArg, RepoArg, VdbArg, VerboseArg,
 };
-pub use depgraph_flags::DepgraphFlags;
+pub use depgraph_flags::{DepgraphFlags, Resolver};
 pub use display_flags::DisplayArgs;
 pub use emerge_mode::{EmergeAction, EmergeModeArgs};
 pub(crate) use merge_flags::UNLIMITED_JOBS;
@@ -2213,6 +2213,26 @@ mod tests {
             },
             other => panic!("expected query, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn resolver_flag_selects_the_backend() {
+        let default = parse_cli(&["em", "-p", "zlib"]);
+        assert_eq!(default.depgraph_flags().resolver, Resolver::Pubgrub);
+
+        let resolvo = parse_cli(&["em", "query", "depgraph", "--resolver=resolvo", "zlib"]);
+        match &resolvo.applet {
+            Some(Applet::Query(q)) => match &q.command {
+                QueryCommand::Depgraph { depgraph_flags, .. } => {
+                    assert_eq!(depgraph_flags.resolver, Resolver::Resolvo);
+                }
+                other => panic!("expected depgraph, got {other:?}"),
+            },
+            other => panic!("expected query, got {other:?}"),
+        }
+
+        let emerge = parse_cli(&["em", "-p", "--resolver=pubgrub", "zlib"]);
+        assert_eq!(emerge.depgraph_flags().resolver, Resolver::Pubgrub);
     }
 
     #[test]

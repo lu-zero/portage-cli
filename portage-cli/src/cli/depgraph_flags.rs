@@ -31,4 +31,29 @@ pub struct DepgraphFlags {
     /// IUSE add/drop). Emerge's `--changed-use` / `-U`.
     #[arg(short = 'U', long = "changed-use")]
     pub changed_use: bool,
+
+    /// Solver backend to resolve with
+    #[arg(long, value_name = "pubgrub|resolvo", default = "pubgrub")]
+    pub resolver: Resolver,
+}
+
+/// Solver backend for a resolving command
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    winnow_args::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Resolver {
+    /// The default PubGrub backend
+    #[default]
+    Pubgrub,
+    /// The resolvo backend (requires the `resolvo` Cargo feature)
+    Resolvo,
 }

@@ -81,6 +81,7 @@ pub(crate) fn merge_depgraph_flags_fields(
         deep: over.deep || base.deep,
         newuse: over.newuse || base.newuse,
         changed_use: over.changed_use || base.changed_use,
+        resolver: over.resolver,
     }
 }
 
@@ -1337,6 +1338,7 @@ async fn resolve_gcc_version(globals: &Cli) -> Option<String> {
         update: false,
         newuse: false,
         changed_use: false,
+        resolver: crate::cli::Resolver::Pubgrub,
         selective: None,
         nodeps: true,
         extra_use_override: None,

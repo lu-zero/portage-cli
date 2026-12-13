@@ -114,6 +114,7 @@ pub(super) async fn prepare<'a>(
         changed_use,
         selective,
         nodeps,
+        resolver: _,
         host_merge_root,
         extra_use_override,
         extra_package_use,

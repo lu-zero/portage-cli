@@ -306,6 +306,8 @@ pub struct DepgraphOpts<'a> {
     /// `--changed-use` / `-U`: like `newuse` but only for enabled-flag flips
     /// among shared IUSE (ignore pure IUSE add/drop).
     pub changed_use: bool,
+    /// `--resolver`: which solver backend resolves this depgraph
+    pub resolver: crate::cli::Resolver,
     /// `--selective` / `-n`: leave a named target alone when an installed version already
     /// satisfies it, rather than reinstalling it
     ///
@@ -389,10 +391,24 @@ pub(super) struct HeldBack {
 }
 
 pub async fn depgraph(opts: DepgraphOpts<'_>) -> anyhow::Result<DepgraphOutcome> {
+    check_resolver(opts.resolver)?;
     let mut metrics = ResolveMetrics::default();
     let prepared = prepare::prepare(opts, &mut metrics).await?;
     let resolved = resolve(&prepared, &mut metrics)?;
     assemble::assemble(prepared, resolved, &metrics)
+}
+
+/// Reject a backend this build cannot provide, naming the reason.
+fn check_resolver(resolver: crate::cli::Resolver) -> anyhow::Result<()> {
+    match resolver {
+        crate::cli::Resolver::Pubgrub => Ok(()),
+        crate::cli::Resolver::Resolvo => {
+            #[cfg(feature = "resolvo")]
+            anyhow::bail!("--resolver=resolvo is not wired yet");
+            #[cfg(not(feature = "resolvo"))]
+            anyhow::bail!("--resolver=resolvo requires the `resolvo` Cargo feature");
+        }
+    }
 }
 
 /// Solve the classified roots, then re-solve with the kept installed packages the plan breaks.

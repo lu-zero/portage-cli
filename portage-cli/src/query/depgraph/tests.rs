@@ -13,9 +13,10 @@ use portage_repo::RepoSet;
 
 use super::targets::TargetAtom;
 use super::{
-    AutounmaskPersist, DepgraphOpts, HeldBack, apply_order_filters, depgraph, settle_repairs,
+    AutounmaskPersist, DepgraphOpts, HeldBack, apply_order_filters, check_resolver, depgraph,
+    settle_repairs,
 };
-use crate::cli::DepgraphFormat;
+use crate::cli::{DepgraphFormat, Resolver};
 
 struct Pkg {
     cpv: &'static str,
@@ -187,6 +188,16 @@ fn fixture(pkgs: &[Pkg], installed: &[&str]) -> Fix {
     }
 }
 
+#[test]
+fn resolvo_resolver_is_gated_on_the_feature() {
+    assert!(check_resolver(Resolver::Pubgrub).is_ok());
+    let err = check_resolver(Resolver::Resolvo).unwrap_err().to_string();
+    #[cfg(feature = "resolvo")]
+    assert!(err.contains("not wired yet"), "{err}");
+    #[cfg(not(feature = "resolvo"))]
+    assert!(err.contains("`resolvo` Cargo feature"), "{err}");
+}
+
 fn solve(fix: &Fix, opts: Solve<'_>) -> super::DepgraphOutcome {
     try_solve(fix, opts).unwrap()
 }
@@ -222,6 +233,7 @@ fn try_solve(fix: &Fix, opts: Solve<'_>) -> anyhow::Result<super::DepgraphOutcom
         update: opts.update,
         newuse: opts.newuse,
         changed_use: false,
+        resolver: crate::cli::Resolver::Pubgrub,
         selective: opts.selective,
         nodeps: false,
         extra_use_override: None,
@@ -1004,6 +1016,7 @@ fn a_missing_explicit_atom_is_fatal() {
             update: false,
             newuse: false,
             changed_use: false,
+            resolver: crate::cli::Resolver::Pubgrub,
             selective: None,
             nodeps: false,
             extra_use_override: None,

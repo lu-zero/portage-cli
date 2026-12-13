@@ -590,10 +590,10 @@ async fn emerge_atoms_inner(
     };
     let depgraph_flags = depgraph_flags_override
         .as_ref()
-        .map(|f| (f.deep, f.newuse, f.changed_use))
+        .map(|f| (f.deep, f.newuse, f.changed_use, f.resolver))
         .unwrap_or_else(|| {
             let f = cli.depgraph_flags();
-            (f.deep, f.newuse, f.changed_use)
+            (f.deep, f.newuse, f.changed_use, f.resolver)
         });
     let binpkg_index = binpkg::open_local_index_for_preview(cli, merge_flags).await;
     // Cross-alias targets (`cross-<tuple>/pkg`) only exist under crossdev
@@ -636,6 +636,7 @@ async fn emerge_atoms_inner(
         update: merge_flags.update,
         newuse: depgraph_flags.1,
         changed_use: depgraph_flags.2,
+        resolver: depgraph_flags.3,
         selective: merge_flags.selective(),
         nodeps,
         extra_use_override,
@@ -801,6 +802,7 @@ async fn emerge_atoms_inner(
                     deep: depgraph_flags.0,
                     newuse: depgraph_flags.1,
                     changed_use: depgraph_flags.2,
+                    resolver: depgraph_flags.3,
                 },
                 nodeps,
             ),
