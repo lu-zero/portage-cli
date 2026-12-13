@@ -194,6 +194,8 @@ pub struct PortageDependencyProvider {
     prefer_update: bool,
     /// Names named by the current target set; they are never favored
     target_names: HashSet<NameId>,
+    /// `||` branch solvables a re-solve tries first, because the plan already holds them
+    preferred_branches: HashSet<SolvableId>,
     /// Installed packages registered by the caller, materialized on demand
     installed_entries: Vec<InstalledEntry>,
     /// Installed versions the repository carried at construction, keyed by CPV
@@ -548,6 +550,7 @@ impl PortageDependencyProvider {
             locked: HashMap::new(),
             prefer_update: false,
             target_names: HashSet::new(),
+            preferred_branches: HashSet::new(),
             installed_entries: installed.entries.clone(),
             repo_installed,
             installed_solvables: HashSet::new(),
@@ -2198,7 +2201,9 @@ impl PortageDependencyProvider {
         solvables.sort_by(|a, b| {
             let va = &self.pool.resolve_solvable(*a).cpv.version;
             let vb = &self.pool.resolve_solvable(*b).cpv.version;
-            vb.cmp(va).then_with(|| {
+            let pa = self.preferred_branches.contains(a);
+            let pb = self.preferred_branches.contains(b);
+            pb.cmp(&pa).then_with(|| vb.cmp(va)).then_with(|| {
                 let ia = self.installed_solvables.contains(a);
                 let ib = self.installed_solvables.contains(b);
                 ib.cmp(&ia)
@@ -2454,6 +2459,167 @@ impl PortageDependencyProvider {
             .max()
     }
 
+    fn solve_requirements(
+        &self,
+        requirements: &[ConditionalRequirement],
+    ) -> Result<Vec<SolvableId>, SolveError> {
+        let problem = resolvo::Problem::new().requirements(requirements.to_vec());
+        let mut solver = resolvo::Solver::new(self);
+        match solver.solve(problem) {
+            Ok(solution) => Ok(solution),
+            Err(resolvo::UnsolvableOrCancelled::Unsolvable(conflict)) => Err(
+                SolveError::NoSolution(conflict.display_user_friendly(&solver).to_string()),
+            ),
+            Err(resolvo::UnsolvableOrCancelled::Cancelled(_)) => {
+                Err(SolveError::Provider("the solve was cancelled".into()))
+            }
+        }
+    }
+
+    /// Whether `sid` lies in the version and slot range of `vs`
+    fn solvable_matches(&self, sid: SolvableId, vs: VersionSetId) -> bool {
+        let constraint = self.pool.resolve_version_set(vs);
+        let meta = self.pool.resolve_solvable(sid);
+        version_matches(
+            &meta.cpv.version,
+            &constraint.operator,
+            constraint.glob,
+            &constraint.version,
+        ) && slot_matches(meta, constraint)
+    }
+
+    /// Per `||` group with no installed branch, its first-ranked branch the plan already holds
+    ///
+    /// emerge's `dep_zapdeps` promotes such a branch. A branch counts only when the solution still
+    /// reaches all of it with the contested groups cut, and never when it names the group's owner.
+    fn in_graph_branches(&self, solution: &[SolvableId]) -> Vec<SolvableId> {
+        let by_name: HashMap<NameId, SolvableId> = solution
+            .iter()
+            .map(|&sid| (self.pool.solvable_name(sid), sid))
+            .collect();
+        let target = |req: &ConditionalRequirement| -> Option<SolvableId> {
+            let hit = |vs: VersionSetId| {
+                by_name
+                    .get(&self.pool.version_set_name(vs))
+                    .copied()
+                    .filter(|&sid| self.solvable_matches(sid, vs))
+            };
+            match req.requirement {
+                Requirement::Single(vs) => hit(vs),
+                Requirement::Union(union) => self
+                    .pool
+                    .resolve_version_set_union(union)
+                    .iter()
+                    .find_map(|&vs| hit(vs)),
+            }
+        };
+        let requirements = |sid: SolvableId| {
+            self.dependencies
+                .get(&sid)
+                .into_iter()
+                .flat_map(|deps| &deps.requirements)
+                .filter(|req| req.condition.is_none())
+        };
+        // Only a branch of plain packages can be judged: one emptied by an unknown package is satisfied
+        // by nothing, and a ceded-flag branch's body hangs on the decision.
+        let plain = |b: SolvableId| {
+            self.dependencies.get(&b).is_some_and(|deps| {
+                !deps.requirements.is_empty()
+                    && deps.requirements.iter().all(|req| req.condition.is_none())
+            })
+        };
+        let is_group = |sid: SolvableId| {
+            let cpn = self.pool.resolve_name(self.pool.solvable_name(sid)).cpn;
+            cpn.category.as_str() == INTERNAL_CATEGORY && cpn.package.as_str().starts_with("anyof_")
+        };
+        let names_installed = |req: &ConditionalRequirement| {
+            let installed = |vs: &VersionSetId| {
+                let name = self.pool.version_set_name(*vs);
+                self.favored.contains_key(&name) || self.locked.contains_key(&name)
+            };
+            match req.requirement {
+                Requirement::Single(vs) => installed(&vs),
+                Requirement::Union(union) => self
+                    .pool
+                    .resolve_version_set_union(union)
+                    .iter()
+                    .any(installed),
+            }
+        };
+
+        let contested: Vec<(SolvableId, Vec<SolvableId>)> = solution
+            .iter()
+            .copied()
+            .filter(|&sid| is_group(sid))
+            .filter_map(|chosen| {
+                let mut branches = self
+                    .candidates
+                    .get(&self.pool.solvable_name(chosen))?
+                    .clone();
+                let installed_branch = branches
+                    .iter()
+                    .any(|&b| requirements(b).any(&names_installed));
+                let held =
+                    |b: SolvableId| plain(b) && requirements(b).all(|req| target(req).is_some());
+                let rival = branches.iter().any(|&b| b != chosen && held(b));
+                if installed_branch || !rival {
+                    return None;
+                }
+                self.sort_solvables(&mut branches);
+                Some((chosen, branches))
+            })
+            .collect();
+        if contested.is_empty() {
+            return Vec::new();
+        }
+
+        let mut edges: HashMap<SolvableId, Vec<SolvableId>> = HashMap::new();
+        let mut parent: HashMap<SolvableId, SolvableId> = HashMap::new();
+        for &sid in solution {
+            for req in requirements(sid) {
+                if let Some(to) = target(req) {
+                    edges.entry(sid).or_default().push(to);
+                    parent.entry(to).or_insert(sid);
+                }
+            }
+        }
+        // Cut every contested group at once: two groups listing the same branch must not prop each other up.
+        let mut reached: HashSet<SolvableId> = contested.iter().map(|(g, _)| *g).collect();
+        let mut stack: Vec<SolvableId> = solution
+            .iter()
+            .copied()
+            .filter(|sid| self.target_names.contains(&self.pool.solvable_name(*sid)))
+            .collect();
+        while let Some(sid) = stack.pop() {
+            if reached.insert(sid) {
+                stack.extend(edges.get(&sid).into_iter().flatten());
+            }
+        }
+        for (group, _) in &contested {
+            reached.remove(group);
+        }
+
+        let mut preferred = Vec::new();
+        for (group, branches) in contested {
+            let mut owner = parent.get(&group).copied();
+            while let Some(sid) = owner.filter(|&sid| is_group(sid)) {
+                owner = parent.get(&sid).copied();
+            }
+            let in_graph = |b: SolvableId| {
+                plain(b)
+                    && requirements(b).all(|req| {
+                        target(req).is_some_and(|t| reached.contains(&t) && Some(t) != owner)
+                    })
+            };
+            if let Some(&best) = branches.iter().find(|&&b| in_graph(b))
+                && best != group
+            {
+                preferred.push(best);
+            }
+        }
+        preferred
+    }
+
     /// The shared edge for an internal one, dropping synthetic endpoints.
     fn shared_edge(&self, edge: DepEdge) -> Option<portage_solver::DepEdge> {
         Some(portage_solver::DepEdge {
@@ -2522,20 +2688,16 @@ impl SolverTrait for PortageDependencyProvider {
             })
             .map(|vs| self.pool.version_set_name(vs))
             .collect();
-        let problem = resolvo::Problem::new().requirements(requirements);
-        let solution = {
-            let mut solver = resolvo::Solver::new(&*self);
-            match solver.solve(problem) {
-                Ok(solution) => solution,
-                Err(resolvo::UnsolvableOrCancelled::Unsolvable(conflict)) => {
-                    let report = conflict.display_user_friendly(&solver).to_string();
-                    return Err(SolveError::NoSolution(report));
-                }
-                Err(resolvo::UnsolvableOrCancelled::Cancelled(_)) => {
-                    return Err(SolveError::Provider("the solve was cancelled".into()));
-                }
+        self.preferred_branches.clear();
+        let mut solution = self.solve_requirements(&requirements)?;
+        let in_graph = self.in_graph_branches(&solution);
+        if !in_graph.is_empty() {
+            self.preferred_branches.extend(in_graph);
+            match self.solve_requirements(&requirements) {
+                Ok(next) => solution = next,
+                Err(_) => self.preferred_branches.clear(),
             }
-        };
+        }
         let selected: Vec<SelectedPackage> = solution
             .iter()
             .filter_map(|&sid| self.selected(sid))
@@ -2843,21 +3005,10 @@ impl resolvo::DependencyProvider for PortageDependencyProvider {
         version_set: VersionSetId,
         inverse: bool,
     ) -> Vec<SolvableId> {
-        let constraint = self.pool.resolve_version_set(version_set);
-
         candidates
             .iter()
             .copied()
-            .filter(|&sid| {
-                let meta = self.pool.resolve_solvable(sid);
-                let matches = version_matches(
-                    &meta.cpv.version,
-                    &constraint.operator,
-                    constraint.glob,
-                    &constraint.version,
-                ) && slot_matches(meta, constraint);
-                if inverse { !matches } else { matches }
-            })
+            .filter(|&sid| self.solvable_matches(sid, version_set) != inverse)
             .collect()
     }
 

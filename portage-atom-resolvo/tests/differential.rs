@@ -751,6 +751,26 @@ fn differential_any_of() {
 }
 
 #[test]
+fn differential_any_of_prefers_a_branch_already_in_the_plan() {
+    // adwaita-icon-theme and its -legacy split both list || ( gtk:4 librsvg:2 ) while gtk+:3 already
+    // pulls librsvg: both groups take librsvg, neither holding the other on gtk:4.
+    let any_of = || DepEntry::AnyOf(vec![dep("dev-libs/a"), dep("dev-libs/b")]);
+    let scenario = Scenario::new("|| with a branch already in the plan")
+        .package(pkg("dev-libs/a-1.0", "0"))
+        .package(pkg("dev-libs/b-1.0", "0"))
+        .package(pkg("app-misc/foo-1.0", "0").deps(vec![dep("dev-libs/b"), any_of(), any_of()]))
+        .target(any("app-misc/foo"));
+    scenario.run();
+    let plan = scenario.resolvo().unwrap();
+    assert!(
+        !plan
+            .selected
+            .iter()
+            .any(|p| p.cpn.to_string() == "dev-libs/a")
+    );
+}
+
+#[test]
 fn differential_use_conditional() {
     for on in [true, false] {
         Scenario::new("USE conditional")
