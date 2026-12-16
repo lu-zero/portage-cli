@@ -54,26 +54,26 @@
 <line x1="630.0" y1="52" x2="630.0" y2="231" class="em-grid" stroke-width="1"/>
 <text x="630.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">4 s</text>
 <text x="120.0" y="79.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">qtbase</text>
-<rect x="130" y="56" width="295.5" height="13" rx="2" class="em-warn"/>
-<text x="431.5" y="62.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">2.36 s</text>
-<rect x="130" y="73" width="85.0" height="13" rx="2" class="em-green"/>
-<text x="221.0" y="79.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.68 s</text>
-<rect x="130" y="90" width="64.4" height="13" rx="2" class="em-accent"/>
-<text x="200.4" y="96.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.52 s</text>
+<rect x="130" y="56" width="296.5" height="13" rx="2" class="em-warn"/>
+<text x="432.5" y="62.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">2.37 s</text>
+<rect x="130" y="73" width="89.2" height="13" rx="2" class="em-green"/>
+<text x="225.2" y="79.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.71 s</text>
+<rect x="130" y="90" width="104.5" height="13" rx="2" class="em-accent"/>
+<text x="240.5" y="96.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.84 s</text>
 <text x="120.0" y="140.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">firefox</text>
-<rect x="130" y="117" width="410.8" height="13" rx="2" class="em-warn"/>
-<text x="546.8" y="123.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.29 s</text>
-<rect x="130" y="134" width="109.1" height="13" rx="2" class="em-green"/>
-<text x="245.1" y="140.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.87 s</text>
-<rect x="130" y="151" width="66.5" height="13" rx="2" class="em-accent"/>
-<text x="202.5" y="157.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.53 s</text>
+<rect x="130" y="117" width="417.1" height="13" rx="2" class="em-warn"/>
+<text x="553.1" y="123.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.34 s</text>
+<rect x="130" y="134" width="114.1" height="13" rx="2" class="em-green"/>
+<text x="250.1" y="140.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.91 s</text>
+<rect x="130" y="151" width="110.2" height="13" rx="2" class="em-accent"/>
+<text x="246.2" y="157.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.88 s</text>
 <text x="120.0" y="201.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">libreoffice</text>
-<rect x="130" y="178" width="422.2" height="13" rx="2" class="em-warn"/>
-<text x="558.2" y="184.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.38 s</text>
-<rect x="130" y="195" width="116.4" height="13" rx="2" class="em-green"/>
-<text x="252.4" y="201.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.93 s</text>
-<rect x="130" y="212" width="68.0" height="13" rx="2" class="em-accent"/>
-<text x="204.0" y="218.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.54 s</text>
+<rect x="130" y="178" width="417.6" height="13" rx="2" class="em-warn"/>
+<text x="553.6" y="184.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.34 s</text>
+<rect x="130" y="195" width="121.1" height="13" rx="2" class="em-green"/>
+<text x="257.1" y="201.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.97 s</text>
+<rect x="130" y="212" width="111.5" height="13" rx="2" class="em-accent"/>
+<text x="247.5" y="218.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.89 s</text>
 <text x="10.0" y="271.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-accent" text-anchor="start" dominant-baseline="central" font-weight="600">Pretend, a set</text>
 <text x="10.0" y="289.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">emerge stops on a perl slot conflict here: its bar is the time it takes to give up</text>
 <line x1="130.0" y1="299" x2="130.0" y2="417" class="em-grid" stroke-width="1"/>
@@ -91,19 +91,19 @@
 <line x1="630.0" y1="299" x2="630.0" y2="417" class="em-grid" stroke-width="1"/>
 <text x="630.0" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">18 s</text>
 <text x="120.0" y="326.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">-uDN @world</text>
-<rect x="130" y="303" width="475.9" height="13" rx="2" class="em-warn"/>
-<text x="611.9" y="309.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">17.1 s</text>
-<rect x="130" y="320" width="32.1" height="13" rx="2" class="em-green"/>
-<text x="168.1" y="326.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">1.16 s</text>
-<rect x="130" y="337" width="22.4" height="13" rx="2" class="em-accent"/>
-<text x="158.4" y="343.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.81 s</text>
+<rect x="130" y="303" width="476.1" height="13" rx="2" class="em-warn"/>
+<text x="612.1" y="309.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">17.1 s</text>
+<rect x="130" y="320" width="32.4" height="13" rx="2" class="em-green"/>
+<text x="168.4" y="326.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">1.17 s</text>
+<rect x="130" y="337" width="34.7" height="13" rx="2" class="em-accent"/>
+<text x="170.7" y="343.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">1.25 s</text>
 <text x="120.0" y="387.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">-e @system</text>
-<rect x="130" y="364" width="354.5" height="13" rx="2" class="em-warn"/>
-<text x="490.5" y="370.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">12.8 s</text>
-<rect x="130" y="381" width="10.6" height="13" rx="2" class="em-green"/>
-<text x="146.6" y="387.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.38 s</text>
-<rect x="130" y="398" width="14.6" height="13" rx="2" class="em-accent"/>
-<text x="150.6" y="404.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.53 s</text>
+<rect x="130" y="364" width="357.2" height="13" rx="2" class="em-warn"/>
+<text x="493.2" y="370.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">12.9 s</text>
+<rect x="130" y="381" width="10.5" height="13" rx="2" class="em-green"/>
+<text x="146.5" y="387.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.38 s</text>
+<rect x="130" y="398" width="15.1" height="13" rx="2" class="em-accent"/>
+<text x="151.1" y="404.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.54 s</text>
 <text x="10.0" y="457.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-accent" text-anchor="start" dominant-baseline="central" font-weight="600">Search, -s gcc</text>
 <line x1="130.0" y1="467" x2="130.0" y2="517" class="em-grid" stroke-width="1"/>
 <text x="130.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">0</text>
@@ -124,6 +124,6 @@
 <rect x="130" y="498" width="3.2" height="13" rx="2" class="em-partial"/>
 <text x="139.2" y="504.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">64 ms</text>
 <text x="380.0" y="543.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">wall clock, median, linear scale per panel</text>
-<text x="10.0" y="565.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">em with resolvo does not yet run the USE co-solve loop, the widened retry or cycle splitting,</text>
-<text x="10.0" y="582.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">so its plans can differ from pubgrub's and emerge's.</text>
+<text x="10.0" y="565.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">Both em resolvers run the same steps; resolvo builds its view of the repository afresh on every</text>
+<text x="10.0" y="582.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">USE co-solve pass, where pubgrub reuses the views it built before.</text>
 </svg>

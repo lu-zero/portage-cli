@@ -30,8 +30,8 @@ seven interleaved runs, December 2026):
 
 ![Wall clock: em with pubgrub and with resolvo against emerge](./docs/performance.svg)
 
-The resolvo path is not complete yet, and on the two sets emerge stops on a slot
-conflict; [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md#two-resolvers)
+On the two sets emerge stops on a slot conflict;
+[`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md#two-resolvers)
 has the plan sizes and the method.
 
 In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took

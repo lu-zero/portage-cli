@@ -9,13 +9,13 @@ from svg_theme import FONT, svg
 TOOLS = [("emerge", "warn"), ("em, pubgrub", "green"), ("em, resolvo", "accent")]
 PANELS = [
     ("Pretend, one package", "", 4000, 1000, [
-        ("qtbase", [2364, 680, 515]),
-        ("firefox", [3286, 873, 532]),
-        ("libreoffice", [3378, 931, 544]),
+        ("qtbase", [2372, 714, 836]),
+        ("firefox", [3337, 913, 882]),
+        ("libreoffice", [3341, 969, 892]),
     ]),
     ("Pretend, a set", "emerge stops on a perl slot conflict here: its bar is the time it takes to give up", 18000, 3000, [
-        ("-uDN @world", [17133, 1157, 807]),
-        ("-e @system", [12762, 380, 527]),
+        ("-uDN @world", [17138, 1166, 1249]),
+        ("-e @system", [12858, 379, 543]),
     ]),
     ("Search, -s gcc", "", 10000, 2000, [
         ("emerge", [("warn", 9196)]),
@@ -75,7 +75,7 @@ for title, note, maximum, step, groups in PANELS:
         ry += GAP
     y = bottom + 34
 text(X0 + BAR / 2, y - 6, "wall clock, median, linear scale per panel", "middle")
-text(10, y + 16, "em with resolvo does not yet run the USE co-solve loop, the widened retry or cycle splitting,")
-text(10, y + 33, "so its plans can differ from pubgrub's and emerge's.")
+text(10, y + 16, "Both em resolvers run the same steps; resolvo builds its view of the repository afresh on every")
+text(10, y + 33, "USE co-solve pass, where pubgrub reuses the views it built before.")
 H = y + 46
 open(sys.argv[1], "w").write(svg(W, H, "Wall clock: em with pubgrub and with resolvo against emerge, and em against pkgcraft.", out))

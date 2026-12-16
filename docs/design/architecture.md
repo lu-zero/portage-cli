@@ -180,8 +180,7 @@ Both differ from emerge on purpose.
    `resolve_with_repairs` models `||`, `^^` and `??` groups, slots and
    subslots, USE-conditional deps and USE dependencies, and re-solves when the
    post-solve pass pins an installed package to a newer version. The resolvo
-   path does not yet run the USE co-solve loop, the widened retry or cycle
-   splitting, and says so with a warning.
+   path runs the same USE co-solve loop, widened retry and cycle splitting.
 6. **Slot-operator rebuilds** (`subslot.rs`): an installed consumer whose `:=`
    dependency moves to another subslot is pulled in as a rebuild.
 7. **Post-solve checks**, described [below](#post-solve-checks).

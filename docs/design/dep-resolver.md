@@ -73,13 +73,12 @@ where emerge uses the installed wrapper.
 `portage_solver::Solver` and receive the same facts and the same desired USE.
 
 - **pubgrub** is the default and the reference: everything above runs on it.
-- **resolvo** is built only with the `resolvo` Cargo feature. Its path does not
-  yet run the USE co-solve loop, the widened retry or cycle splitting, and warns
-  once per run.
+- **resolvo** is built only with the `resolvo` Cargo feature. Its path runs the
+  same USE co-solve loop, widened retry and cycle splitting as pubgrub's.
 
 ![Wall clock: em with pubgrub and with resolvo against emerge](../performance.svg)
 
-Measured on thalia (AmpereOne, one NUMA node), 2026-12-16, `em` at `7ae94ae7`
+Measured on thalia (AmpereOne, one NUMA node), 2026-12-16, `em` at `821880aa`
 built with the `resolvo` feature, Portage 3.0.83. Each command ran
 seven times after one warm-up, interleaved, and the figure shows the median.
 The two `em` columns are the same binary.
@@ -88,10 +87,10 @@ Packages in each plan:
 
 | Command | emerge | em, pubgrub | em, resolvo |
 |---|---|---|---|
-| `-p dev-qt/qtbase` | 27 | 27 | 31 |
-| `-p www-client/firefox` | 64 | 64 | 79 |
-| `-p app-office/libreoffice` | 114 | 112 | 129 |
-| `-p -uDN @world` | 7, then stops | 413 | 425 |
+| `-p dev-qt/qtbase` | 27 | 27 | 27 |
+| `-p www-client/firefox` | 64 | 64 | 63 |
+| `-p app-office/libreoffice` | 114 | 112 | 114 |
+| `-p -uDN @world` | 6, then stops | 413 | 413 |
 | `-p -e @system` | 428, then stops | 319 | 303 |
 
 On both sets emerge stops on a `dev-lang/perl` 5.42 to 5.44 slot conflict and
@@ -99,9 +98,11 @@ prints what it had, so its time is the time it takes to give up on this host,
 and its plan cannot be compared. `em -s gcc` and `emerge -s gcc` find the same
 13 packages.
 
-Most of the difference in resolvo's plans traces to the missing USE co-solve
-loop, and its timings are not like for like until the three missing steps are
-connected.
+Each USE co-solve pass builds a solver's view of the repository. pubgrub keeps
+earlier views in a cache and reuses them; resolvo builds a fresh one every pass,
+which is most of why it is slower on `-e @system` and `@world`. The plans still
+differ in a few choices: resolvo takes an older `mesa` for firefox and leaves
+the llvm/clang 23 toolchain out of `-e @system`.
 
 `scripts/performance.py` draws the figure; its numbers are copied from this
 page.
