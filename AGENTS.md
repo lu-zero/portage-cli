@@ -125,6 +125,8 @@ brush".
 - Mermaid diagrams in `docs/` use the winnow-args help palette: copy the `config:` header and
   `classDef` lines from a block in `docs/design/tree-storage.md`, since GitHub has no shared config.
   Roles: teal nodes, `#5faf5f` results, `#87afaf` decisions, `#00afaf` storage, `#d75f5f` failures
+- Charts and the crate graph are generated SVGs: edit the script in `scripts/` and rerun it
+  (see `scripts/README.md`), never the SVG; they share the light/dark palette in `scripts/svg_theme.py`
 
 ### Licensing — never embed a real shell script
 

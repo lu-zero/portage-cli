@@ -24,19 +24,20 @@ dispatches to subcommands corresponding to the traditional tools: `emerge`,
 
 ## Performance
 
-Cold `em -p` against `emerge -p`, and `em -s` against `emerge -s`, on thalia,
-an Ampere-1a server pinned to one NUMA node. Hyperfine medians, representative
-of recent runs:
+`em -p` against `emerge -p` with both of em's resolvers, and `em -s` against
+`emerge -s`, on thalia, an AmpereOne server pinned to one NUMA node (medians of
+seven interleaved runs, December 2026):
 
-![Wall-clock benchmarks: em against emerge and pkgcraft](./docs/performance.svg)
+![Wall clock: em with pubgrub and with resolvo against emerge](./docs/performance.svg)
 
-Metadata cache regeneration on a 32k-ebuild tree at `j=8` took `em` 18.1 s
-against pkgcraft's 48.3 s.
+The resolvo path is not complete yet, and on the two sets emerge stops on a slot
+conflict; [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md#two-resolvers)
+has the plan sizes and the method.
 
-Full numbers and the method are in
-[`benchmarks/BENCHMARKS.md`](./benchmarks/BENCHMARKS.md), the benchmark scripts
-in [`benchmarks/README.md`](./benchmarks/README.md) and the machine in
-[`benchmarks/machines/thalia.md`](./benchmarks/machines/thalia.md).
+In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
+`em` 18.1 s against pkgcraft's 48.3 s, in one run.
+[`benchmarks/BENCHMARKS.md`](./benchmarks/BENCHMARKS.md) has the older numbers,
+[`benchmarks/README.md`](./benchmarks/README.md) the scripts.
 
 ## Applet status
 
@@ -137,7 +138,7 @@ How `em` is built, and why.
 | [`docs/design/build-environment.md`](./docs/design/build-environment.md) | How phase env vars are resolved and read |
 | [`docs/design/bash-crossdev-matrix.md`](./docs/design/bash-crossdev-matrix.md) | `em crossdev` vs. real bash-crossdev fidelity reference |
 | [`docs/design/worker-build-tree.md`](./docs/design/worker-build-tree.md) | The unprivileged-build worker split |
-| [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md) | Historical resolver investigation, superseded by architecture.md |
+| [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md) | What matching emerge's plans takes, and pubgrub against resolvo |
 | [`docs/design/use-flags-api-design.md`](./docs/design/use-flags-api-design.md) | Effective-USE-flag API design notes |
 | [`docs/design/testing.md`](./docs/design/testing.md) | Testing strategy, benchmarking, bumping the brush fork |
 | [`docs/design/benchmarks.md`](./docs/design/benchmarks.md) | How to measure performance across the workspace |

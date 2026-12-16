@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="em-figure" width="1024" height="825" viewBox="0 0 720 580" role="img" aria-label="Workspace crates and the crates each depends on.">
+<style>
+.em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+@media (prefers-color-scheme: dark) {
+    .em-figure {
+        --ink: #e6e6e6;
+        --muted: #a8a8a8;
+        --accent: #7fd1d1;
+        --green: #7fd17f;
+        --partial: #afd0d0;
+        --bad: #ef7f7f;
+        --warn: #e7a0a0;
+    }
+}
+.em-ink { fill: var(--ink); }
+.em-muted { fill: var(--muted); }
+.em-accent { fill: var(--accent); }
+.em-green { fill: var(--green); }
+.em-partial { fill: var(--partial); }
+.em-bad { fill: var(--bad); }
+.em-warn { fill: var(--warn); }
+.em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
+.em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
+.em-line-muted { fill: none; stroke: var(--muted); }
+.em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
+.em-arrow-muted { fill: var(--muted); }
+</style>
+<rect width="720" height="580" fill="none"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="em-arrow-muted"/></marker></defs>
+<path d="M520.0 58 L447.0 102" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M435.0 458 L322.0 502" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M610.0 378 L459.0 422" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M190.0 458 L298.0 502" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M185.0 218 L107.0 342" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M95.0 138 L83.0 342" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M229.0 58 L95.0 102" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M301.0 58 L610.0 102" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M277.0 58 L423.0 102" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M253.0 58 L265.0 102" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M435.0 138 L377.0 182" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M297.0 378 L435.0 422" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M273.0 378 L202.0 422" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M365.0 218 L365.0 262" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M253.0 138 L185.0 182" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M277.0 138 L353.0 182" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M107.0 378 L411.0 422" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M83.0 378 L178.0 422" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M365.0 298 L285.0 342" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="185.0" y="24" width="160" height="34" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="265" y="45.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-muted" text-anchor="middle" font-weight="600">portage-cli</text>
+<rect x="440.0" y="24" width="160" height="34" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="520" y="45.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-muted" text-anchor="middle" font-weight="600">cargo-eb</text>
+<rect x="15.0" y="104" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="95" y="125.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-atom-resolvo</text>
+<rect x="185.0" y="104" width="160" height="34" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="265" y="125.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-muted" text-anchor="middle" font-weight="600">portage-resolve</text>
+<rect x="355.0" y="104" width="160" height="34" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="435" y="125.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-muted" text-anchor="middle" font-weight="600">portage-distfiles</text>
+<rect x="530.0" y="104" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="610" y="125.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-binpkg</text>
+<rect x="105.0" y="184" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="185" y="205.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-atom-pubgrub</text>
+<rect x="285.0" y="184" width="160" height="34" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="365" y="205.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-muted" text-anchor="middle" font-weight="600">portage-repo</text>
+<rect x="285.0" y="264" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="365" y="285.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-vdb</text>
+<rect x="15.0" y="344" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="95" y="365.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-solver</text>
+<rect x="205.0" y="344" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="285" y="365.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-metadata</text>
+<rect x="530.0" y="344" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="610" y="365.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">gentoo-stages</text>
+<rect x="110.0" y="424" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="190" y="445.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">portage-atom</text>
+<rect x="355.0" y="424" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="435" y="445.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">gentoo-core</text>
+<rect x="230.0" y="504" width="160" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="310" y="525.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-ink" text-anchor="middle" font-weight="600">gentoo-interner</text>
+<rect x="20" y="555" width="22" height="14" rx="3" class="em-box-accent" stroke-width="1.5"/>
+<text x="48" y="566" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start">published on crates.io</text>
+<rect x="220" y="555" width="22" height="14" rx="3" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="248" y="566" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start">unpublished: needs brush, or a binary</text>
+<text x="700" y="566" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="end">arrow: depends on</text>
+</svg>

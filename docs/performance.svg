@@ -1,64 +1,128 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="540" viewBox="0 0 720 380" role="img" aria-label="Wall-clock benchmarks: em against emerge and pkgcraft on thalia.">
-<rect width="720" height="380" fill="none"/>
-<text x="10.0" y="18" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#5fafaf" text-anchor="start" font-weight="600">Pretend and search, wall clock</text>
-<line x1="150.0" y1="30" x2="150.0" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="150.0" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">0</text>
-<line x1="236.7" y1="30" x2="236.7" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="236.7" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">1 s</text>
-<line x1="323.3" y1="30" x2="323.3" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="323.3" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">2 s</text>
-<line x1="410.0" y1="30" x2="410.0" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="410.0" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">3 s</text>
-<line x1="496.7" y1="30" x2="496.7" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="496.7" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">4 s</text>
-<line x1="583.3" y1="30" x2="583.3" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="583.3" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">5 s</text>
-<line x1="670.0" y1="30" x2="670.0" y2="222" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="670.0" y="238" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">6 s</text>
-<text x="142.0" y="46" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="end" font-weight="600">firefox -p · em</text>
-<rect x="150" y="35" width="78.0" height="14" rx="2" fill="#5faf5f"/>
-<text x="234.0" y="46" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">0.9 s</text>
-<text x="142.0" y="70" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="end">firefox -p · emerge</text>
-<rect x="150" y="59" width="320.7" height="14" rx="2" fill="#d78787"/>
-<text x="476.7" y="70" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">3.7 s</text>
-<text x="142.0" y="94" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="end" font-weight="600">libreoffice -p · em</text>
-<rect x="150" y="83" width="86.7" height="14" rx="2" fill="#5faf5f"/>
-<text x="242.7" y="94" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">1.0 s</text>
-<text x="142.0" y="118" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="end">libreoffice -p · emerge</text>
-<rect x="150" y="107" width="346.7" height="14" rx="2" fill="#d78787"/>
-<text x="502.7" y="118" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">4.0 s</text>
-<text x="142.0" y="142" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="end" font-weight="600">five packages -p · em</text>
-<rect x="150" y="131" width="86.7" height="14" rx="2" fill="#5faf5f"/>
-<text x="242.7" y="142" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">1.0 s</text>
-<text x="142.0" y="166" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="end">five packages -p · emerge</text>
-<rect x="150" y="155" width="407.3" height="14" rx="2" fill="#d78787"/>
-<text x="563.3" y="166" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">4.7 s</text>
-<text x="142.0" y="190" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="end" font-weight="600">gcc -s · em</text>
-<rect x="150" y="179" width="8.7" height="14" rx="2" fill="#5faf5f"/>
-<text x="164.7" y="190" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">0.1 s</text>
-<text x="142.0" y="214" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="end">gcc -s · emerge</text>
-<rect x="150" y="203" width="450.7" height="14" rx="2" fill="#d78787"/>
-<text x="606.7" y="214" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">5.2 s</text>
-<text x="10.0" y="274" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#5fafaf" text-anchor="start" font-weight="600">Cache regeneration, 32k ebuilds, j=8</text>
-<line x1="150.0" y1="286" x2="150.0" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="150.0" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">0</text>
-<line x1="236.7" y1="286" x2="236.7" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="236.7" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">10 s</text>
-<line x1="323.3" y1="286" x2="323.3" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="323.3" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">20 s</text>
-<line x1="410.0" y1="286" x2="410.0" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="410.0" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">30 s</text>
-<line x1="496.7" y1="286" x2="496.7" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="496.7" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">40 s</text>
-<line x1="583.3" y1="286" x2="583.3" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="583.3" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">50 s</text>
-<line x1="670.0" y1="286" x2="670.0" y2="334" stroke="#8a8a8a" stroke-opacity="0.35" stroke-width="1"/>
-<text x="670.0" y="350" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">60 s</text>
-<text x="142.0" y="302" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="end" font-weight="600">regen · em</text>
-<rect x="150" y="291" width="156.9" height="14" rx="2" fill="#5faf5f"/>
-<text x="312.9" y="302" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">18.1 s</text>
-<text x="142.0" y="326" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="end">regen · pkgcraft</text>
-<rect x="150" y="315" width="418.6" height="14" rx="2" fill="#d75f5f"/>
-<text x="574.6" y="326" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#17181a" text-anchor="start">48.3 s</text>
-<text x="410.0" y="364" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8a8a8a" text-anchor="middle">wall clock, linear scale</text>
+<svg xmlns="http://www.w3.org/2000/svg" class="em-figure" width="1024" height="846" viewBox="0 0 720 595" role="img" aria-label="Wall clock: em with pubgrub and with resolvo against emerge, and em against pkgcraft.">
+<style>
+.em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+@media (prefers-color-scheme: dark) {
+    .em-figure {
+        --ink: #e6e6e6;
+        --muted: #a8a8a8;
+        --accent: #7fd1d1;
+        --green: #7fd17f;
+        --partial: #afd0d0;
+        --bad: #ef7f7f;
+        --warn: #e7a0a0;
+    }
+}
+.em-ink { fill: var(--ink); }
+.em-muted { fill: var(--muted); }
+.em-accent { fill: var(--accent); }
+.em-green { fill: var(--green); }
+.em-partial { fill: var(--partial); }
+.em-bad { fill: var(--bad); }
+.em-warn { fill: var(--warn); }
+.em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
+.em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
+.em-line-muted { fill: none; stroke: var(--muted); }
+.em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
+.em-arrow-muted { fill: var(--muted); }
+</style>
+<rect width="720" height="595" fill="none"/>
+<rect x="130" y="8" width="12" height="12" rx="2" class="em-warn"/>
+<text x="147.0" y="14.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">emerge</text>
+<rect x="202" y="8" width="12" height="12" rx="2" class="em-green"/>
+<text x="219.0" y="14.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">em, pubgrub</text>
+<rect x="309" y="8" width="12" height="12" rx="2" class="em-accent"/>
+<text x="326.0" y="14.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">em, resolvo</text>
+<text x="10.0" y="42.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-accent" text-anchor="start" dominant-baseline="central" font-weight="600">Pretend, one package</text>
+<line x1="130.0" y1="52" x2="130.0" y2="231" class="em-grid" stroke-width="1"/>
+<text x="130.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">0</text>
+<line x1="255.0" y1="52" x2="255.0" y2="231" class="em-grid" stroke-width="1"/>
+<text x="255.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">1 s</text>
+<line x1="380.0" y1="52" x2="380.0" y2="231" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">2 s</text>
+<line x1="505.0" y1="52" x2="505.0" y2="231" class="em-grid" stroke-width="1"/>
+<text x="505.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">3 s</text>
+<line x1="630.0" y1="52" x2="630.0" y2="231" class="em-grid" stroke-width="1"/>
+<text x="630.0" y="243.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">4 s</text>
+<text x="120.0" y="79.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">qtbase</text>
+<rect x="130" y="56" width="295.5" height="13" rx="2" class="em-warn"/>
+<text x="431.5" y="62.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">2.36 s</text>
+<rect x="130" y="73" width="85.0" height="13" rx="2" class="em-green"/>
+<text x="221.0" y="79.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.68 s</text>
+<rect x="130" y="90" width="64.4" height="13" rx="2" class="em-accent"/>
+<text x="200.4" y="96.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.52 s</text>
+<text x="120.0" y="140.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">firefox</text>
+<rect x="130" y="117" width="410.8" height="13" rx="2" class="em-warn"/>
+<text x="546.8" y="123.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.29 s</text>
+<rect x="130" y="134" width="109.1" height="13" rx="2" class="em-green"/>
+<text x="245.1" y="140.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.87 s</text>
+<rect x="130" y="151" width="66.5" height="13" rx="2" class="em-accent"/>
+<text x="202.5" y="157.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.53 s</text>
+<text x="120.0" y="201.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">libreoffice</text>
+<rect x="130" y="178" width="422.2" height="13" rx="2" class="em-warn"/>
+<text x="558.2" y="184.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">3.38 s</text>
+<rect x="130" y="195" width="116.4" height="13" rx="2" class="em-green"/>
+<text x="252.4" y="201.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.93 s</text>
+<rect x="130" y="212" width="68.0" height="13" rx="2" class="em-accent"/>
+<text x="204.0" y="218.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.54 s</text>
+<text x="10.0" y="271.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-accent" text-anchor="start" dominant-baseline="central" font-weight="600">Pretend, a set</text>
+<text x="10.0" y="289.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">emerge stops on a perl slot conflict here: its bar is the time it takes to give up</text>
+<line x1="130.0" y1="299" x2="130.0" y2="417" class="em-grid" stroke-width="1"/>
+<text x="130.0" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">0</text>
+<line x1="213.3" y1="299" x2="213.3" y2="417" class="em-grid" stroke-width="1"/>
+<text x="213.3" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">3 s</text>
+<line x1="296.7" y1="299" x2="296.7" y2="417" class="em-grid" stroke-width="1"/>
+<text x="296.7" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">6 s</text>
+<line x1="380.0" y1="299" x2="380.0" y2="417" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">9 s</text>
+<line x1="463.3" y1="299" x2="463.3" y2="417" class="em-grid" stroke-width="1"/>
+<text x="463.3" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">12 s</text>
+<line x1="546.7" y1="299" x2="546.7" y2="417" class="em-grid" stroke-width="1"/>
+<text x="546.7" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">15 s</text>
+<line x1="630.0" y1="299" x2="630.0" y2="417" class="em-grid" stroke-width="1"/>
+<text x="630.0" y="429.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">18 s</text>
+<text x="120.0" y="326.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">-uDN @world</text>
+<rect x="130" y="303" width="475.9" height="13" rx="2" class="em-warn"/>
+<text x="611.9" y="309.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">17.1 s</text>
+<rect x="130" y="320" width="32.1" height="13" rx="2" class="em-green"/>
+<text x="168.1" y="326.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">1.16 s</text>
+<rect x="130" y="337" width="22.4" height="13" rx="2" class="em-accent"/>
+<text x="158.4" y="343.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.81 s</text>
+<text x="120.0" y="387.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">-e @system</text>
+<rect x="130" y="364" width="354.5" height="13" rx="2" class="em-warn"/>
+<text x="490.5" y="370.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">12.8 s</text>
+<rect x="130" y="381" width="10.6" height="13" rx="2" class="em-green"/>
+<text x="146.6" y="387.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.38 s</text>
+<rect x="130" y="398" width="14.6" height="13" rx="2" class="em-accent"/>
+<text x="150.6" y="404.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">0.53 s</text>
+<text x="10.0" y="457.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-accent" text-anchor="start" dominant-baseline="central" font-weight="600">Search, -s gcc</text>
+<line x1="130.0" y1="467" x2="130.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="130.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">0</text>
+<line x1="230.0" y1="467" x2="230.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="230.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">2 s</text>
+<line x1="330.0" y1="467" x2="330.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="330.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">4 s</text>
+<line x1="430.0" y1="467" x2="430.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="430.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">6 s</text>
+<line x1="530.0" y1="467" x2="530.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="530.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">8 s</text>
+<line x1="630.0" y1="467" x2="630.0" y2="517" class="em-grid" stroke-width="1"/>
+<text x="630.0" y="529.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">10 s</text>
+<text x="120.0" y="477.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">emerge</text>
+<rect x="130" y="471" width="459.8" height="13" rx="2" class="em-warn"/>
+<text x="595.8" y="477.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">9.20 s</text>
+<text x="120.0" y="504.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="end" dominant-baseline="central" font-weight="600">em</text>
+<rect x="130" y="498" width="3.2" height="13" rx="2" class="em-partial"/>
+<text x="139.2" y="504.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">64 ms</text>
+<text x="380.0" y="543.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">wall clock, median, linear scale per panel</text>
+<text x="10.0" y="565.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">em with resolvo does not yet run the USE co-solve loop, the widened retry or cycle splitting,</text>
+<text x="10.0" y="582.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">so its plans can differ from pubgrub's and emerge's.</text>
 </svg>
