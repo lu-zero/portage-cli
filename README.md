@@ -129,7 +129,7 @@ How `em` is built, and why.
 
 | Doc | Covers |
 |-----|--------|
-| [`docs/design/architecture.md`](./docs/design/architecture.md) | Crate dependency graph, per-crate API catalog, `em -p` pipeline |
+| [`docs/design/architecture.md`](./docs/design/architecture.md) | The crates, the `em -p` pipeline, USE stacking, post-solve checks, differences from emerge |
 | [`docs/design/root-topology.md`](./docs/design/root-topology.md) | Design authority for the root/prefix/sysroot model — read this first |
 | [`docs/design/cross-sysroot-spec.md`](./docs/design/cross-sysroot-spec.md) | How a cross target's spec becomes Portage config |
 | [`docs/design/sync-backends.md`](./docs/design/sync-backends.md) | `em sync`'s git and gix backends, and what gix still lacks |
