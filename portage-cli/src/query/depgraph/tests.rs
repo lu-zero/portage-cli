@@ -1449,6 +1449,47 @@ fn cycle_split_builds_the_package_flag_off_first_then_rebuilds_it() {
     }
 }
 
+#[cfg(feature = "resolvo")]
+#[test]
+fn resolvo_cycle_split_builds_the_package_flag_off_first_then_rebuilds_it() {
+    let fix = fixture(&docbook_cycle(), &[]);
+    let atoms = [TargetAtom::explicit("app-text/dxsl")];
+    let resolvo = |cycle_split| {
+        solve(
+            &fix,
+            Solve {
+                cycle_split,
+                ..Solve::new(&atoms).resolver(Resolver::Resolvo)
+            },
+        )
+    };
+    let ul_builds = |outcome: &super::DepgraphOutcome| {
+        names(outcome)
+            .iter()
+            .filter(|n| *n == "sys-apps/ul-1")
+            .count()
+    };
+    assert_eq!(ul_builds(&resolvo(false)), 1);
+
+    let outcome = resolvo(true);
+    assert_eq!(ul_builds(&outcome), 2, "{:?}", names(&outcome));
+    let ul: Vec<usize> = (0..outcome.plan.len())
+        .filter(|&i| outcome.plan[i].cpv.to_string() == "sys-apps/ul-1")
+        .collect();
+    let has_nls = |i: usize| {
+        outcome.plan[i]
+            .use_flags
+            .iter()
+            .any(|f| f.as_str() == "nls")
+    };
+    assert!(!has_nls(ul[0]) && has_nls(ul[1]));
+    let po4a = names(&outcome)
+        .iter()
+        .position(|n| n == "app-text/po4a-1")
+        .unwrap();
+    assert!(ul[0] < po4a && po4a < ul[1], "{:?}", names(&outcome));
+}
+
 #[test]
 fn cycle_split_opens_two_independent_cycles() {
     let pkgs: Vec<Pkg> = ["x", "y"]

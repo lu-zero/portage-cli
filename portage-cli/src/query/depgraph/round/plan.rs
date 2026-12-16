@@ -7,8 +7,8 @@ use std::time::Instant;
 use portage_atom::interner::Interned;
 use portage_atom::{Cpn, Cpv, Dep, Version};
 use portage_atom_pubgrub::{
-    CededFlag, DepEdge, GraphStats, InstallOrderResult, InstalledPolicy, MergeRoot, PortagePackage,
-    PortageVersionSet, SplitBuild, SplitCandidate, SplitOrder,
+    CededFlag, CycleSplit, DepEdge, GraphStats, InstallOrderResult, InstalledPolicy, MergeRoot,
+    PortagePackage, PortageVersionSet, SplitBuild, SplitCandidate, SplitOrder,
 };
 use portage_resolve::{bdepend_trim, cycle_split, depend_trim, repo, root_closure, subslot};
 
@@ -71,7 +71,11 @@ impl RoundCtx<'_> {
         let install_order_start = Instant::now();
         let mut ordered = provider.install_order_with_stats(&solution);
         let split = if self.cycle_split {
-            self.split_cycle(&ordered, &policy, &ceded)
+            let splittable = Splittable {
+                order: &ordered.order,
+                split: |builds: &[SplitBuild]| ordered.split(builds),
+            };
+            self.split_cycle(&splittable, ordered.cycle_splits(), &policy, &ceded)
         } else {
             None
         };
@@ -181,17 +185,17 @@ impl RoundCtx<'_> {
         }
     }
 
-    /// Split candidates, best first, while each one opens another cycle no order satisfies
-    fn split_cycle(
+    /// Split candidates of `cycles`, best first, while each one opens another cycle no order satisfies
+    fn split_cycle<F: Fn(&[SplitBuild]) -> Option<SplitOrder>>(
         &self,
-        ordered: &InstallOrderResult,
+        splittable: &Splittable<'_, F>,
+        mut cycles: Vec<CycleSplit>,
         policy: &repo::ResolvePolicy<'_>,
         ceded: &[CededFlag],
     ) -> Option<(SplitOrder, Vec<SplitBuild>)> {
         const MAX_CYCLE_SPLITS: usize = 8;
         let mut accepted: Vec<SplitBuild> = Vec::new();
         let mut split = None;
-        let mut cycles = ordered.cycle_splits();
         while accepted.len() < MAX_CYCLE_SPLITS {
             let mut tried: Vec<&SplitCandidate> = Vec::new();
             let next = cycles
@@ -208,8 +212,14 @@ impl RoundCtx<'_> {
                     }
                     tried.push(candidate);
                     let (pkg, ver) = &candidate.package;
-                    match self.try_split(ordered, policy, ceded, &accepted, candidate, cycles.len())
-                    {
+                    match self.try_split(
+                        splittable,
+                        policy,
+                        ceded,
+                        &accepted,
+                        candidate,
+                        cycles.len(),
+                    ) {
                         Ok((with, split)) => {
                             let build = with.iter().find(|b| b.package == candidate.package)?;
                             let flags: Vec<String> =
@@ -242,19 +252,19 @@ impl RoundCtx<'_> {
         split.map(|split| (split, accepted))
     }
 
-    /// `ordered` split on `accepted` plus `candidate`, if that passes and the cycle count drops below `cycles`
+    /// The order split on `accepted` plus `candidate`, if that passes and the cycle count drops below `cycles`
     ///
     /// A candidate on an already split package adds its flags to that package's first build.
-    fn try_split(
+    fn try_split<F: Fn(&[SplitBuild]) -> Option<SplitOrder>>(
         &self,
-        ordered: &InstallOrderResult,
+        splittable: &Splittable<'_, F>,
         policy: &repo::ResolvePolicy<'_>,
         ceded: &[CededFlag],
         accepted: &[SplitBuild],
         candidate: &SplitCandidate,
         cycles: usize,
     ) -> Result<(Vec<SplitBuild>, SplitOrder), String> {
-        let build = cycle_split::check(self.data, &ordered.order, policy, ceded, candidate)
+        let build = cycle_split::check(self.data, splittable.order, policy, ceded, candidate)
             .map_err(|r| format!("{r:?}"))?;
         let mut with = accepted.to_vec();
         match with.iter_mut().find(|b| b.package == build.package) {
@@ -267,7 +277,7 @@ impl RoundCtx<'_> {
             }
             None => with.push(build),
         }
-        let split = ordered.split(&with).ok_or("no flag-gated edge")?;
+        let split = (splittable.split)(&with).ok_or("no flag-gated edge")?;
         if split.remaining.len() >= cycles {
             return Err("the cycle stays".to_string());
         }
@@ -432,8 +442,6 @@ impl RoundCtx<'_> {
 #[cfg(feature = "resolvo")]
 impl RoundCtx<'_> {
     /// Turn a resolvo plan into the same merge plan a PubGrub round produces.
-    ///
-    /// Cycle splitting and the widened retry are not wired on this path; `depgraph` warns once per run.
     pub(super) fn shape_plan_resolvo(
         &self,
         targets: &Targets,
@@ -502,21 +510,31 @@ impl RoundCtx<'_> {
             .collect();
 
         let install_order_start = Instant::now();
-        let full_order: Order = plan
+        let mut full_order: Order = plan
             .install_order
             .iter()
             .map(|p| (super::to_pg(p), p.version.clone()))
             .collect();
-        let edges: Vec<DepEdge> = plan
-            .graph
-            .iter()
-            .map(|e| DepEdge {
-                from: (super::to_pg(&e.from), e.from.version.clone()),
-                to: (super::to_pg(&e.to), e.to.version.clone()),
-                class: e.class,
-                via_use_flag: e.via_use_flag,
-            })
-            .collect();
+        let edges: Vec<DepEdge> = plan.graph.iter().map(super::to_pg_edge).collect();
+        let split = if self.cycle_split {
+            let splittable = Splittable {
+                order: &full_order,
+                split: |builds: &[SplitBuild]| {
+                    split_resolvo(&plan.install_order, &plan.graph, &edges, builds)
+                },
+            };
+            let cycles = plan
+                .cycle_splits
+                .iter()
+                .map(super::to_pg_cycle_split)
+                .collect();
+            self.split_cycle(&splittable, cycles, &policy, &ceded)
+        } else {
+            None
+        };
+        if let Some((split, _)) = &split {
+            full_order = split.order.clone();
+        }
         metrics.record("install_order", install_order_start.elapsed());
 
         let order = self.needing_merge(
@@ -557,6 +575,12 @@ impl RoundCtx<'_> {
         }
         let slot_op_cpns = self.slot_operator_rebuilds(&mut order);
         let (order, closure_blockers) = self.root_closures(order, &adapter);
+        let split_builds: Vec<SplitBuild> = split.map_or_else(Vec::new, |(_, accepted)| {
+            accepted
+                .into_iter()
+                .filter(|b| survived(&order, b))
+                .collect()
+        });
         let (proposed, dep_conflicts) = target_conflicts(
             &order,
             &installed_as_solved(
@@ -585,10 +609,78 @@ impl RoundCtx<'_> {
             proposed,
             exclude_omitted,
             resume_omitted,
-            split_builds: Vec::new(),
+            split_builds,
             round_metrics: metrics,
         }
     }
+}
+
+/// An install order and how to re-order it with a set of builds split, as [`InstallOrderResult::split`] does
+struct Splittable<'a, F> {
+    order: &'a [(PortagePackage, Version)],
+    split: F,
+}
+
+/// `order` re-ordered by the shared install order without `builds`' flag-gated edges, plus a rebuild per build
+///
+/// `edges` is `graph` converted. Each rebuild goes right after the last package its dropped edges need,
+/// as [`InstallOrderResult::split`] places it; `None` when a build has no edge carrying one of its flags.
+#[cfg(feature = "resolvo")]
+fn split_resolvo(
+    order: &[portage_solver::SelectedPackage],
+    graph: &[portage_solver::DepEdge],
+    edges: &[DepEdge],
+    builds: &[SplitBuild],
+) -> Option<SplitOrder> {
+    use portage_atom_pubgrub::DepClass;
+
+    let gated = |e: &DepEdge| builds.iter().any(|b| b.gates(e));
+    let kept: Vec<portage_solver::DepEdge> = graph
+        .iter()
+        .zip(edges)
+        .filter(|(_, e)| !gated(e))
+        .map(|(g, _)| g.clone())
+        .collect();
+    let reordered = portage_solver::install_order(order, &kept);
+    let mut split: Order = reordered
+        .order
+        .iter()
+        .map(|p| (super::to_pg(p), p.version.clone()))
+        .collect();
+    let position = |node: &(PortagePackage, Version)| split.iter().position(|n| n == node);
+    let mut inserts: Vec<(usize, usize)> = Vec::with_capacity(builds.len());
+    for (i, build) in builds.iter().enumerate() {
+        let last_dep = edges
+            .iter()
+            .filter(|e| build.gates(e))
+            .filter(|e| {
+                matches!(
+                    e.class,
+                    DepClass::Depend | DepClass::Bdepend | DepClass::Rdepend
+                )
+            })
+            .filter_map(|e| position(&e.to))
+            .max()?;
+        inserts.push((last_dep.max(position(&build.package)?) + 1, i));
+    }
+    // From the back, so earlier insert points stay valid.
+    inserts.sort_unstable();
+    for &(at, i) in inserts.iter().rev() {
+        split.insert(at, builds[i].package.clone());
+    }
+    let mut rebuilds = vec![0; builds.len()];
+    for (shift, &(at, i)) in inserts.iter().enumerate() {
+        rebuilds[i] = at + shift;
+    }
+    Some(SplitOrder {
+        order: split,
+        rebuilds,
+        remaining: reordered
+            .cycle_splits
+            .iter()
+            .map(super::to_pg_cycle_split)
+            .collect(),
+    })
 }
 
 /// Whether both builds of `build`'s package are still in the trimmed `order`

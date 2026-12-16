@@ -239,6 +239,34 @@ fn to_pg_req(r: &portage_solver::UseFlagRequirement) -> UseFlagRequirement {
     }
 }
 
+/// A shared dependency edge as PubGrub's concrete edge.
+#[cfg(feature = "resolvo")]
+fn to_pg_edge(edge: &portage_solver::DepEdge) -> DepEdge {
+    DepEdge {
+        from: (to_pg(&edge.from), edge.from.version.clone()),
+        to: (to_pg(&edge.to), edge.to.version.clone()),
+        class: edge.class,
+        via_use_flag: edge.via_use_flag,
+    }
+}
+
+/// A shared cycle split as PubGrub's concrete cycle split.
+#[cfg(feature = "resolvo")]
+fn to_pg_cycle_split(split: &portage_solver::CycleSplit) -> portage_atom_pubgrub::CycleSplit {
+    portage_atom_pubgrub::CycleSplit {
+        broken: to_pg_edge(&split.broken),
+        candidates: split
+            .candidates
+            .iter()
+            .map(|c| portage_atom_pubgrub::SplitCandidate {
+                package: (to_pg(&c.package), c.package.version.clone()),
+                flag: c.flag,
+                build_time: c.build_time,
+            })
+            .collect(),
+    }
+}
+
 /// A shared dropped dep as PubGrub's concrete dropped dep.
 #[cfg(feature = "resolvo")]
 fn to_pg_dropped(dep: &portage_solver::DroppedDep) -> DroppedDep {
