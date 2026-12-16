@@ -1,4 +1,4 @@
-# `em sync` git backends
+# Sync backends
 
 `em sync` has two git backends, and a build compiles exactly one of them:
 
@@ -57,8 +57,9 @@ work moved there.
 
 ## Performance
 
-The comparison was measured on 2026-07-29 and hasn't been redone since gix 0.90.
-See `benchmarks/sync-gix-vs-git-2026-07-29.md` and `benchmarks/gix-vs-git-scale-crossover-2026-07-29.md`.
+Measured on 2026-07-29, before gix 0.90; see
+[`sync-gix-vs-git-2026-07-29.md`](../../benchmarks/sync-gix-vs-git-2026-07-29.md) and
+[`gix-vs-git-scale-crossover-2026-07-29.md`](../../benchmarks/gix-vs-git-scale-crossover-2026-07-29.md).
 
 - Build: sync-gix takes 5.4x as long to build (47 s → 4 min 14 s) and adds 6 MB to the binary.
 - Cold shallow clone of `::gentoo` from a local copy: gix is about 15% faster. Repositories smaller
@@ -73,9 +74,8 @@ See `benchmarks/sync-gix-vs-git-2026-07-29.md` and `benchmarks/gix-vs-git-scale-
 
 - Each build tests only its own backend. `cargo nextest run -p portage-cli --features sync-gix` swaps
   `git_cmd`'s tests for `git_gix`'s and adds the `gix_ext` tests.
-- CI's `test`, `clippy` and `doc` jobs build with default features. Only the `coverage` job
-  (`--all-features`) compiles sync-gix, so a clippy or rustdoc failure that only appears under
-  sync-gix doesn't fail CI.
+- CI's `test` and `clippy` jobs also build `portage-cli` with `sync-gix` (and `redb`). The `doc`
+  job does not, so a rustdoc warning that only appears under sync-gix doesn't fail CI.
 - Gaps between the two test suites:
   - `git_cmd` has no test that a matching `sync-uri` leaves the remote config alone;
   - only `git_gix` has a test for a dirty volatile repository, and the backends behave differently
