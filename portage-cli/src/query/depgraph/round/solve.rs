@@ -558,20 +558,147 @@ fn recorded_meta(
     }
 }
 
+/// A resolvo round's settled solve
+#[cfg(feature = "resolvo")]
+pub(super) struct SolvedResolvo {
+    pub(super) plan: portage_solver::Plan,
+    /// `package.use` plus the flags the co-solve fixpoint forced
+    pub(super) package_use: Vec<(Dep, Vec<UseToken>)>,
+    pub(super) applied_reqs: Vec<UseFlagRequirement>,
+    pub(super) matched_flags: Vec<MatchedFlag>,
+    pub(super) use_conflicts: Vec<UseConflict>,
+    /// Installed packages solved as rebuilt because their recorded USE breaks a USE dependency
+    pub(super) use_rebuilds: UseRebuilds,
+    /// Whether candidates outside keyword/mask/license acceptance were visible
+    pub(super) widened: bool,
+}
+
 #[cfg(feature = "resolvo")]
 impl RoundCtx<'_> {
     /// Solve `targets` plus `repairs` through the resolvo bridge.
-    ///
-    /// The USE co-solve fixpoint and the widened retry are not wired on this
-    /// path yet; [`super::super::depgraph`] warns once per run.
     pub(super) fn solve_resolvo(
         &self,
         targets: &Targets,
         repairs: &Targets,
+    ) -> anyhow::Result<SolvedResolvo> {
+        self.attempt_resolvo(targets, repairs, false)
+    }
+
+    /// [`Self::attempt`] on the resolvo bridge: re-solve until every installed package the plan
+    /// rebuilds for USE was solved as a rebuild
+    fn attempt_resolvo(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+        widened: bool,
+    ) -> anyhow::Result<SolvedResolvo> {
+        let mut use_rebuilds: UseRebuilds = self.pending_rebuilds.clone();
+        loop {
+            let mut solved = self.attempt_resolvo_with(targets, repairs, widened, &use_rebuilds)?;
+            let found: Vec<PortagePackage> = self
+                .resolvo_reinstalls(&solved, &use_rebuilds)
+                .into_iter()
+                .filter(|(_, _, rebuilt)| !rebuilt)
+                .map(|(pkg, _, _)| pkg)
+                .filter(|pkg| !use_rebuilds.contains(pkg))
+                .collect();
+            if found.is_empty() {
+                solved.use_rebuilds = use_rebuilds;
+                return Ok(solved);
+            }
+            use_rebuilds.extend(found);
+        }
+    }
+
+    /// [`Self::attempt_with`] on the resolvo bridge: the USE co-solve fixpoint and its final solve
+    fn attempt_resolvo_with(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+        widened: bool,
+        use_rebuilds: &UseRebuilds,
+    ) -> anyhow::Result<SolvedResolvo> {
+        let CosolveOutcome {
+            package_use,
+            applied: applied_reqs,
+            matched: matched_flags,
+            conflicts: use_conflicts,
+            solved,
+        } = cosolve_use_deps(
+            self.package_use.clone(),
+            self.data,
+            |pu| {
+                self.resolve_once(
+                    targets,
+                    repairs,
+                    widened,
+                    self.autosolve_use,
+                    pu,
+                    use_rebuilds,
+                )
+                .ok()
+            },
+            |plan: &portage_solver::Plan| {
+                plan.use_flag_requirements
+                    .iter()
+                    .map(super::to_pg_req)
+                    .collect()
+            },
+            |pkg, ver, flag| self.profile_pin(pkg, ver, flag),
+        );
+
+        let plan = match solved {
+            Some(plan) => plan,
+            None => match self.resolve_once(
+                targets,
+                repairs,
+                widened,
+                self.autosolve_use,
+                &package_use,
+                use_rebuilds,
+            ) {
+                Ok(plan) => plan,
+                Err(_) if self.autosolve_use => {
+                    crate::style::warn_line!(
+                        "--autosolve-use could not satisfy REQUIRED_USE; \
+                         falling back to a fixed-USE plan.",
+                    );
+                    self.resolve_once(targets, repairs, widened, false, &package_use, use_rebuilds)?
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(SolvedResolvo {
+            plan,
+            package_use,
+            applied_reqs,
+            matched_flags,
+            use_conflicts,
+            use_rebuilds: use_rebuilds.clone(),
+            widened,
+        })
+    }
+
+    /// One resolvo solve under `package_use`
+    fn resolve_once(
+        &self,
+        targets: &Targets,
+        repairs: &Targets,
+        widened: bool,
+        autosolve_use: bool,
+        package_use: &[(Dep, Vec<UseToken>)],
+        use_rebuilds: &UseRebuilds,
     ) -> anyhow::Result<portage_solver::Plan> {
         use portage_solver::Solver as _;
 
-        let mut provider = self.build_resolvo_provider(targets, repairs);
+        let mut provider = self.build_resolvo_provider(
+            targets,
+            repairs,
+            widened,
+            autosolve_use,
+            package_use,
+            use_rebuilds,
+        );
         let specs: Vec<portage_solver::TargetSpec> = targets
             .iter()
             .map(|(pkg, vs)| target_spec(pkg, vs))
@@ -591,6 +718,36 @@ impl RoundCtx<'_> {
         Ok(plan)
     }
 
+    /// The plan's USE requirements on installed versions: the VDB package, the requirement, and
+    /// whether the solve already rebuilt it
+    pub(super) fn resolvo_reinstalls<'p>(
+        &self,
+        solved: &'p SolvedResolvo,
+        use_rebuilds: &UseRebuilds,
+    ) -> Vec<(PortagePackage, &'p portage_solver::UseFlagRequirement, bool)> {
+        let adapter = self.adapter(&solved.package_use, self.autosolve_use, solved.widened);
+        let policy = adapter.policy();
+        solved
+            .plan
+            .use_flag_requirements
+            .iter()
+            .filter_map(|r| {
+                let e = self.target_installed.iter().find(|e| {
+                    e.cpn == r.cpn
+                        && e.version == r.version
+                        && e.slot.filter(|s| !s.is_empty()) == r.slot
+                })?;
+                let pkg = match r.slot {
+                    Some(s) => PortagePackage::slotted(e.cpn, s),
+                    None => PortagePackage::unslotted(e.cpn),
+                };
+                let rebuilt =
+                    self.emptytree_native || self.rebuilt_for_use(e, &pkg, &policy, use_rebuilds);
+                Some((pkg, r, rebuilt))
+            })
+            .collect()
+    }
+
     /// A fresh resolvo provider configured like [`Self::build_provider`].
     ///
     /// No provider cache on this path: each solve builds its own.
@@ -598,11 +755,15 @@ impl RoundCtx<'_> {
         &self,
         targets: &Targets,
         repairs: &Targets,
+        widened: bool,
+        autosolve_use: bool,
+        package_use: &[(Dep, Vec<UseToken>)],
+        use_rebuilds: &UseRebuilds,
     ) -> portage_atom_resolvo::PortageDependencyProvider {
         use portage_atom_resolvo::{InstalledSet, PortageDependencyProvider as ResProvider};
         use portage_solver::Solver as _;
 
-        let adapter = self.adapter(self.package_use, self.autosolve_use, false);
+        let adapter = self.adapter(package_use, autosolve_use, widened);
         let policy = adapter.policy();
         let mut installed = InstalledSet::new();
         for (e, blockers) in self.target_installed.iter().zip(self.installed_blockers) {
@@ -611,8 +772,8 @@ impl RoundCtx<'_> {
                 Some(s) => PortagePackage::slotted(e.cpn, s),
                 None => PortagePackage::unslotted(e.cpn),
             };
-            let rebuild = self.emptytree_native
-                || self.rebuilt_for_use(e, &pkg, &policy, self.pending_rebuilds);
+            let rebuild =
+                self.emptytree_native || self.rebuilt_for_use(e, &pkg, &policy, use_rebuilds);
             let installed_policy = if rebuild {
                 portage_solver::InstalledPolicy::Rebuild
             } else {

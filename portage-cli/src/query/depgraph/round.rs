@@ -116,19 +116,7 @@ impl Settled {
         match self {
             Self::Pubgrub { provider, .. } => provider.use_flag_requirements().to_vec(),
             #[cfg(feature = "resolvo")]
-            Self::Resolvo(plan) => plan
-                .use_flag_requirements
-                .iter()
-                .map(|r| UseFlagRequirement {
-                    package: PortagePackage::unslotted(r.cpn),
-                    version: r.version.clone(),
-                    upgrade_to: r.upgrade_to.clone(),
-                    required_enabled: r.required_enabled.clone(),
-                    required_disabled: r.required_disabled.clone(),
-                    required_by: r.required_by.clone(),
-                    demands: Vec::new(),
-                })
-                .collect(),
+            Self::Resolvo(plan) => plan.use_flag_requirements.iter().map(to_pg_req).collect(),
         }
     }
 
@@ -221,6 +209,33 @@ fn to_pg(pkg: &portage_solver::SelectedPackage) -> PortagePackage {
     match pkg.slot {
         Some(slot) => PortagePackage::slotted_at(pkg.cpn, slot, pkg.merge_root),
         None => PortagePackage::unslotted_at(pkg.cpn, pkg.merge_root),
+    }
+}
+
+/// A shared USE-flag requirement in PubGrub's concrete shape.
+#[cfg(feature = "resolvo")]
+fn to_pg_req(r: &portage_solver::UseFlagRequirement) -> UseFlagRequirement {
+    UseFlagRequirement {
+        package: match r.slot {
+            Some(slot) => PortagePackage::slotted(r.cpn, slot),
+            None => PortagePackage::unslotted(r.cpn),
+        },
+        version: r.version.clone(),
+        upgrade_to: r.upgrade_to.clone(),
+        required_enabled: r.required_enabled.clone(),
+        required_disabled: r.required_disabled.clone(),
+        required_by: r.required_by.clone(),
+        demands: r
+            .demands
+            .iter()
+            .map(|d| portage_atom_pubgrub::UseDemand {
+                flag: d.flag,
+                enable: d.enable,
+                parent: to_pg(&d.parent),
+                parent_version: d.parent.version.clone(),
+                kind: d.kind,
+            })
+            .collect(),
     }
 }
 
@@ -344,8 +359,8 @@ pub(super) fn solve_round(
         }
         #[cfg(feature = "resolvo")]
         crate::cli::Resolver::Resolvo => {
-            let plan = ctx.solve_resolvo(&targets, repairs)?;
-            Ok(ctx.shape_plan_resolvo(&targets, repairs, plan))
+            let solved = ctx.solve_resolvo(&targets, repairs)?;
+            Ok(ctx.shape_plan_resolvo(&targets, repairs, solved))
         }
         #[cfg(not(feature = "resolvo"))]
         crate::cli::Resolver::Resolvo => {

@@ -433,15 +433,28 @@ impl RoundCtx<'_> {
 impl RoundCtx<'_> {
     /// Turn a resolvo plan into the same merge plan a PubGrub round produces.
     ///
-    /// Cycle splitting, the USE co-solve fixpoint and the widened retry are
-    /// not wired on this path; `depgraph` warns once per run.
+    /// Cycle splitting and the widened retry are not wired on this path; `depgraph` warns once per run.
     pub(super) fn shape_plan_resolvo(
         &self,
         targets: &Targets,
         repairs: &Targets,
-        plan: portage_solver::Plan,
+        solved: super::solve::SolvedResolvo,
     ) -> RoundOutcome {
         let mut metrics = ResolveMetrics::default();
+        let reinstalls: Vec<super::super::Reinstall> = self
+            .resolvo_reinstalls(&solved, &solved.use_rebuilds)
+            .into_iter()
+            .map(|(pkg, r, _)| (pkg, r.version.clone(), r.upgrade_to.clone()))
+            .collect();
+        let super::solve::SolvedResolvo {
+            plan,
+            package_use,
+            applied_reqs,
+            matched_flags,
+            use_conflicts,
+            use_rebuilds,
+            widened: _,
+        } = solved;
         let selected: Vec<(PortagePackage, Version)> = plan
             .selected
             .iter()
@@ -457,7 +470,7 @@ impl RoundCtx<'_> {
                 flipped: c.flipped,
             })
             .collect();
-        let package_use = fold_ceded_use(self.package_use.clone(), &ceded, &selected);
+        let package_use = fold_ceded_use(package_use, &ceded, &selected);
         let adapter = self.adapter(&package_use, false, false);
         let policy = adapter.policy();
 
@@ -465,17 +478,6 @@ impl RoundCtx<'_> {
             plan.dropped_deps.iter().map(super::to_pg_dropped).collect();
         let autounmask_candidates = repo::find_autounmask_candidates(self.data, &dropped, &policy);
 
-        let reinstalls: Vec<super::super::Reinstall> = plan
-            .use_flag_requirements
-            .iter()
-            .map(|r| {
-                (
-                    PortagePackage::unslotted(r.cpn),
-                    r.version.clone(),
-                    r.upgrade_to.clone(),
-                )
-            })
-            .collect();
         let (reinstall_cpns, upgrades) = rebuild_sets(&reinstalls);
 
         let policies: HashMap<
@@ -493,8 +495,8 @@ impl RoundCtx<'_> {
                     Some(s) => PortagePackage::slotted(e.cpn, s),
                     None => PortagePackage::unslotted(e.cpn),
                 };
-                let rebuild = self.emptytree_native
-                    || self.rebuilt_for_use(e, &pkg, &policy, self.pending_rebuilds);
+                let rebuild =
+                    self.emptytree_native || self.rebuilt_for_use(e, &pkg, &policy, &use_rebuilds);
                 ((e.cpn, slot), rebuild)
             })
             .collect();
@@ -572,9 +574,9 @@ impl RoundCtx<'_> {
             edges,
             closure_blockers,
             package_use,
-            applied_reqs: Vec::new(),
-            matched_flags: Vec::new(),
-            use_conflicts: Vec::new(),
+            applied_reqs,
+            matched_flags,
+            use_conflicts,
             ceded,
             autounmask_candidates,
             widened_autounmask_candidates: Vec::new(),
