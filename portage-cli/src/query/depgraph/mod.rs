@@ -390,12 +390,6 @@ pub(super) struct HeldBack {
 
 pub async fn depgraph(opts: DepgraphOpts<'_>) -> anyhow::Result<DepgraphOutcome> {
     check_resolver(opts.resolver)?;
-    #[cfg(feature = "resolvo")]
-    if matches!(opts.resolver, crate::cli::Resolver::Resolvo) {
-        crate::style::warn_line!(
-            "--resolver=resolvo: the USE co-solve fixpoint, widened retry and cycle splitting are not wired yet"
-        );
-    }
     let mut metrics = ResolveMetrics::default();
     let prepared = prepare::prepare(opts, &mut metrics).await?;
     let resolved = resolve(&prepared, &mut metrics)?;
