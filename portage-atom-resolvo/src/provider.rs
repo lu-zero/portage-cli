@@ -2516,11 +2516,65 @@ impl PortageDependencyProvider {
                         entries.extend(children.iter());
                     }
                 }
-                DepEntry::AnyOf(children)
-                | DepEntry::ExactlyOneOf(children)
+                // Only the branch the plan takes demands anything: none when one already holds,
+                // else the first whose packages are all selected.
+                DepEntry::AnyOf(children) => {
+                    let fits = |use_holds| {
+                        children
+                            .iter()
+                            .find(|c| self.branch_fits(parent, c, selected, ceded, prev, use_holds))
+                    };
+                    if fits(true).is_none() {
+                        entries.extend(fits(false));
+                    }
+                }
+                DepEntry::ExactlyOneOf(children)
                 | DepEntry::AtMostOneOf(children)
                 | DepEntry::AllOf(children) => entries.extend(children.iter()),
             }
+        }
+    }
+
+    /// Whether every package `entry` needs is selected and, with `use_holds`, its USE deps hold
+    fn branch_fits(
+        &self,
+        parent: SolvableId,
+        entry: &DepEntry,
+        selected: &HashMap<Cpn, Vec<SolvableId>>,
+        ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        prev: &HashMap<Cpn, UseAcc>,
+        use_holds: bool,
+    ) -> bool {
+        let fits = |e: &DepEntry| self.branch_fits(parent, e, selected, ceded, prev, use_holds);
+        match entry {
+            DepEntry::Atom(dep) if dep.blocker.is_some() => true,
+            DepEntry::Atom(dep) => selected.get(&dep.cpn).into_iter().flatten().any(|&target| {
+                atom_targets(dep, self.pool.resolve_solvable(target))
+                    && (!use_holds
+                        || dep.use_deps.iter().flatten().all(|ud| {
+                            let parent_on = self
+                                .flag_enabled(parent, ud.flag, ceded, prev)
+                                .unwrap_or(false);
+                            let target_on = self
+                                .flag_enabled(target, ud.flag, ceded, prev)
+                                .unwrap_or(matches!(ud.default, Some(UseDefault::Enabled)));
+                            eval_violated_use_dep(ud.kind, target_on, parent_on).is_none()
+                        }))
+            }),
+            DepEntry::UseConditional {
+                flag,
+                negate,
+                children,
+            } => {
+                let on = self
+                    .flag_enabled(parent, *flag, ceded, prev)
+                    .unwrap_or(false);
+                on == *negate || children.iter().all(fits)
+            }
+            DepEntry::AnyOf(children) => children.iter().any(fits),
+            DepEntry::ExactlyOneOf(children)
+            | DepEntry::AtMostOneOf(children)
+            | DepEntry::AllOf(children) => children.iter().all(fits),
         }
     }
 

@@ -1631,6 +1631,42 @@ fn a_blockers_use_dep_demands_no_flag() {
 }
 
 #[test]
+fn an_any_of_branch_that_holds_spares_the_others() {
+    use portage_solver::Solver as SolverTrait;
+    let atom = |s: &str| DepEntry::Atom(Dep::parse(s).unwrap());
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/a-1.0",
+        "0",
+        vec![
+            atom("dev-lib/bar"),
+            atom("dev-lib/baz"),
+            DepEntry::AnyOf(vec![atom("dev-lib/bar[x]"), atom("dev-lib/baz[y]")]),
+            DepEntry::AnyOf(vec![atom("dev-lib/baz[z]"), atom("dev-lib/bar[w]")]),
+        ],
+    ));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]).iuse(&["x", "w"]));
+    repo.add_pkg(
+        pkg("dev-lib/baz-1.0", "0", vec![])
+            .iuse(&["y", "z"])
+            .use_flags(&["y"]),
+    );
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "a"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    let demanded: Vec<(String, Vec<&str>)> = plan
+        .use_flag_requirements
+        .iter()
+        .map(|r| {
+            let flags = r.required_enabled.iter().map(|f| f.as_str()).collect();
+            (r.cpn.to_string(), flags)
+        })
+        .collect();
+    assert_eq!(demanded, [("dev-lib/baz".to_string(), vec!["z"])]);
+}
+
+#[test]
 fn solver_decided_flag_does_not_override_another_package() {
     // a cedes ssl to the solver; b has ssl fixed on and !ssl? ( x ).
     let mut repo = InMemoryRepository::new();
