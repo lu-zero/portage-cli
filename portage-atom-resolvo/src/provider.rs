@@ -17,8 +17,8 @@ use portage_solver::{
     BlockerHit, BlockerVictim, CededFlag, DepClass, DroppedDep, HeldBackTarget, InstalledPackage,
     InstalledPolicy, InstalledVersion, MergeRoot, PackageDeps, PackageRepository, Plan,
     RequiredUse, SelectedPackage, Selection, SelectionFacts, SlotOperatorBinding, SolveError,
-    Solver as SolverTrait, TargetSpec, UseConfig, UseFlagRequirement, UseFlagState, VersionFacts,
-    Violation,
+    Solver as SolverTrait, TargetSpec, UseConfig, UseDemand, UseFlagRequirement, UseFlagState,
+    VersionFacts, Violation,
 };
 use resolvo::{
     Candidates, Condition, ConditionId, ConditionalRequirement, DenseIndex, Dependencies,
@@ -128,19 +128,48 @@ enum RuOperand {
 }
 
 /// One target's accumulated USE demands in the post-solve pass
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct UseAcc {
     version: Option<Version>,
+    slot: Option<Interned<DefaultInterner>>,
     enable: BTreeSet<Interned<DefaultInterner>>,
     disable: BTreeSet<Interned<DefaultInterner>>,
     requirers: BTreeSet<String>,
+    demands: Vec<UseDemand>,
+}
+
+impl UseAcc {
+    /// Record that `requirer` needs `flag` at `need` on this target; returns whether the flag sets grew
+    fn record(&mut self, flag: Interned<DefaultInterner>, need: bool, requirer: &str) -> bool {
+        self.requirers.insert(requirer.to_string());
+        if need {
+            self.enable.insert(flag)
+        } else {
+            self.disable.insert(flag)
+        }
+    }
 }
 
 /// Accumulated USE demands, keyed by the target package
+///
+/// Each pass reads the flag state of the previous one, so what a pass records does not depend
+/// on the order it visits the parents in.
 #[derive(Default)]
 struct UseAccumulator {
     by_target: HashMap<Cpn, UseAcc>,
     grown: bool,
+}
+
+impl UseAccumulator {
+    /// The entry for `target`, stamped with its version and slot on first use
+    fn entry(&mut self, target: &Candidate) -> &mut UseAcc {
+        let entry = self.by_target.entry(target.cpv.cpn).or_default();
+        if entry.version.is_none() {
+            entry.version = Some(target.cpv.version.clone());
+            entry.slot = target.slot;
+        }
+        entry
+    }
 }
 
 /// A root atom's USE deps, interned for the current solve
@@ -2395,10 +2424,10 @@ impl PortageDependencyProvider {
         sid: SolvableId,
         flag: Interned<DefaultInterner>,
         ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
-        acc: &UseAccumulator,
+        prev: &HashMap<Cpn, UseAcc>,
     ) -> Option<bool> {
         let meta = self.pool.resolve_solvable(sid);
-        if let Some(entry) = acc.by_target.get(&meta.cpv.cpn) {
+        if let Some(entry) = prev.get(&meta.cpv.cpn) {
             if entry.enable.contains(&flag) {
                 return Some(true);
             }
@@ -2416,17 +2445,19 @@ impl PortageDependencyProvider {
 
     /// Accumulate the `[flag]` USE-dep violations of one selected solvable.
     ///
-    /// Conditional entries follow the accumulated flag state, so a flag demanded
-    /// by an earlier parent re-opens the branches gated on it on the next pass.
+    /// Flags are read from `prev`, the previous pass: a flag demanded there re-opens the
+    /// conditional branches gated on it in this one.
     fn accumulate_use_deps(
         &self,
         parent: SolvableId,
         selected: &HashMap<Cpn, Vec<SolvableId>>,
         ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        prev: &HashMap<Cpn, UseAcc>,
         acc: &mut UseAccumulator,
     ) {
         let parent_meta = self.pool.resolve_solvable(parent);
         let parent_str = parent_meta.cpv.cpn.to_string();
+        let parent_pkg = self.selected(parent);
         let mut entries: Vec<&DepEntry> = parent_meta
             .dependencies
             .iter_classes()
@@ -2435,7 +2466,9 @@ impl PortageDependencyProvider {
         while let Some(entry) = entries.pop() {
             match entry {
                 DepEntry::Atom(dep) => {
-                    let Some(use_deps) = &dep.use_deps else {
+                    // A blocker's USE deps narrow what it blocks; they demand nothing.
+                    let Some(use_deps) = dep.use_deps.as_ref().filter(|_| dep.blocker.is_none())
+                    else {
                         continue;
                     };
                     for &target in selected.get(&dep.cpn).into_iter().flatten() {
@@ -2445,26 +2478,29 @@ impl PortageDependencyProvider {
                         }
                         for ud in use_deps {
                             let parent_on = self
-                                .flag_enabled(parent, ud.flag, ceded, acc)
+                                .flag_enabled(parent, ud.flag, ceded, prev)
                                 .unwrap_or(false);
                             let target_on = self
-                                .flag_enabled(target, ud.flag, ceded, acc)
+                                .flag_enabled(target, ud.flag, ceded, prev)
                                 .unwrap_or(matches!(ud.default, Some(UseDefault::Enabled)));
                             let Some(need) = eval_violated_use_dep(ud.kind, target_on, parent_on)
                             else {
                                 continue;
                             };
-                            let entry = acc.by_target.entry(target_meta.cpv.cpn).or_default();
-                            entry
-                                .version
-                                .get_or_insert_with(|| target_meta.cpv.version.clone());
-                            let added = if need {
-                                entry.enable.insert(ud.flag)
-                            } else {
-                                entry.disable.insert(ud.flag)
-                            };
-                            acc.grown |= added;
-                            entry.requirers.insert(parent_str.clone());
+                            let entry = acc.entry(target_meta);
+                            let grown = entry.record(ud.flag, need, &parent_str);
+                            if let Some(parent) = &parent_pkg {
+                                let demand = UseDemand {
+                                    flag: ud.flag,
+                                    enable: need,
+                                    parent: parent.clone(),
+                                    kind: ud.kind,
+                                };
+                                if !entry.demands.contains(&demand) {
+                                    entry.demands.push(demand);
+                                }
+                            }
+                            acc.grown |= grown;
                         }
                     }
                 }
@@ -2474,7 +2510,7 @@ impl PortageDependencyProvider {
                     children,
                 } => {
                     let on = self
-                        .flag_enabled(parent, *flag, ceded, acc)
+                        .flag_enabled(parent, *flag, ceded, prev)
                         .unwrap_or(false);
                     if on != *negate {
                         entries.extend(children.iter());
@@ -2513,27 +2549,18 @@ impl PortageDependencyProvider {
         use_deps: &[UseDep],
         label: &str,
         ceded: &HashMap<(Cpn, Interned<DefaultInterner>), bool>,
+        prev: &HashMap<Cpn, UseAcc>,
         acc: &mut UseAccumulator,
     ) {
         let target_meta = self.pool.resolve_solvable(target);
         for ud in use_deps {
             let target_on = self
-                .flag_enabled(target, ud.flag, ceded, acc)
+                .flag_enabled(target, ud.flag, ceded, prev)
                 .unwrap_or(matches!(ud.default, Some(UseDefault::Enabled)));
             let Some(need) = eval_violated_use_dep(ud.kind, target_on, false) else {
                 continue;
             };
-            let entry = acc.by_target.entry(target_meta.cpv.cpn).or_default();
-            entry
-                .version
-                .get_or_insert_with(|| target_meta.cpv.version.clone());
-            let added = if need {
-                entry.enable.insert(ud.flag)
-            } else {
-                entry.disable.insert(ud.flag)
-            };
-            acc.grown |= added;
-            entry.requirers.insert(label.to_string());
+            acc.grown |= acc.entry(target_meta).record(ud.flag, need, label);
         }
     }
 
@@ -2549,8 +2576,9 @@ impl PortageDependencyProvider {
         let by_cpn = self.by_cpn(selected);
         loop {
             acc.grown = false;
+            let prev = acc.by_target.clone();
             for &parent in selected {
-                self.accumulate_use_deps(parent, &by_cpn, ceded, &mut acc);
+                self.accumulate_use_deps(parent, &by_cpn, ceded, &prev, &mut acc);
             }
             for root in &self.root_use_deps {
                 for target in self.root_use_targets(&root.requirement, selected) {
@@ -2559,6 +2587,7 @@ impl PortageDependencyProvider {
                         &root.use_deps,
                         &root.label,
                         ceded,
+                        &prev,
                         &mut acc,
                     );
                 }
@@ -2585,7 +2614,7 @@ impl PortageDependencyProvider {
                 .collect();
             for (cpn, version, sid) in upgrades {
                 upgrade_to.insert(cpn, version);
-                self.accumulate_use_deps(sid, &by_cpn, ceded, &mut acc);
+                self.accumulate_use_deps(sid, &by_cpn, ceded, &prev, &mut acc);
             }
             if !acc.grown {
                 break;
@@ -2597,11 +2626,13 @@ impl PortageDependencyProvider {
             .filter_map(|(cpn, entry)| {
                 Some(UseFlagRequirement {
                     cpn,
+                    slot: entry.slot,
                     version: entry.version?,
                     upgrade_to: upgrade_to.remove(&cpn),
                     required_enabled: entry.enable.into_iter().collect(),
                     required_disabled: entry.disable.into_iter().collect(),
                     required_by: entry.requirers.into_iter().collect(),
+                    demands: entry.demands,
                 })
             })
             .collect();

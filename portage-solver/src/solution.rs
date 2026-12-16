@@ -6,7 +6,7 @@
 //! algorithm produced them.
 
 use portage_atom::interner::{DefaultInterner, Interned};
-use portage_atom::{Cpn, Dep, Operator, Version};
+use portage_atom::{Cpn, Dep, Operator, UseDepKind, Version};
 use thiserror::Error;
 use version_ranges::Ranges;
 
@@ -274,6 +274,8 @@ pub struct CededFlag {
 pub struct UseFlagRequirement {
     /// Package whose flags are constrained
     pub cpn: Cpn,
+    /// Slot of the constrained version
+    pub slot: Option<Interned<DefaultInterner>>,
     /// Version the constraint applies to
     pub version: Version,
     /// If the post-solve fixpoint upgraded the version, the upgraded target
@@ -284,6 +286,23 @@ pub struct UseFlagRequirement {
     pub required_disabled: Vec<Interned<DefaultInterner>>,
     /// CPNs of the packages driving this requirement
     pub required_by: Vec<String>,
+    /// Each package dependency's USE demand behind `required_enabled` and `required_disabled`
+    ///
+    /// Demands of the requested atoms themselves are credited in `required_by` only.
+    pub demands: Vec<UseDemand>,
+}
+
+/// One USE dependency's demand on a flag of the package it names (PMS 8.3.4)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseDemand {
+    /// The flag, on the package the dependency names
+    pub flag: Interned<DefaultInterner>,
+    /// Whether the flag must be enabled
+    pub enable: bool,
+    /// The package whose dependency it is
+    pub parent: SelectedPackage,
+    /// The USE dependency's form: `[flag]`, `[flag=]`, `[!flag?]`, …
+    pub kind: UseDepKind,
 }
 
 /// One package satisfied by a blocker's atom after the plan

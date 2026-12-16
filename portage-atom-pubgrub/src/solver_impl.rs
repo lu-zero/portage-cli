@@ -15,7 +15,7 @@
 use portage_solver::{
     BlockerHit as SharedBlockerHit, BlockerVictim as SharedBlockerVictim, CededFlag, DepEdge,
     DroppedDep, HeldBackTarget as SharedHeldBackTarget, InstalledPackage as SolverInstalled, Plan,
-    SelectedPackage, Selection, SelectionFacts, SolveError, Solver, TargetSpec, UseDep,
+    SelectedPackage, Selection, SelectionFacts, SolveError, Solver, TargetSpec, UseDemand, UseDep,
     UseFlagRequirement, Violation, install_order,
 };
 use pubgrub::PubGrubError;
@@ -222,11 +222,24 @@ impl PortageDependencyProvider {
                 .filter(|r| !r.package.is_virtual())
                 .map(|r| UseFlagRequirement {
                     cpn: *r.package.cpn(),
+                    slot: r.package.slot(),
                     version: r.version.clone(),
                     upgrade_to: r.upgrade_to.clone(),
                     required_enabled: r.required_enabled.clone(),
                     required_disabled: r.required_disabled.clone(),
                     required_by: r.required_by.clone(),
+                    demands: r
+                        .demands
+                        .iter()
+                        .filter_map(|d| {
+                            Some(UseDemand {
+                                flag: d.flag,
+                                enable: d.enable,
+                                parent: to_selected(&d.parent, &d.parent_version)?,
+                                kind: d.kind,
+                            })
+                        })
+                        .collect(),
                 })
                 .collect(),
             violations,

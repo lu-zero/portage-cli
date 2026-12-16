@@ -1573,6 +1573,64 @@ fn use_dep_equality_reads_the_parent() {
 }
 
 #[test]
+fn every_parent_demanding_a_flag_is_credited() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    for parent in ["app-misc/a-1.0", "app-misc/b-1.0"] {
+        repo.add_pkg(pkg(
+            parent,
+            "0",
+            vec![DepEntry::Atom(Dep::parse("dev-lib/bar[ssl]").unwrap())],
+        ));
+    }
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]).iuse(&["ssl"]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let targets = [
+        portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "a"), None),
+        portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "b"), None),
+    ];
+    let plan = SolverTrait::resolve_targets(&mut provider, &targets).unwrap();
+
+    let [req] = plan.use_flag_requirements.as_slice() else {
+        panic!("one requirement on bar: {:?}", plan.use_flag_requirements);
+    };
+    assert_eq!(req.slot, Some(Interned::intern("0")));
+    assert_eq!(req.required_by, ["app-misc/a", "app-misc/b"]);
+    let mut parents: Vec<String> = req
+        .demands
+        .iter()
+        .map(|d| format!("{}{}", d.parent.cpn, if d.enable { "+" } else { "-" }))
+        .collect();
+    parents.sort();
+    assert_eq!(parents, ["app-misc/a+", "app-misc/b+"]);
+}
+
+#[test]
+fn a_blockers_use_dep_demands_no_flag() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/a-1.0",
+        "0",
+        vec![
+            DepEntry::Atom(Dep::parse("dev-lib/bar").unwrap()),
+            DepEntry::Atom(Dep::parse("!dev-lib/bar[kill]").unwrap()),
+        ],
+    ));
+    repo.add_pkg(pkg("dev-lib/bar-1.0", "0", vec![]).iuse(&["kill"]));
+
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "a"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert!(
+        plan.use_flag_requirements.is_empty(),
+        "{:?}",
+        plan.use_flag_requirements
+    );
+}
+
+#[test]
 fn solver_decided_flag_does_not_override_another_package() {
     // a cedes ssl to the solver; b has ssl fixed on and !ssl? ( x ).
     let mut repo = InMemoryRepository::new();
