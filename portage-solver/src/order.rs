@@ -49,6 +49,78 @@ pub struct SplitCandidate {
     pub build_time: bool,
 }
 
+/// A package built twice to break a cycle: first with `flags` off, then again with them on
+#[derive(Debug, Clone)]
+pub struct SplitBuild {
+    /// The package built twice
+    pub package: SelectedPackage,
+    /// The flags off in the first build
+    pub flags: Vec<Interned<DefaultInterner>>,
+}
+
+impl SplitBuild {
+    /// Whether `edge` is one of the package's own, gated by one of the flags
+    pub fn gates(&self, edge: &DepEdge) -> bool {
+        edge.from == self.package && edge.via_use_flag.is_some_and(|f| self.flags.contains(&f))
+    }
+}
+
+/// An install order with packages built twice, flags off and then on; see [`InstallOrderResult::split`]
+#[derive(Debug, Clone)]
+pub struct SplitOrder {
+    /// The order, listing each split package at its flag-off position and again at its rebuild
+    pub order: Vec<SelectedPackage>,
+    /// Where each build's flags-on rebuild sits in `order`, in the order of the builds
+    pub rebuilds: Vec<usize>,
+    /// The cycles the order still breaks with the flags off
+    pub remaining: Vec<CycleSplit>,
+}
+
+impl InstallOrderResult {
+    /// This order again with each build's flag-gated edges dropped, and a flags-on rebuild inserted per build
+    ///
+    /// Each rebuild goes right after the last package its dropped edges need. `None` when a build has no
+    /// edge carrying one of its flags.
+    pub fn split(&self, builds: &[SplitBuild]) -> Option<SplitOrder> {
+        let gated = |e: &DepEdge| builds.iter().any(|b| b.gates(e));
+        let (dropped, kept): (Vec<&DepEdge>, Vec<&DepEdge>) =
+            self.edges.iter().partition(|e| gated(e));
+        let kept: Vec<DepEdge> = kept.into_iter().cloned().collect();
+        let reordered = install_order(&self.order, &kept);
+        let position = |node: &SelectedPackage| reordered.order.iter().position(|n| n == node);
+        let mut inserts: Vec<(usize, usize)> = Vec::with_capacity(builds.len());
+        for (i, build) in builds.iter().enumerate() {
+            let last_dep = dropped
+                .iter()
+                .filter(|e| build.gates(e))
+                .filter(|e| {
+                    matches!(
+                        e.class,
+                        DepClass::Depend | DepClass::Bdepend | DepClass::Rdepend
+                    )
+                })
+                .filter_map(|e| position(&e.to))
+                .max()?;
+            inserts.push((last_dep.max(position(&build.package)?) + 1, i));
+        }
+        let mut order = reordered.order;
+        // From the back, so earlier insert points stay valid; a later build goes after an earlier one at the same point.
+        inserts.sort_unstable();
+        for &(at, i) in inserts.iter().rev() {
+            order.insert(at, builds[i].package.clone());
+        }
+        let mut rebuilds = vec![0; builds.len()];
+        for (shift, &(at, i)) in inserts.iter().enumerate() {
+            rebuilds[i] = at + shift;
+        }
+        Some(SplitOrder {
+            order,
+            rebuilds,
+            remaining: reordered.cycle_splits,
+        })
+    }
+}
+
 /// Order `selected` so a dependency installs before its dependent.
 pub fn install_order(selected: &[SelectedPackage], graph: &[DepEdge]) -> InstallOrderResult {
     let order = order_graph(selected, graph);
@@ -726,16 +798,77 @@ mod tests {
         assert_eq!(names(&one), ["c", "b", "a"]);
     }
 
+    fn flagged(
+        from: &SelectedPackage,
+        to: &SelectedPackage,
+        class: DepClass,
+        flag: &str,
+    ) -> DepEdge {
+        DepEdge {
+            via_use_flag: Some(Interned::intern(flag)),
+            ..edge(from, to, class)
+        }
+    }
+
+    #[test]
+    fn a_split_puts_the_rebuild_after_the_dependency_its_flag_gates() {
+        // a needs b to build with nls on, and b needs a at runtime: build a without nls, then b, then a again.
+        let (a, b) = (node("a"), node("b"));
+        let graph = vec![
+            flagged(&a, &b, DepClass::Depend, "nls"),
+            edge(&b, &a, DepClass::Rdepend),
+        ];
+        let result = install_order(&[b.clone(), a.clone()], &graph);
+        let build = SplitBuild {
+            package: a.clone(),
+            flags: vec![Interned::intern("nls")],
+        };
+        let split = result.split(&[build]).expect("a has an nls-gated edge");
+        assert_eq!(names(&split.order), ["a", "b", "a"]);
+        assert_eq!(split.rebuilds, [2]);
+        assert!(split.remaining.is_empty(), "{:?}", split.remaining);
+    }
+
+    #[test]
+    fn a_split_whose_flags_gate_no_edge_is_refused() {
+        let (a, b) = (node("a"), node("b"));
+        let graph = vec![
+            flagged(&a, &b, DepClass::Depend, "nls"),
+            edge(&b, &a, DepClass::Rdepend),
+        ];
+        let result = install_order(&[a.clone(), b.clone()], &graph);
+        let build = SplitBuild {
+            package: a,
+            flags: vec![Interned::intern("xattr")],
+        };
+        assert!(result.split(&[build]).is_none());
+    }
+
+    #[test]
+    fn two_splits_at_one_point_keep_the_builds_in_order() {
+        // c needs both a and b, each built twice: both rebuilds land after c, in the order of the builds.
+        let (a, b, c) = (node("a"), node("b"), node("c"));
+        let graph = vec![
+            flagged(&a, &c, DepClass::Depend, "nls"),
+            edge(&c, &a, DepClass::Rdepend),
+            flagged(&b, &c, DepClass::Depend, "nls"),
+            edge(&c, &b, DepClass::Rdepend),
+        ];
+        let result = install_order(&[a.clone(), b.clone(), c.clone()], &graph);
+        let build = |p: &SelectedPackage| SplitBuild {
+            package: p.clone(),
+            flags: vec![Interned::intern("nls")],
+        };
+        let split = result
+            .split(&[build(&a), build(&b)])
+            .expect("both have nls-gated edges");
+        assert_eq!(names(&split.order), ["b", "a", "c", "a", "b"]);
+        assert_eq!(split.rebuilds, [3, 4]);
+    }
+
     #[test]
     fn cycle_splits_order_does_not_depend_on_edge_order() {
         let (a, b, c, d) = (node("a"), node("b"), node("c"), node("d"));
-        let flagged =
-            |from: &SelectedPackage, to: &SelectedPackage, class: DepClass, flag: &str| DepEdge {
-                from: from.clone(),
-                to: to.clone(),
-                class,
-                via_use_flag: Some(Interned::intern(flag)),
-            };
         let cycle1 = vec![
             flagged(&a, &b, DepClass::Depend, "nls"),
             edge(&b, &a, DepClass::Rdepend),

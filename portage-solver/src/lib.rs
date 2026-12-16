@@ -39,7 +39,9 @@ pub use facts::{
     DepClass, IUseDefault, InstalledVersion, PackageDeps, PackageRepository, VersionFacts,
     WithInstalled, rank_slots_by_version,
 };
-pub use order::{CycleSplit, InstallOrderResult, SplitCandidate, install_order};
+pub use order::{
+    CycleSplit, InstallOrderResult, SplitBuild, SplitCandidate, SplitOrder, install_order,
+};
 pub use required_use::RequiredUse;
 pub use solution::{
     BlockerHit, BlockerVictim, CededFlag, DepEdge, DroppedDep, HeldBackTarget, InstalledPackage,
