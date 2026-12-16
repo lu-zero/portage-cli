@@ -2053,6 +2053,70 @@ fn missing_hard_dep_is_reported_and_solving_continues() {
 }
 
 #[test]
+fn slotted_hard_dep_with_no_version_in_its_slot_is_dropped_with_the_slot() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/foo-1.0",
+        "0",
+        vec![
+            DepEntry::Atom(Dep::parse(">=dev-libs/lib-2:2").unwrap()),
+            DepEntry::Atom(Dep::parse("dev-libs/gone:1").unwrap()),
+        ],
+    ));
+    repo.add_pkg(pkg("dev-libs/lib-1.0", "1", vec![]));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "foo"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    let dropped: Vec<_> = plan.dropped_deps.iter().map(|d| (d.cpn, d.slot)).collect();
+    assert_eq!(
+        dropped,
+        [
+            (Cpn::new("dev-libs", "lib"), Some(Interned::intern("2"))),
+            (Cpn::new("dev-libs", "gone"), Some(Interned::intern("1"))),
+        ]
+    );
+    assert_eq!(
+        plan.dropped_deps[0].version_set,
+        version_ranges::Ranges::higher_than(Version::parse("2").unwrap())
+    );
+    assert!(
+        plan.selected
+            .iter()
+            .any(|s| s.package.cpn == Cpn::new("app-misc", "foo")),
+        "the parent still resolves"
+    );
+}
+
+#[test]
+fn slotted_branch_with_no_version_in_its_slot_loses_to_an_intact_sibling() {
+    use portage_solver::Solver as SolverTrait;
+    let mut repo = InMemoryRepository::new();
+    repo.add_pkg(pkg(
+        "app-misc/foo-1.0",
+        "0",
+        vec![DepEntry::AnyOf(vec![
+            DepEntry::Atom(Dep::parse(">=dev-libs/newer-5").unwrap()),
+            DepEntry::Atom(Dep::parse("dev-libs/lib:2").unwrap()),
+            DepEntry::Atom(Dep::parse("dev-libs/other").unwrap()),
+        ])],
+    ));
+    repo.add_pkg(pkg("dev-libs/newer-1.0", "0", vec![]));
+    repo.add_pkg(pkg("dev-libs/lib-1.0", "1", vec![]));
+    repo.add_pkg(pkg("dev-libs/other-1.0", "0", vec![]));
+    let mut provider = PortageDependencyProvider::new(&repo);
+    let target = portage_solver::TargetSpec::any_in(Cpn::new("app-misc", "foo"), None);
+    let plan = SolverTrait::resolve_targets(&mut provider, &[target]).unwrap();
+    assert!(
+        plan.selected
+            .iter()
+            .any(|s| s.package.cpn == Cpn::new("dev-libs", "other")),
+        "{:?}",
+        plan.selected
+    );
+}
+
+#[test]
 fn seeded_constructor_skips_packages_outside_the_closure() {
     let mut repo = InMemoryRepository::new();
     repo.add_pkg(pkg(

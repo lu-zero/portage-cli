@@ -869,16 +869,31 @@ fn widened_autounmask_candidates(
     if !widened {
         return Vec::new();
     }
-    let mut selections: Vec<(PortagePackage, Version)> = solution
+    let selections: Vec<(PortagePackage, Version, bool)> = solution
         .iter()
         .filter(|(pkg, ver)| !pkg.is_virtual() && provider.selection_needs_unmask(pkg, ver))
-        .map(|(pkg, ver)| (pkg.clone(), ver.clone()))
+        .map(|(pkg, ver)| {
+            (
+                pkg.clone(),
+                ver.clone(),
+                provider.selection_is_live(pkg, ver),
+            )
+        })
         .collect();
-    selections.sort_by_key(|(pkg, _)| pkg.to_string());
+    unmask_candidates_for(selections, data, final_policy, existing)
+}
+
+/// Autounmask candidates for selections outside acceptance, each `(package, version, is_live)`
+fn unmask_candidates_for(
+    mut selections: Vec<(PortagePackage, Version, bool)>,
+    data: &repo::RepoData,
+    final_policy: &repo::ResolvePolicy,
+    existing: &[repo::AutounmaskCandidate],
+) -> Vec<repo::AutounmaskCandidate> {
+    selections.sort_by_key(|(pkg, _, _)| pkg.to_string());
     let mut cands = Vec::new();
-    for (pkg, ver) in selections {
+    for (pkg, ver, is_live) in selections {
         let vs = PortageVersionSet::from_operator(Operator::Equal, false, ver.clone());
-        let is_live = provider.selection_is_live(&pkg, &ver);
         // Bound persisted slot grants below the slot's lowest live version, so
         // accepting the slot never invites a `.9999` pick on the next resolve
         // (newest-wins applies to accepted candidates, where no tiering runs). A

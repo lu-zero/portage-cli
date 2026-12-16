@@ -1075,6 +1075,47 @@ fn resolvo_resolver_shapes_a_plan() {
     );
 }
 
+#[cfg(feature = "resolvo")]
+#[test]
+fn resolvo_widened_retry_matches_pubgrub() {
+    let config = |outcome: &super::DepgraphOutcome| -> Vec<(String, String, String)> {
+        let change = |c: &crate::activity::ConfigChange| {
+            let tokens: Vec<&str> = c.tokens.iter().map(|t| &**t).collect();
+            (c.file.to_string(), c.atom.to_string(), tokens.join(" "))
+        };
+        outcome.config_needs.changes.iter().map(change).collect()
+    };
+    for depend in ["app-misc/masked", "app-misc/masked:0"] {
+        let mut pkgs = masked_dep();
+        pkgs[0].depend = depend;
+        let fix = fixture(&pkgs, &[]);
+        let atoms = [TargetAtom::explicit("app-misc/qux")];
+        let run = |resolver| {
+            let mut opts = Solve::new(&atoms).resolver(resolver);
+            opts.widen = true;
+            solve(&fix, opts)
+        };
+        let pubgrub = run(Resolver::Pubgrub);
+        let resolvo = run(Resolver::Resolvo);
+        assert_eq!(
+            names(&resolvo),
+            ["app-misc/masked-1", "app-misc/qux-1"],
+            "{depend}"
+        );
+        assert_eq!(names(&resolvo), names(&pubgrub), "{depend}");
+        assert_eq!(resolvo.exit_code, pubgrub.exit_code, "{depend}");
+        assert!(
+            config(&resolvo)
+                .iter()
+                .any(|(file, atom, _)| file == "package.accept_keywords"
+                    && atom.contains("app-misc/masked")),
+            "{depend}: {:?}",
+            resolvo.config_needs
+        );
+        assert_eq!(config(&resolvo), config(&pubgrub), "{depend}");
+    }
+}
+
 #[test]
 fn apply_order_filters_reappends_a_reinstall_missing_from_the_order() {
     let cpn = Cpn::parse("app-misc/re").unwrap();

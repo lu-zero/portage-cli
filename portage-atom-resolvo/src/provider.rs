@@ -1157,6 +1157,19 @@ impl PortageDependencyProvider {
                 slot: Some(*slot_val),
             };
             let name_id = ctx.pool.intern_name_at(pkg_name, ctx.dep_root);
+            if ctx.candidates.get(&name_id).is_none_or(Vec::is_empty) {
+                ctx.dropped_deps.push(DroppedDep {
+                    cpn: dep.cpn,
+                    slot: Some(*slot_val),
+                    version_set: portage_solver::version_range(op, dep.glob, version.clone()),
+                    alternatives: Vec::new(),
+                });
+                ctx.dropped_parents.push(ctx.parent_sid);
+                // Inside `||` the unsatisfiable requirement stays, so an intact sibling still wins.
+                if ctx.opaque_branch == 0 {
+                    return;
+                }
+            }
             let constraint = VersionConstraint {
                 cpn: dep.cpn,
                 operator: op,

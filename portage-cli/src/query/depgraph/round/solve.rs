@@ -575,13 +575,40 @@ pub(super) struct SolvedResolvo {
 
 #[cfg(feature = "resolvo")]
 impl RoundCtx<'_> {
-    /// Solve `targets` plus `repairs` through the resolvo bridge.
+    /// Solve `targets` plus `repairs` through the resolvo bridge, with [`Self::solve`]'s widened retry
     pub(super) fn solve_resolvo(
         &self,
         targets: &Targets,
         repairs: &Targets,
     ) -> anyhow::Result<SolvedResolvo> {
-        self.attempt_resolvo(targets, repairs, false)
+        match self.attempt_resolvo(targets, repairs, false) {
+            Ok(strict) if self.autounmask_widen && self.has_eligible_drops(&strict.plan) => {
+                tracing::debug!(
+                    "acceptance-filtered hard deps were dropped; retrying with widened candidate supply"
+                );
+                Ok(self
+                    .attempt_resolvo(targets, repairs, true)
+                    .unwrap_or_else(|e| {
+                        tracing::debug!(
+                            "widened retry failed ({e}); keeping the degraded strict plan"
+                        );
+                        strict
+                    }))
+            }
+            Ok(strict) => Ok(strict),
+            Err(strict_err) if self.autounmask_widen => {
+                tracing::debug!("strict solve failed; retrying with widened candidate supply");
+                self.attempt_resolvo(targets, repairs, true)
+                    .map_err(|_| strict_err)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether `plan` dropped a hard dependency that widened supply could satisfy
+    fn has_eligible_drops(&self, plan: &portage_solver::Plan) -> bool {
+        let dropped: Vec<_> = plan.dropped_deps.iter().map(super::to_pg_dropped).collect();
+        repo::has_widening_eligible_drops(&dropped, self.data)
     }
 
     /// [`Self::attempt`] on the resolvo bridge: re-solve until every installed package the plan
@@ -679,7 +706,7 @@ impl RoundCtx<'_> {
         })
     }
 
-    /// One resolvo solve under `package_use`
+    /// One resolvo solve under `package_use`, with candidates outside acceptance visible when `widened`
     fn resolve_once(
         &self,
         targets: &Targets,
@@ -713,6 +740,7 @@ impl RoundCtx<'_> {
             .map_err(|e| crate::error::ResolveFailed(format!("resolution failed:\n{e}")))?;
         tracing::debug!(
             elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            widened,
             "resolvo resolve"
         );
         Ok(plan)

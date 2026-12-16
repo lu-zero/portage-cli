@@ -14,6 +14,8 @@ use portage_resolve::{bdepend_trim, cycle_split, depend_trim, repo, root_closure
 
 use super::solve::Solved;
 use super::{RoundCtx, RoundOutcome, Settled};
+#[cfg(feature = "resolvo")]
+use crate::query::depgraph::unmask_candidates_for;
 use crate::query::depgraph::{
     ResolveMetrics, apply_order_filters, best_rebuild_version, installed_as_solved,
     target_conflicts, widened_autounmask_candidates,
@@ -485,6 +487,22 @@ impl RoundCtx<'_> {
         let dropped: Vec<portage_atom_pubgrub::DroppedDep> =
             plan.dropped_deps.iter().map(super::to_pg_dropped).collect();
         let autounmask_candidates = repo::find_autounmask_candidates(self.data, &dropped, &policy);
+        let widened_candidates = unmask_candidates_for(
+            plan.selected
+                .iter()
+                .filter(|s| s.facts.needs_unmask)
+                .map(|s| {
+                    (
+                        super::to_pg(&s.package),
+                        s.package.version.clone(),
+                        s.facts.live,
+                    )
+                })
+                .collect(),
+            self.data,
+            &policy,
+            &autounmask_candidates,
+        );
 
         let (reinstall_cpns, upgrades) = rebuild_sets(&reinstalls);
 
@@ -603,7 +621,7 @@ impl RoundCtx<'_> {
             use_conflicts,
             ceded,
             autounmask_candidates,
-            widened_autounmask_candidates: Vec::new(),
+            widened_autounmask_candidates: widened_candidates,
             slot_op_cpns,
             dep_conflicts,
             proposed,

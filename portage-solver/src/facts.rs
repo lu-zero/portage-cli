@@ -106,9 +106,7 @@ impl std::fmt::Display for DepClass {
 
 /// Metadata for a single ebuild version, including its dependency trees
 ///
-/// The superset both solver bridges consume: pubgrub reads every field,
-/// resolvo ignores the candidate-supply hints ([`Self::needs_unmask`],
-/// [`Self::live`]).
+/// The superset both solver bridges consume.
 #[derive(Clone, Debug, Default)]
 pub struct VersionFacts {
     /// Slot name for this version
