@@ -1,181 +1,66 @@
-# bash-crossdev package matrix (and how `em` maps today)
+# crossdev package roles
 
-Reference for reasoning about `em crossdev` fidelity — especially later
-**clang / LLVM (`-L`)** work. Host-vs-target for cross-category packages is
-package.env, not a planner-stamped classifier.
+Which cross toolchain packages build as host tools and which as target
+libraries, in Gentoo's `crossdev` and in `em crossdev`. This covers the
+`cross-<tuple>/*` and `cross_llvm-<tuple>/*` packages built on the host; an
+ordinary package built into a sysroot with `--target` is a different job.
 
-> **Names.** **bash-crossdev** = Gentoo’s `/usr/bin/crossdev`. **`em
-> crossdev`** = this project. **host emerge** = ordinary emerge/`em` of
-> `cross-*` / `cross_llvm-*` atoms using host (outer) config. **cross-emerge**
-> = the separate wrapper that builds *ordinary* packages *into* a sysroot
-> (`SYSROOT` / `PORTAGE_CONFIGROOT` / `CHOST` = target). This doc is about
-> the first column only.
+## One authority: package.env
 
-> **Slop warning.** Re-check `/usr/bin/crossdev` and live
-> `/etc/portage/env/cross-*/` if behaviour here drifts; letter codes and
-> package names are from the host’s crossdev as of the 2026-08-06 review.
+`crossdev` decides a package's role when it writes the package's
+`package.env` entry, by the letter of the step that selected it: the kernel
+headers (K) and the libc (L) get the target's ABI, everything else the host's
+ABI plus `TARGET_ABI` and the `TARGET_*` variables. `em` writes the same files
+(`cross_env_entries`, `multilib::env_block`) into the outer config root.
 
----
+| | crossdev | `em crossdev` |
+|---|---|---|
+| Which packages | step letters | `packages()` and the stages |
+| The overlay | a symlink tree on disk | a virtual `Location::Alias` in `repos.conf` |
+| Each package's environment | `package.env` and `env/*` | the same files |
+| Building | host emerge of `cross-<tuple>/<pn>` | `em` merge on the outer roots (`use_outer_eroot`) |
 
-## Architecture (both tools)
+When a phase runs, the shell reads the role back from the sourced environment:
+`TARGET_ABI` set means a host tool; `CTARGET` set, no `TARGET_ABI` and `CTARGET`
+other than `CHOST` means a target package. The eclasses still derive `CTARGET`
+from the category. A few compilers also need `PATH`, `EPREFIX`, `ESYSROOT` and
+`-idirafter` adjusted for host code generation; those are named in
+`EbuildShell::is_cross_host_codegen`. A planner-stamped build class used to sit
+beside `package.env` and was removed, so there is one source of truth.
 
-```text
-bash-crossdev                         em crossdev
-─────────────                         ───────────
-select packages (letters)        →    packages() / stages
-physical symlink overlay         →    virtual Location::Alias (repos.conf)
-set_env → package.env + env/*    →    cross_env_entries → same files
-host emerge cross-<T>/<pn>       →    em merge + use_outer_eroot (outer roots)
-(no second PM classifier)        →    (+ BuildClass stamp — to be dropped)
-```
+## GCC model (`cross-<tuple>/…`)
 
-**Durable build identity** for toolchain packages is **package.env on the
-host/outer config root**. Eclasses still set `CTARGET` from the category when
-needed (`crossdev.eclass` understands both `cross-*` and `cross_llvm-*`;
-`toolchain.eclass` only special-cases `cross-*` for the GCC path).
+| Package | Letter | Environment | Host codegen adjustments |
+|---------|--------|-------------|--------------------------|
+| binutils | B | host, `TARGET_*` | yes |
+| gcc | G | host, `TARGET_*` | yes |
+| gdb (extra) | D | host, `TARGET_*` | when built as a cross gdb |
+| linux-headers | K | target | no |
+| glibc, musl, newlib | L | target | no |
 
-bash-crossdev’s only host-vs-target switch at write time is the **stage
-letter** passed to `set_env`:
+## LLVM model (`cross_llvm-<tuple>/…`)
 
-```bash
-case ${l} in
-K|L)  # target packages — ABI = target multilib ;;
-*)    # host packages  — ABI = host, plus TARGET_ABI / TARGET_* ;;
-esac
-```
+| Package | Letter | Environment | Host codegen adjustments |
+|---------|--------|-------------|--------------------------|
+| clang-crossdev-wrappers | C | host, `TARGET_*` | yes |
+| linux-headers | K | target | no |
+| musl, newlib | L | target | no |
+| compiler-rt | R | host, `TARGET_*` | no |
+| libunwind | U | host | no |
+| libcxxabi | A | host | no |
+| libcxx | P | host | no |
 
-`em` re-encodes that as `multilib::env_block(..., target_package: bool)` and
-today keys `target_package` off `PackageArch::is_target()` — see
-**em deltas** below.
+The LLVM runtimes take the host environment although they install target code
+under `/usr/${CTARGET}`: the ebuilds handle that with the host clang and
+`CTARGET`, not through the `package.env` ABI. Extras from `--ex-pkg` (X) take
+the host environment.
 
----
+## Checking against crossdev
 
-## Letter codes (bash-crossdev)
+The letters and their environments come from the host's `/usr/bin/crossdev`.
+To recheck: search it for `set_env` and `pkglist`, and compare a target it set
+up, under `/etc/portage/env/cross-*` (a host package has `TARGET_ABI=`, a K or L
+package a target `ABI=` and no `TARGET_ABI=`), with what `em crossdev` writes
+for the same tuple.
 
-| Letter | Default package | Role |
-|--------|-----------------|------|
-| B | sys-devel/binutils | host codegen (GCC model) |
-| G | sys-devel/gcc | host codegen (GCC model) |
-| D | dev-debug/gdb | host tool (`--ex-pkg dev-debug/gdb`) |
-| K | sys-kernel/linux-headers | **target** env (K\|L) |
-| L | sys-libs/{glibc,musl,newlib,…} | **target** env (K\|L) |
-| C | sys-devel/clang-crossdev-wrappers | host (LLVM model) |
-| R | llvm-runtimes/compiler-rt | host env (`*`), not K\|L |
-| U | llvm-runtimes/libunwind | host env |
-| A | llvm-runtimes/libcxxabi | host env |
-| P | llvm-runtimes/libcxx | host env |
-| X | `--ex-pkg` extras | host env |
-
-LLVM pkglist (when `LLVM=yes`): K, L, R, C, A, P, U (plus optional extras).  
-GCC pkglist: K, L, B, G, D (D only as an `--ex-pkg` extra).
-
-Category prefix: `cross-<CTARGET>` (GCC) or `cross_llvm-<CTARGET>` (LLVM).
-
----
-
-## Matrix — GCC model (`cross-<T>/…`)
-
-| PN | Letter | bash package.env | em `PackageArch` (today) | em package.env (today) | HostCodegen specials needed? |
-|----|--------|------------------|--------------------------|------------------------|------------------------------|
-| binutils | B | host + `TARGET_*` | Host | host | **yes** (PATH / EPREFIX / ESYSROOT / idirafter) |
-| gcc | G | host + `TARGET_*` | Host | host | **yes** |
-| gdb (extra) | D / X | host + `TARGET_*` | undeclared → host | host | usually yes if built as cross gdb |
-| linux-headers | **K** | **target** ABI | Target | target | no |
-| glibc / musl | **L** | **target** | Target | target | no |
-| newlib | **L** | **target** | Target | target | no |
-
-HostCodegen = em-only shell behaviours keyed today on
-`BuildClass::CrossToolHost` in `portage-repo` `shell.rs` (not expressed in
-package.env).
-
----
-
-## Matrix — LLVM model (`cross_llvm-<T>/…`)
-
-| PN | Letter | bash package.env | em `PackageArch` (today) | em package.env (today) | HostCodegen specials needed? |
-|----|--------|------------------|--------------------------|------------------------|------------------------------|
-| clang-crossdev-wrappers | C | host + `TARGET_*` | Host | host | **yes** (same class as gcc wrappers) |
-| linux-headers | K | target | Target | target | no |
-| musl / newlib | L | target | Target | target | no |
-| compiler-rt | **R** | **host** + `TARGET_*` | **Host** | host | no (ebuild uses host clang + `CTARGET`) |
-| libunwind | **U** | **host** | **Host** | host | no |
-| libcxxabi | **A** | **host** | **Host** | host | no |
-| libcxx | **P** | **host** | **Host** | host | no |
-
-em package.env for llvm-runtimes matches bash-crossdev host-env letters as of
-2026-08-07.
-
-Ebuilds still install target bits into `/usr/${CTARGET}/…` via
-`is_crosspkg` / cmake install prefixes; that is **not** the same as
-package.env’s multilib ABI branch.
-
----
-
-## What each channel controls
-
-| Channel | Written when | Read when | Owns |
-|---------|--------------|-----------|------|
-| Stage letters / `packages()` | plan / setup | selection only | which atoms exist |
-| package.env + `env/*.conf` | `--init-target` / `--setup` | every build (sourced) | multilib ABI, `TARGET_*`, CTARGET header (em) |
-| Eclass + `CATEGORY` | n/a | ebuild inherit | `CTARGET` from `cross-*` / `cross_llvm-*` |
-| HostCodegen (today: CrossToolHost) | plan stamp or unstamped | `run_phase` | PATH, EPREFIX flip, ESYSROOT=`…/usr/<triple>/`, `-idirafter` |
-| Ordinary `--target` pkg | n/a | CrossTarget / cross-emerge-like roots | zlib-for-T etc. — **not** this matrix |
-
-### package.env sniff (bash marker, already in em shell)
-
-When no CrossTool stamp overrides:
-
-- `TARGET_ABI` set → treat as **host-env** package (host tool_tuple, no
-  `BUILD_*` from CTARGET path)
-- `CTARGET` set, no `TARGET_ABI`, `CTARGET ≠ CHOST` → **target-env** package
-  (CTARGET tools, `produces_target_code`)
-
-This matches bash-crossdev’s K|L vs `*` marker without a second classifier.
-
----
-
-## `BuildClass` (removed 2026-08-07)
-
-Planner-stamped `BuildClass` was dual authority next to package.env and has
-been removed. Tool selection uses the package.env CTARGET/`TARGET_ABI` sniff;
-PATH/EPREFIX/ESYSROOT specials use a narrow host-codegen PN allowlist
-(`EbuildShell::is_cross_host_codegen`).
-
----
-
-## Later: clang support checklist
-
-When revisiting LLVM/clang cross under `--prefix` / `--local` / bare host:
-
-1. **package.env first** — R/U/A/P host-env like bash; C host-env; K/L target.
-2. **HostCodegen only on C** (and any true codegen extra), not on runtimes.
-3. Live: `EM_BUILD_CLASS` should not be required; sniff + eclass suffice if
-   env files are correct.
-4. Compare generated `env/cross_llvm-<T>/*.conf` to a real bash-crossdev `-L`
-   tree on the same tuple if available.
-5. Ordinary `em --target T -b llvm-core/clang` is the **other** job
-   (cross-emerge-shaped), not this matrix — keep scenarios separate.
-
----
-
-## How to re-verify against the host
-
-```bash
-# Letters and set_env
-rg -n 'set_env|pkglist|CROSSDEV_OVERLAY_CATEGORY_PREFIX|case \$\{l\}' /usr/bin/crossdev
-
-# Live env samples (if a target was set up by bash-crossdev)
-ls /etc/portage/env/cross-* /etc/portage/env/cross_llvm-* 2>/dev/null
-# Host letter: expect TARGET_ABI=… and host ABI=
-# K|L letter: expect target ABI=, no TARGET_ABI=
-
-# eclass category handling
-rg -n 'cross_llvm|cross-\*' /var/db/repos/gentoo/eclass/crossdev.eclass
-```
-
----
-
-## See also
-
-- [`docs/user/crossdev.md`](../user/crossdev.md) — user-facing `em crossdev`  
-- [`docs/design/root-topology.md`](./root-topology.md) — roots / outer EROOT / use_outer_eroot
+See also [`em crossdev`](../user/crossdev.md) and [root topology](./root-topology.md).
