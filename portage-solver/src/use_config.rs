@@ -330,8 +330,8 @@ pub struct ProfileUseNode {
 /// This is the **only** place "is flag F on for package P" gets decided —
 /// every consumer that used to re-derive its own "unset flag → check the
 /// IUSE default" fallback must call this function instead; do not
-/// reimplement any part of this fold elsewhere. See [USE stacking
-/// precedence](../../docs/design/architecture.md) for the full fold order,
+/// reimplement any part of this fold elsewhere. See [USE
+/// stacking](../../docs/design/architecture.md#use-stacking) for the full fold order,
 /// the `-*` group-clear semantics, and the live-verified vscode/L10N case.
 ///
 /// Folds Portage's `USE_ORDER` stack (`pkginternal < defaults < conf < pkg < env`):

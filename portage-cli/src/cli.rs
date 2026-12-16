@@ -1722,8 +1722,8 @@ mod tests {
     // `--local` is a standalone prefix: base == target == ~/.gentoo (full
     // closure, own VDB), not an overlay (base would be the host). Previously
     // base was None (host) — wrong for cross on a foreign host, where there's
-    // no host VDB to seed the plan. See docs/design/root-topology.md § "Override
-    // semantics".
+    // no host VDB to seed the plan. See docs/design/root-topology.md § "What each
+    // flag moves".
     #[test]
     fn local_is_standalone_not_overlay() {
         // HOME is process-global; lock against other tests reading/writing
@@ -1777,7 +1777,7 @@ mod tests {
     // `--prefix` sets EPREFIX: the installed tree is relocatable, so ebuilds
     // bake ${EPREFIX}/usr/bin/pythonX.Y into shebangs. The overlay then
     // symlinks host python there (setup/mod.rs) to satisfy them without building
-    // a prefix python. See docs/design/root-topology.md § "Override semantics".
+    // a prefix python. See docs/design/root-topology.md § "What each flag moves".
     #[test]
     fn prefix_sets_eprefix_for_relocatable_overlay() {
         let cli = emerge(["--prefix", "/opt/p", "-p", "sys-libs/zlib"]);
@@ -1796,7 +1796,7 @@ mod tests {
     // actual install target) is the prefix. These two genuinely differ for an
     // overlay; conflating them made preflight check jinja2's BDEPEND against
     // the empty prefix VDB instead of the host, failing the build.
-    // See docs/design/root-topology.md § "Override semantics".
+    // See docs/design/root-topology.md § "What each flag moves".
     #[test]
     fn prefix_overlay_broot_is_host_not_prefix() {
         let cli = emerge(["--prefix", "/opt/p", "-p", "sys-libs/zlib"]);

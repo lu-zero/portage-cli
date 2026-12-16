@@ -3,7 +3,7 @@
 //! directories, the overlay search-path `bashrc`, and a `make.conf` placeholder
 //! it needs.
 //!
-//! Three modes (docs/design/root-topology.md § "Lifecycle"):
+//! Three modes (docs/design/root-topology.md § "Setting a root up"):
 //! - `--local` (standalone prefix): EPREFIX set, base == target. Full closure
 //!   into `~/.gentoo`; builds its own python via `toolchain --setup`, so no
 //!   host-python symlinks. The `BASHRC_LOCAL` recipe (EPREFIX-based) covers the

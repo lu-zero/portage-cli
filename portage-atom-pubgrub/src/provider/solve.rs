@@ -577,9 +577,8 @@ fn host_native_deps(
 /// distinct from the host when `CBUILD==CHOST`, so DEPEND is satisfied by
 /// whatever machine does the actual compiling, same as BDEPEND
 ///
-/// See [the gcc→perl→rsync explosion this
-/// closed](../../../docs/design/root-topology.md) for why DEPEND had to join
-/// BDEPEND/IDEPEND's host-satisfied filtering.
+/// See [`em toolchain --setup`](../../../docs/design/root-topology.md#em-toolchain---setup) for why DEPEND
+/// joins BDEPEND/IDEPEND's host-satisfied filtering.
 fn broot_filtered(
     provider: &PortageDependencyProvider,
     vd: &VersionData,

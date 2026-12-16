@@ -419,7 +419,7 @@ async fn emerge_atoms_inner(
     // command shouldn't silently guess), but that error now names the
     // installed candidate and suggests `-u` — real emerge just dumps the
     // candidate list with no such hint, regardless of any flag. See
-    // docs/design/architecture.md's "Ambiguity and partial-failure policy" section.
+    // docs/design/architecture.md's "Ambiguous names and failed targets" section.
     let mode = if merge_flags.ask {
         query::ResolveMode::Ask
     } else if merge_flags.update {

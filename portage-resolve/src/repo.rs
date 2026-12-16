@@ -59,7 +59,7 @@ pub struct AutounmaskCandidate {
 /// Each token sets or clears **exactly its own** grant in the folded accept
 /// set — never a lattice join — so e.g. `-arch` and `-~arch` stay
 /// independent negations and foreign-arch crossdev tokens stay first-class.
-/// See [ACCEPT_KEYWORDS accept-set folding](../../docs/design/architecture.md)
+/// See [ACCEPT_KEYWORDS](../../docs/design/architecture.md#accept_keywords)
 /// for the PMS-vs-Portage spec split and the bugs this shape fixes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptToken {

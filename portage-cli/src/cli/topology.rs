@@ -544,8 +544,8 @@ impl Topology {
             // `--local` (or active local): standalone Gentoo-Prefix, own BROOT.
             // Full closure (base == target == the prefix), self-contained VDB.
             // EPREFIX makes installed scripts relocatable (shebangs reference
-            // ${EPREFIX}/usr/bin/...). See docs/design/root-topology.md § "Override
-            // semantics".
+            // ${EPREFIX}/usr/bin/...). See docs/design/root-topology.md § "What each
+            // flag moves".
             TopologySource::Local(prefix) => {
                 // Prefer the prefix's own make.profile when present so a
                 // bootstrapped `--local` tree is self-hosting; fall back to

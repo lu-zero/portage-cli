@@ -360,7 +360,7 @@ pub async fn configure_shell(
 ///
 /// The layers stay apart because Portage folds USE in order (`pkginternal < defaults < conf <
 /// pkg < env`) and a `-*` clears only what came before it; see `docs/design/architecture.md`'s
-/// USE stacking precedence section.
+/// USE stacking section.
 pub struct ResolvedUse {
     /// The flags on with no package to fold for: every layer, then `use.force`/`use.mask`
     pub enabled: UseFlags,
