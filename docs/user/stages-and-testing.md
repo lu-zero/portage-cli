@@ -123,7 +123,7 @@ em stages --prefix /tmp/native-prefix --root /tmp/native-stage1-prefix --stage1
 path, so there's no host tree to collide with), and `--local` is exempt too
 (self-contained by construction — bootstrapping straight into a bare
 `--local` is the intended recipe, not a footgun; see
-[`root-topology.md`](../design/root-topology.md#--local-and---prefix-setup)
+[`root-topology.md`](../design/root-topology.md#em-setup)
 for the full `--local` lifecycle, including the known hard-cycle limit on
 completing a `--local` toolchain).
 
