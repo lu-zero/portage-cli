@@ -1694,3 +1694,32 @@ fn a_pending_split_rebuild_is_planned_on_resume() {
     let ul = &resumed.plan[rebuild];
     assert!(ul.reinstall && ul.use_flags.iter().any(|f| f.as_str() == "nls"));
 }
+
+/// `flagged` plus `user-1`, which needs `flagged-1` built without `foo`
+fn flagged_and_user() -> Vec<Pkg> {
+    let mut pkgs = flagged();
+    pkgs.push(Pkg {
+        cpv: "app-misc/user-1",
+        keywords: "amd64",
+        depend: "=app-misc/flagged-1[-foo]",
+        rdepend: "",
+        bdepend: "",
+        iuse: "",
+        slot: "0",
+        required_use: "",
+    });
+    pkgs
+}
+
+#[test]
+fn a_target_use_requirement_contested_by_a_dependency_is_a_conflict() {
+    let fix = fixture(&flagged_and_user(), &[]);
+    for target in ["app-misc/flagged[foo]", "app-misc/flagged[!foo=]"] {
+        let atoms = [
+            TargetAtom::explicit(target),
+            TargetAtom::explicit("app-misc/user"),
+        ];
+        let outcome = solve(&fix, Solve::new(&atoms));
+        assert_eq!(outcome.exit_code, 1, "{target}");
+    }
+}

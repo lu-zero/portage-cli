@@ -271,6 +271,8 @@ pub enum FlagPin {
     Forced,
     /// Already changed the other way for another demand
     Decided,
+    /// Demanded by a requested atom, which has no flags of its own to change
+    Requested,
 }
 
 /// A flag demanded both ways, settled by flipping the parents whose `[flag=]`-style demand lost
@@ -408,7 +410,10 @@ where
         for key in contested {
             let (package, version, demands) = &seen[key];
             let decision = settle(package, version, key.1, demands, |d, agree| {
-                let parent_key = (*d.parent.cpn(), d.flag);
+                let Some(&parent) = d.parent.cpn_opt() else {
+                    return Some(FlagPin::Requested);
+                };
+                let parent_key = (parent, d.flag);
                 if pinned.contains(&parent_key) {
                     Some(FlagPin::Config)
                 } else if applied.get(&parent_key) == Some(&!agree) {
@@ -560,7 +565,8 @@ fn settle(
         _ => {
             let mut demands: Vec<_> = demands.iter().cloned().zip(pins).collect();
             demands.sort_by_cached_key(|(d, pin)| {
-                (!d.enable, pin.is_none(), d.parent.cpn().to_string())
+                let parent = d.parent.cpn_opt().map(ToString::to_string);
+                (!d.enable, pin.is_none(), parent)
             });
             Settled::Conflict(UseConflict {
                 package: package.clone(),
@@ -892,6 +898,41 @@ fn merge_content(existing: &str, lines: &[PackageUseLine]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn demand(parent: PortagePackage, enable: bool, kind: portage_atom::UseDepKind) -> UseDemand {
+        UseDemand {
+            flag: Interned::intern("foo"),
+            enable,
+            parent,
+            parent_version: Version::parse("1").unwrap(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn a_requested_atom_contesting_a_dependency_is_a_conflict() {
+        use portage_atom::UseDepKind;
+        let package = PortagePackage::unslotted(cpn("app-misc/flagged"));
+        let demands = [
+            demand(PortagePackage::Root, true, UseDepKind::Enabled),
+            demand(
+                PortagePackage::unslotted(cpn("app-misc/user")),
+                false,
+                UseDepKind::Disabled,
+            ),
+        ];
+        let settled = settle(
+            &package,
+            &Version::parse("1").unwrap(),
+            Interned::intern("foo"),
+            &demands,
+            |_, _| None,
+        );
+        let Settled::Conflict(conflict) = settled else {
+            panic!("a flag demanded both ways by plain deps has no winner");
+        };
+        assert_eq!(conflict.demands.len(), 2);
+    }
 
     fn cpn(s: &str) -> Cpn {
         Cpn::parse(s).unwrap()

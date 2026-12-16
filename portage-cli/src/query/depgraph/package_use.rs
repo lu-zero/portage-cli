@@ -77,7 +77,10 @@ pub(super) fn report_conflicts(conflicts: &[UseConflict], package_use_path: &Utf
         let parents: Vec<String> = c
             .demands
             .iter()
-            .map(|(d, _)| format!("{}-{}", d.parent.cpn(), d.parent_version))
+            .map(|(d, _)| match d.parent.cpn_opt() {
+                Some(cpn) => format!("{cpn}-{}", d.parent_version),
+                None => "argument".to_string(),
+            })
             .collect();
         let width = parents.iter().map(String::len).max().unwrap_or(0);
         for ((d, pin), parent) in c.demands.iter().zip(&parents) {
@@ -117,6 +120,7 @@ fn pin_reason(pin: FlagPin, d: &UseDemand, package_use_path: &Utf8Path) -> Strin
         FlagPin::Masked => format!("{flag} masked by the profile"),
         FlagPin::Forced => format!("{flag} forced by the profile"),
         FlagPin::Decided => format!("{held} needed by another dependency"),
+        FlagPin::Requested => "asked for on the command line".to_string(),
     }
 }
 
