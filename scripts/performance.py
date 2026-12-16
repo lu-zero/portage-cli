@@ -75,7 +75,7 @@ for title, note, maximum, step, groups in PANELS:
         ry += GAP
     y = bottom + 34
 text(X0 + BAR / 2, y - 6, "wall clock, median, linear scale per panel", "middle")
-text(10, y + 16, "Both em resolvers run the same steps; resolvo builds its view of the repository afresh on every")
-text(10, y + 33, "USE co-solve pass, where pubgrub reuses the views it built before.")
+text(10, y + 16, "Both em resolvers run the same steps and build a view of the repository for each USE co-solve")
+text(10, y + 33, "pass; resolvo's solve itself takes longer than pubgrub's.")
 H = y + 46
 open(sys.argv[1], "w").write(svg(W, H, "Wall clock: em with pubgrub and with resolvo against emerge, and em against pkgcraft.", out))

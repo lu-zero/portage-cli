@@ -124,6 +124,6 @@
 <rect x="130" y="498" width="3.2" height="13" rx="2" class="em-partial"/>
 <text x="139.2" y="504.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-ink" text-anchor="start" dominant-baseline="central">64 ms</text>
 <text x="380.0" y="543.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="middle" dominant-baseline="central">wall clock, median, linear scale per panel</text>
-<text x="10.0" y="565.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">Both em resolvers run the same steps; resolvo builds its view of the repository afresh on every</text>
-<text x="10.0" y="582.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">USE co-solve pass, where pubgrub reuses the views it built before.</text>
+<text x="10.0" y="565.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">Both em resolvers run the same steps and build a view of the repository for each USE co-solve</text>
+<text x="10.0" y="582.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" class="em-muted" text-anchor="start" dominant-baseline="central">pass; resolvo's solve itself takes longer than pubgrub's.</text>
 </svg>

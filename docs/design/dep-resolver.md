@@ -98,9 +98,10 @@ prints what it had, so its time is the time it takes to give up on this host,
 and its plan cannot be compared. `em -s gcc` and `emerge -s gcc` find the same
 13 packages.
 
-Each USE co-solve pass builds a solver's view of the repository. pubgrub keeps
-earlier views in a cache and reuses them; resolvo builds a fresh one every pass,
-which is most of why it is slower on `-e @system` and `@world`. The plans still
+Each USE co-solve pass changes `package.use`, so both resolvers build a new view
+of the repository for it, at about the same cost (90–100 ms on these commands).
+resolvo's own solve is the slower part: 25–35 ms a pass where pubgrub takes
+1–7 ms. On `-e @system` its view also costs more, about 190 ms against 60 ms. The plans still
 differ in a few choices: resolvo takes an older `mesa` for firefox and leaves
 the llvm/clang 23 toolchain out of `-e @system`.
 
