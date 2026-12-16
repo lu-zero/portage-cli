@@ -1,4 +1,4 @@
-# The redb experiment: what storing ::gentoo in a database taught us
+# The redb experiment
 
 | Field | Value |
 |---|---|
