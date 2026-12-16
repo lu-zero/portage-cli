@@ -20,10 +20,9 @@
 //!   checked).
 //!
 //! Both sets grow with each earlier plan entry: a package merged earlier in the
-//! run is visible to everything after it (root-model.md "within-run
-//! visibility"). The solver already produces a complete dependency closure, so
-//! this is a guard rail — it turns a would-be mid-build "command not found" /
-//! missing-library failure into a clear, early error that names the dep.
+//! run is visible to everything after it. The solver already produces a
+//! complete closure, so this is a guard rail that turns a mid-build "command
+//! not found" or missing library into an early error naming the dependency.
 
 use std::collections::HashSet;
 

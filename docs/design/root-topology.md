@@ -103,14 +103,14 @@ reads the host and prefix VDBs together.
 |---|---|---|
 | Native stage1, as root | `C=/ B=T=<offset> S=T BR=/` | `em toolchain --root <offset> --setup`, then `em stages --root <offset> --stage1`; every BDEPEND is met on the host |
 | Native, unprivileged, Gentoo host | the same, with `/` read-only | only reads of `/` are needed; for a delta into `~/.gentoo` use `--prefix` |
-| `--local`, any host | `C=~/.gentoo/etc/portage B=T=S=EPREFIX=~/.gentoo` | BROOT starts as `/` and becomes `~/.gentoo` once its toolchain exists; an empty VDB needs host tools seeded through `package.provided` |
+| `--local`, any host | `C=~/.gentoo/etc/portage B=T=S=BR=EPREFIX=~/.gentoo` | until the prefix has its own tools, builds run the host's from `PATH`, and its empty VDB needs them in `package.provided` |
 | Cross stage1, as root | `C=B=T=S=/usr/<T> BR=/` | `em crossdev --target <tuple> --setup`: binutils, headers, gcc stage 1, libc, gcc stage 2 |
 | Cross stage1, unprivileged | `C=B=T=S=<offset>/usr/<T> BR=<offset>` | `--local` (or `--prefix` on a Gentoo host) first, then cross on top |
 | Cross stage3 and stage4 | as either cross row | `@system`, then a custom set, built as target packages |
 
 Whether BROOT holds working tools is a property of what is installed there, found
-at run time, not part of the topology: `--local`'s BROOT moves from `/` to
-`~/.gentoo` without any root changing.
+at run time, not part of the topology: `--local`'s BROOT is `~/.gentoo` before
+and after its toolchain is built.
 
 Building a whole target system never runs a target binary on the host; the host
 compiler produces target binaries. Each "this ebuild cannot cross-build" so far

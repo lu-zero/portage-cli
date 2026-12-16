@@ -1,488 +1,113 @@
 # Roots and prefixes
 
-`em` keeps separate the location roles that Portage distinguishes (PMS +
-`PORTAGE_CONFIGROOT`): a config root, a base root, a target root, a sysroot and
-a build-tool root. Conflating them is a bug; keeping them orthogonal is what
-lets one code path serve host management, offset/stage builds, unprivileged
-`.local` overlays and crossdev.
+A Portage install involves several locations, and `em` keeps them apart:
 
-| concept | PMS / portage var | governs | `${X}/…` paths |
-|---|---|---|---|
-| **config root** | `PORTAGE_CONFIGROOT` | profile, make.conf, USE, CFLAGS | `etc/portage/{make.profile,profile,make.conf}` |
-| **base root** | (the planner's "installed" view) | what counts as already installed | `var/db/pkg` |
-| **target root** | `ROOT` / `EROOT` | where new files install + the new VDB | `var/db/pkg`, install dest |
-| **sysroot** | `SYSROOT` / `ESYSROOT` | where build-time `DEPEND` is found | headers / libs / `.pc` |
-| (build tools) | `BROOT` | where `BDEPEND` tools run | host `/` for `--root`/`--prefix`/bare; the prefix itself for `--local` (see below) |
-
-## The two user-facing flags
-
-- **`--root R`** (default `/`, env `ROOT`): the **base** — the root whose VDB
-  the planner reads as "already installed." Does **not** move the config
-  source (matches real portage: `ROOT=` never touches `PORTAGE_CONFIGROOT`).
-- **`--prefix P`** (default `= R`): the **install destination** for newly
-  merged packages — the *delta* root. Also does not move the config source.
-
-**`--config-root C`** is the only flag that moves the config source; without
-it, config always comes from host `/` — the one exception is `--local`,
-which prefers an already-bootstrapped prefix's own profile over the host
-(still overridden by an explicit `--config-root`; see the Scenarios table
-below). **`--vdb V`** overrides the base VDB path only.
-
-Canonical form is `em [applet] [options] [args]`. The topology flags
-(`--prefix`/`--local`/`--config-root`/`--target`) and `--color` may also
-appear before a named applet (`em --prefix P toolchain` parses). Any other
-leading flag, `--vdb` and the emerge flags included, routes into `emerge`
-instead. `--root` after `crossdev` is a parse error, and so is prefix
-`em --root R crossdev`. `em toolchain`/`em stages`/`em setup`/`em emerge`
-(and the bare `em <atoms>` form) all still take `--root`.
-
-### Derived values
-
-```
-config_root   = --config-root || /                    # PORTAGE_CONFIGROOT — --root/--prefix never move this
-base_root  R  = --root || /                            # planner "installed" base
-target P      = --prefix || --root || /               # ROOT/EROOT: install dest + new VDB
-base_vdb      = --vdb || R/var/db/pkg
-planner installed = VDB(R) ∪ VDB(P)                   # P shadows R; equal ⇒ just one
-merge into    = P
-sysroot search = [P, R]                                # ordered, P wins; equal ⇒ [R]
-broot         = / (--root/--prefix/bare)  | the prefix (--local)   # see below
-EPREFIX       = --prefix || --local || ""              # empty only for --root/host
-```
-
-**`EPREFIX` is not cosmetic, and it is not empty under `--prefix`.** `--prefix P`
-and `--local D` both set it (`Cli::base_roots`, asserted by `cli.rs`'s
-`prefix_sets_eprefix`), and a build records it: a package merged into an overlay
-prefix has `EPREFIX="<P>"` in its `environment.bz2`.
-
-That matters because **a non-empty `EPREFIX` flips ebuilds into their
-Gentoo-Prefix code paths**, which branch on prefix *flavor*. The distinction
-they draw is `prefix-guest` (a prefix sharing the host's libc and loader) versus
-a standalone/RAP prefix that owns its own. `llvm-core/clang` is the worked
-example: without `prefix-guest` it builds with `-DDEFAULT_SYSROOT=${EPREFIX}`
-and patches its ELF-interpreter path to `${EPREFIX}/` (`clang-22.1.8.ebuild:88`
-and `:263`).
-
-`prefix-guest` means the host owns the libc: `virtual/os-headers` blocks
-`sys-kernel/linux-headers`, and `em toolchain --setup` skips its libc step.
-Upstream Gentoo Prefix rpath profiles force the flag on any host OS.
-`em setup --prefix` and `em setup --local` leave it to the selected profile,
-so a normal Gentoo profile keeps it masked. `--local` owns its libc and
-wants the flag unset. `--prefix` is an overlay on the host's installed set
-and leaves the flag unset the same way.
-
-Neither `--root` nor `--prefix` ever changes `config_root` — only
-`--config-root` does (see above). `--prefix` additionally leaves `base_root`
-alone too — only the destination moves. That is the whole difference between
-"full offset" and "overlay":
-
-- `--root foo/` alone ⇒ `R = P = foo/`, config still `/`: base *and*
-  destination are `foo/`.
-- `--prefix foo/` alone ⇒ `R = /`, `P = foo/`, config still `/`: base is the
-  host, destination is the prefix.
-
-## Scenarios
-
-`R` below is `base_root` only — **not** config; config is always `/` unless
-`--config-root` is given explicitly (or, for `--local`, an already-
-bootstrapped prefix profile — see that row).
-
-| invocation | R (base) | P (install) | planner installed | result |
-|---|---|---|---|---|
-| `em firefox` | / | / | host | normal host install |
-| `em --root foo/ firefox` | foo/ | foo/ | VDB(foo/) (empty ⇒ **full closure**) | install *everything* up to firefox into `foo/` — stage / chroot-less full offset; config still read from host `/` |
-| `em --root stage1/ @system` | stage1/ | stage1/ | empty | **build a stage from scratch**; config still read from host `/` |
-| `em --prefix foo/ firefox` | / | foo/ | host ∪ VDB(foo/) | host is the base; install only the **new** packages into `foo/` — unprivileged `.local` **overlay** |
-| `em --prefix a/ --root b/ firefox` | b/ | a/ | VDB(b/) ∪ VDB(a/) | general overlay: base `b/`, delta into `a/`, config still from host `/` (pass `--config-root` explicitly for anything else) |
-| `em --local [DIR]` firefox | DIR (default `~/.gentoo`) | DIR | VDB(DIR) (empty ⇒ **full closure**) | standalone Gentoo-Prefix — like `--root`, but relocatable (`EPREFIX`), **its own BROOT** (see below), and config prefers `DIR`'s own profile once bootstrapped (else host `/`) — not the host's VDB either way |
-| `{target}-emerge` (crossdev) | `/` (BROOT) | `/usr/<CHOST>/` or overridden `ROOT` | host VDB + target VDB | cross-compile; config *does* follow the target here (`PORTAGE_CONFIGROOT=${SYSROOT}`, set by the wrapper) — see [BDEPEND / crossdev](#bdepend-rdepend-and---with-bdeps) |
-
-`em --root foo/` and `em --prefix foo/` differ in exactly one thing: whether the
-host counts as already installed. `--root` ignores it (full closure rebuilt into
-`foo/`); `--prefix` keeps it (only the delta lands in `foo/`).
-
-`--local` is a **third, distinct** mode, not "`--root` plus `EPREFIX`": its
-BROOT is the prefix itself (`Cli::base_roots()`'s `--local` branch sets
-`broot: Some(prefix.clone())`), unlike `--root` and `--prefix`, both of which
-use the real host `/` as BROOT (`Cli::host_roots()`'s non-overlay branch
-resolves `Local(prefix) => prefix, _ => "/"`). The design intent (per that
-branch's own comment) is relocatability: build tools invoked during a `--local`
-build are found via the shell's inherited `PATH`, not by depending on the
-host's portage-tracked VDB state, so a finished `--local` prefix can be
-moved/used standalone without carrying an implicit host dependency. **Known gap (found 2026-07-12)**: `preflight.rs`'s BDEPEND check has
-no equivalent "found via `PATH`, no VDB entry needed" concept — it only
-checks VDB entries at the BROOT it's given, which for `--local` is the
-prefix's own (empty, for a from-scratch build) VDB. This makes a `--local`
-`stages --stage1` bootstrap fail preflight for tools (`meson`, `xz-utils`,
-`gcc`) that are genuinely present and would work fine at actual build time —
-a real divergence between what preflight validates and what the "own BROOT,
-PATH-based" design comment says should work. Not yet resolved; needs a
-design decision (teach preflight about PATH-found tools for `--local`, or
-reconsider whether `--local`'s BROOT should weave in the host after all)
-before `--local` `stages --stage1` can complete end-to-end.
-
-## Planner behaviour
-
-1. "Installed" = `VDB(base_root) ∪ VDB(target)`, target entries shadowing base.
-   - full mode (`P == R`): just `VDB(R)` (empty for a fresh stage ⇒ the plan is
-     the entire `DEPEND` closure → a bootstrap).
-   - overlay mode (`P ≠ R`): host (`R`) satisfies the base so **no full
-     bootstrap**; the prefix (`P`) shadows and carries the delta + resume state.
-2. Config (profile/make.conf/USE) is read from `config_root`.
-3. The plan is the set of packages needed to satisfy the targets that the
-   installed view does not already provide; each is merged into `target`.
-
-## BDEPEND, RDEPEND, and `--with-bdeps`
-
-PMS splits build-time needs across three dep classes, each with its own
-**satisfaction root**:
-
-| class | runs on / resolved against | typical role |
+| Role | Portage variable | Holds |
 |---|---|---|
-| `BDEPEND` | **BROOT** (host `/` for `--root`/`--prefix`/cross; the prefix itself for `--local`, see below) | build-host tools: `cmake`, `perl`, host `python` |
-| `DEPEND` | **SYSROOT** / **ESYSROOT** | headers/libs `.pc` files for the compile |
-| `RDEPEND` | **ROOT** (install destination) | binaries/libraries needed at runtime on the target |
+| configuration root | `PORTAGE_CONFIGROOT` | the profile, `make.conf`, `package.*` |
+| base | | the packages that count as already installed |
+| target | `ROOT` | where new packages install, and their VDB |
+| sysroot | `SYSROOT` | the headers and libraries a build compiles against |
+| build root | `BROOT` | the tools a build runs |
 
-A single atom can appear in more than one class for the same parent ebuild.
-That does **not** mean “one plan entry is enough” in general — it means each
-**edge** is checked against the VDB for its class's root. Whether the planner
-must schedule a build depends on which edges remain unsatisfied after that
-check.
+For a plain `em firefox` all of them are `/`. The flags below move some of them and leave the rest.
+[Root topology](../design/root-topology.md) has how the solver and the builder use them.
 
-### Native (`CBUILD == CHOST`, one architecture)
+## The flags
 
-When host, base, and target all collapse to `/`, a package that is both
-`BDEPEND` of `A` and `RDEPEND` of `C` usually needs **one** native build into
-`ROOT`: the host copy satisfies the build edge, and the same binary serves
-runtime once installed.
+| Flag | Target | Base | Configuration | Build root | `EPREFIX` |
+|---|---|---|---|---|---|
+| none | `/` | `/` | `/` | `/` | |
+| `--root DIR` | `DIR` | `DIR` | `/` | `/` | |
+| `--prefix DIR` | `DIR` | `/` plus `DIR` | `/` | `/` | `DIR` |
+| `--local [DIR]` | `DIR` | `DIR` | `DIR` once it has a profile, `/` before | `DIR` | `DIR` |
 
-Portage's depgraph processes each class against the appropriate root; em
-approximates this in `portage-atom-pubgrub` via `get_dependencies()`:
+`DIR` for `--local` defaults to `~/.gentoo`. `--config-root DIR` moves the configuration on its own, and
+`--vdb PATH` points at another installed-package database.
 
-- **A package being built** always keeps its `BDEPEND`, but each edge is dropped
-  individually when `host_installed` (host `/var/db/pkg`) already satisfies the
-  version set (`-uD` keeps them all, so build tools upgrade). This is **per-edge**
-  filtering, not per-package suppression: if `foo` is host-satisfied as `A`'s
-  `BDEPEND` but still required as `C`'s `RDEPEND`, `foo` stays in the plan.
-- **An installed package kept at its version** lists only its runtime deps,
-  unless `--with-bdeps` is on and `--deep` is given: then its `DEPEND`/`BDEPEND`
-  are followed the same way, as emerge does. Like emerge, `--with-bdeps` is on
-  by default for installs (`auto`), off with `-k`/`-K`/`-g`/`-G` or
-  `--with-bdeps-auto n`; `--with-bdeps y|n` overrides both. `em depclean` keeps
-  those build deps installed unless `--with-bdeps n`.
+- **`--root`** builds a full system in `DIR`: nothing on the host counts as installed, so an empty `DIR`
+  gets the whole dependency closure. This is how a stage or a chroot is built. The configuration still comes
+  from the host, as `ROOT=` does for `emerge`.
+- **`--prefix`** adds to the host: whatever the host has counts as installed, and only what is missing goes
+  into `DIR`. Packages need no root privileges to land there.
+- **`--local`** is a Gentoo Prefix of its own, on any Linux host: its own packages, configuration and,
+  once built, its own tools. Until then it needs the host's tools listed in its `package.provided`.
 
-`preflight` mirrors the same split after the solve: `DEPEND` against
-`VDB(base) ∪ VDB(target)`, `BDEPEND` against host `BROOT` (plus prefix target
-for native `--prefix` within-run visibility).
+`em --prefix B --root A` is the general case: base `A`, new packages into `B`.
 
-**Within-run trim (2026-06):** after `install_order`, a post-solve pass drops
-entries only needed for `BDEPEND` already satisfied on BROOT (host/prefix VDB)
-or earlier plan entries — same growth model as [`preflight`](../../portage-cli/src/preflight.rs).
-Skipped under `-uD` and native `--emptytree`; see `depgraph/bdepend_trim.rs`.
-
-### Cross (`CBUILD ≠ CHOST`) — why per-edge filtering is not enough
-
-Crossdev does not implement a separate resolver. `crossdev -t <tuple>` lays down
-`/usr/<CHOST>/` (profile, `make.conf`, overlay symlinks) and installs
-`/usr/bin/<CHOST>-emerge` → `cross-emerge`. The wrapper sets:
-
-```
-CHOST     = <target triple>          # from argv[0] or env
-SYSROOT   = /usr/${CHOST}            # unless overridden
-PORTAGE_CONFIGROOT = ${SYSROOT}      # target profile/make.conf
-CBUILD    = <host triple>            # portageq with CHOST unset
-BROOT     = /                        # host (or the prefix under --local)
-CROSS_CMD = emerge --root-deps=rdeps # legacy; EAPI 7+ uses BDEPEND instead
-```
-
-Target `make.conf` (written by crossdev) pins `CHOST`, `CBUILD`, and default
-`ROOT=/usr/${CHOST}/`. Every `[ebuild N]` line in `riscv64-unknown-linux-gnu-emerge -p gcc`
-shows `to /usr/riscv64-unknown-linux-gnu/`: the **whole closure** is a cross
-build for the target. Host `cmake`/`perl` do not appear because `BDEPEND` edges
-are satisfied from host `/var/db/pkg`.
-
-Note the `gcc` in that plan output is `sys-devel/gcc` — the target's *own*
-compiler, built with `CHOST == CTARGET`, ending up installed *in* the sysroot.
-It is **not** the same package as `cross-<CTARGET>/gcc`, the host-side
-cross-compiler crossdev's toolchain bootstrap already built and that
-`riscv64-unknown-linux-gnu-gcc` on `PATH` resolves to. See
-`portage-cli/src/crossdev/mod.rs`'s module doc for the full distinction —
-conflating the two is exactly what caused a hard-to-read GCC self-bootstrap
-failure.
-
-Portage's depgraph (_emerge_, EAPI 7+) routes each dep string with an explicit
-**`(dep_root, priority)`** pair:
-
-| dep class | `dep_root` | priority |
-|---|---|---|
-| `RDEPEND` | target `ROOT` | runtime |
-| `DEPEND` | `ESYSROOT` | buildtime |
-| `BDEPEND` | **running root** (`/`, host) | buildtime |
-| `IDEPEND` | running root | installtime + runtime |
-
-Each scheduled task is a `Package` with a `.root` field. The **same CPV** can
-appear twice: once merged to host (`/`), once to target (`ROOT`). Resolver tests
-mark the target copy `{targetroot}`. Example with `--root-deps=y` (pre-BDEPEND
-EAPI): `dev-libs/B` merged to **both** `/` and target; with EAPI 7+ and
-`BDEPEND`, host-only build tools stay on `/` while runtime deps land on `ROOT`.
-
-The hard case the user cares about:
-
-```
-foo  ∈  BDEPEND(A)   →  must exist on BROOT (native ${CBUILD}) to *run* during A's build
-foo  ∈  RDEPEND(C)   →  must exist on ROOT   (cross  ${CHOST}) for C at runtime
-```
-
-If host already has native `foo`, only the cross `foo` is planned for `ROOT`. If
-host lacks `foo` and only `BDEPEND` demands it, portage schedules a **native**
-merge to `/`. If `RDEPEND` also needs it, portage schedules a **second** merge
-to `ROOT` with target `CHOST` — two tasks, two images, two VDB locations.
-
-**`em` today:** one `PortagePackage` node per `(CPN, slot)` and a single merge
-into `target`. `host_installed` + `bdepend_filtered()` correctly implements the
-host-satisfaction **check** for native builds, but there is no
-`(cpv, slot, root)` plan entry, no per-task `CHOST`, and no “merge to BROOT”
-path. Stage 3 must add portage's dual-root scheduling, not extend the current
-filter.
-
-### `ROOT=/tmp/place` + `{target}-emerge foo`
-
-Crossdev's default target root is `/usr/<CHOST>/`, but nothing requires it.
-`{target}-emerge` is `cross-emerge`: it fixes `SYSROOT` and `PORTAGE_CONFIGROOT`
-to `/usr/<CHOST>` (unless you override those env vars), then execs plain `emerge`.
-
-A custom merge destination is just a `ROOT` override on top:
+Topology flags may come before an applet name (`em --prefix P toolchain`); any other leading flag starts an
+emerge command line instead, so `em -p toolchain` plans a package named `toolchain`.
 
 ```bash
-# Profile/config still from /usr/riscv64-unknown-linux-gnu/
-# Binaries land under /tmp/place instead of /usr/riscv64-unknown-linux-gnu/
-ROOT=/tmp/place riscv64-unknown-linux-gnu-emerge -p foo
+em --root /var/tmp/stage1 toolchain --setup     # or: em toolchain --root /var/tmp/stage1 --setup
+em stages --root /var/tmp/stage1 --stage1
+
+em setup --prefix ~/.gentoo-overlay
+em --prefix ~/.gentoo-overlay app-misc/foo
+
+em setup --local
+em select profile set --local ~/.gentoo default/linux/amd64/23.0/no-multilib
+em toolchain --local ~/.gentoo --setup
 ```
 
-What each variable does in that invocation:
+## `EPREFIX` and prefix-guest
 
-| variable | typical value | role |
-|---|---|---|
-| `PORTAGE_CONFIGROOT` | `/usr/riscv64-unknown-linux-gnu` | profile, `make.conf`, `package.*` — set by wrapper |
-| `SYSROOT` / `ESYSROOT` | `/usr/riscv64-unknown-linux-gnu` | where `DEPEND` headers/libs are found |
-| `ROOT` / `EROOT` | `/tmp/place` (**override**) | where `foo` and its **target** closure install |
-| `BROOT` | `/` | where `BDEPEND` tools execute; unchanged |
-| `CBUILD` | host triple | compiler that builds build-tools |
-| `CHOST` | `riscv64-unknown-linux-gnu` | compiler that builds target packages |
+`--prefix` and `--local` set `EPREFIX`, and that changes how ebuilds build: with a non-empty `EPREFIX`,
+many take their Gentoo Prefix code paths. `clang`, for example, then defaults its sysroot and its ELF
+interpreter to `EPREFIX`.
 
-Effects:
+Those paths depend on the `prefix-guest` USE flag, which says whether the prefix uses the host's C library.
+With it on, `virtual/os-headers` uses the host's kernel headers and `em toolchain --setup` builds no libc.
+`em setup` leaves the flag to the profile, and a normal Gentoo profile masks it, which is right for `--local`
+(it builds its own libc). Gentoo Prefix's rpath profiles force it on.
 
-1. **Resolver** still distinguishes `_running_eroot` (host `/`) from
-   `_target_eroot` (`/tmp/place`). `BDEPEND` checks host VDB; `RDEPEND` checks
-   `/tmp/place/var/db/pkg`.
-2. **Pretend output** shows `to /tmp/place/` on every target-scheduled package.
-3. **Host merges** (when portage schedules a native copy for an unsatisfied
-   `BDEPEND`) still go to `/` — they do not follow the `ROOT` override.
-4. **Builder** on the target task sets `ROOT=/tmp/place`, `SYSROOT` to the
-   cross sysroot, `BROOT=/`, `CHOST=riscv64-…`, `CBUILD=aarch64-…` (on this
-   host).
+## Build dependencies
 
-So `ROOT=/tmp/place` is an alternate **install tree** for the cross target,
-not a different config root. Common uses: disposable chroots, CI images, keeping
-`/usr/<CHOST>` clean while iterating. `em --target <tuple> --root /tmp/place`
-is that shape. `--sysroot` names the build-against tree on its own: set it
-equal to `--root` to compile against the install tree, and leave
-`--config-root` on the cross prefix.
+Each dependency class is looked for in its own root:
 
-### `--with-bdeps` under cross
+| Class | Looked for in |
+|---|---|
+| `BDEPEND`, `IDEPEND` | the build root |
+| `DEPEND` | the build root on a native build; the sysroot when cross-compiling |
+| `RDEPEND`, `PDEPEND` | the target |
 
-Same semantics as native, but the roots differ:
+A package can be needed twice: once as a tool on the build root and once at run time in the target. `em`
+plans both copies when both are missing, as Portage does. Under `--prefix` the host is read-only, so a tool
+the host lacks is installed into the prefix.
 
-| flag | native offset | cross `{target}-emerge` |
-|---|---|---|
-| `--with-bdeps n` | assume host tools; plan only target closure | same — host satisfies `BDEPEND`, plan goes to `ROOT` |
-| `--with-bdeps y` (default) | include unsatisfied `BDEPEND` into plan (still merged to target on native) | same closure as default on `-p` when BROOT is full; unsatisfied `BDEPEND` schedule to **BROOT** `/` via Host-root nodes, not onto `ROOT` |
+An installed package kept at its version brings only its run-time dependencies, unless `--deep` is given
+with `--with-bdeps`, which is on by default for installs. `-k`, `-K`, `-g` and `-G` turn it off, as do
+`--with-bdeps-auto n` and `--with-bdeps n`. `em depclean` keeps build dependencies unless `--with-bdeps n`.
 
-Cross `-p` with `--with-bdeps=y` does not expand host-satisfied build tools onto
-the target merge list (verified: `riscv64-emerge -pv --with-bdeps=y gcc` still
-lists 18 packages). `em` matches: target-root builds always use runtime deps;
-the host-root build-dep knob (`host_build_deps`) only affects native offset
-filtering and unsatisfied-BROOT host scheduling. It is separate from the
-`--with-bdeps` kept-build-deps knob on the shared solver trait.
+## Cross-compiling into another directory
 
-## Builder behaviour
+`em --target TUPLE` reads the target's configuration from `/usr/TUPLE` and installs there. Adding
+`--root DIR` installs into `DIR` instead, keeping that configuration; build tools still run from the host.
+`--sysroot DIR` sets what the build compiles against: equal to `--root`, builds use the install tree.
 
-Per phase (`run_phase`) we set:
+## Chains inside a `--prefix`
 
-```
-PORTAGE_CONFIGROOT = config_root                 # host unless --config-root (or crossdev's wrapper)
-ROOT = EROOT       = target                       # install destination
-SYSROOT = ESYSROOT = base                          # build-against system; SYSROOT
-                                                   #   trailing slash stripped, "/"→""
-BROOT              = /
-EPREFIX            = ""
-```
-
-`SYSROOT`/`ESYSROOT` is the **base**, not the target: the build resolves
-`DEPEND` against the base system — the real host `/` for both `--prefix` and
-a same-arch `--root DIR` (matching `satisfaction_root(DepClass::Depend)` and
-real `ROOT=` emerge's own `ESYSROOT`), with the target layered on top for
-overlays. `SYSROOT` collapses to `ROOT` only for a topology with its own build
-closure: `--local`'s own BROOT, or a cross-arch `--target` sysroot building
-against itself. `Roots::build_sysroot()` returns `None` there, and `run_phase`
-defaults `SYSROOT = ROOT` when no separate base is given.
-
-The eclasses (already sourced from the host repo) translate these into
-build-system specifics — chiefly `multilib_toolchain_setup` pointing
-`PKG_CONFIG_{LIBDIR,PATH,SYSTEM_*}` at `ESYSROOT`, plus `econf --with-sysroot`,
-`meson`/`cmake` cross-files, etc. **We never enumerate build systems.**
-
-### Overlay support (`target ≠ base`, e.g. `--prefix`)
-
-With `SYSROOT = base`, a package merged into the **target** is not visible to
-later builds in the same run (the toolchain/eclasses point at the base). Making
-a chain resolve earlier members needs the target layered on top of the base
-sysroot. Two ways were considered; the choice is **config-driven now**, with a
-zero-config option deferred.
-
-**Rejected — env injection in our code.** Appending the target's `pkgconfig` to
-`PKG_CONFIG_PATH` and its include/lib to `CPPFLAGS`/`LDFLAGS` covers pkg-config +
-autotools/make (universal conventions), but some build systems locate deps
-through their **own** search root — cmake `find_package` config-mode
-(`CMAKE_PREFIX_PATH`/`CMAKE_FIND_ROOT_PATH`), some meson `dependency()`
-providers. Covering those means our code enumerating per-build-system knobs,
-which this design avoids (portage feeds them from eclasses keyed off a single
-`ESYSROOT`). So we do **not** do this in code.
-
-**Chosen — config-driven via `bashrc` (today).** We source portage's `bashrc`
-hooks per phase (see "bashrc support" below) with the full env available
-(`ROOT`, `SYSROOT`, `get_libdir`, …). The **user** wires the overlay there for
-whatever build systems they use — `em` ships no build-system knowledge, and the
-user completes it without touching our code. Verified: a `liba`→`usea` chain
-into one `--prefix` resolves (pkg-config + compile/link) with this `bashrc`:
+A build compiles against the host's `/`, not the prefix, so a package does not see another one installed
+into the same prefix earlier in the run. Each build system finds its dependencies its own way, and `em`
+does not add per-build-system search paths. Instead, set them in `/etc/portage/bashrc`, which `em` sources
+before every phase, after each profile's `profile.bashrc`:
 
 ```bash
-# /etc/portage/bashrc — layer an em --prefix target over the base sysroot
+# /etc/portage/bashrc: let builds into an em --prefix see what is already there
 if [[ -n ${ROOT} && ${ROOT%/} != "" && ${ROOT%/} != "${SYSROOT%/}" ]]; then
     _ov=${ROOT%/}; _ld=$(get_libdir)
     export PKG_CONFIG_PATH="${_ov}/usr/${_ld}/pkgconfig:${_ov}/usr/share/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
     export CPPFLAGS="-I${_ov}/usr/include ${CPPFLAGS}"
     export LDFLAGS="-L${_ov}/usr/${_ld} -Wl,-rpath,${_ov}/usr/${_ld} ${LDFLAGS}"
-    # add e.g. CMAKE_PREFIX_PATH=${_ov}/usr for cmake find_package, etc.
+    # CMake's find_package needs CMAKE_PREFIX_PATH=${_ov}/usr as well
 fi
 ```
 
-**Deferred — merged sysroot (zero-config).** Merge the target over the base into
-one filesystem view (`fuse-overlayfs` / `overlayfs` under a user namespace) and
-point **one `ESYSROOT`** at it; the existing eclass machinery then covers every
-build system with **zero enumeration and no user bashrc**. This belongs with
-**M3 (namespaces/sandbox)** and gives crossdev a real sysroot for free. (Shipping
-our own two-root-aware **eclass overlays** is a complementary lever, but the
-merged sysroot keeps the "one `ESYSROOT`, eclasses do the rest" invariant.)
+The hook sees `ROOT`, `SYSROOT`, `BROOT`, `EPREFIX`, `PORTAGE_CONFIGROOT` and the flag variables; files
+that `package.env` names are applied too. `--root` needs none of this, since its builds find their
+dependencies on the host, and neither does `--local`, which compiles against itself.
 
-**Status:** overlay works today via a user `bashrc`; out of the box (no bashrc)
-`SYSROOT = base`, so single packages whose deps are all in the base build into a
-target correctly, but a chain needs the bashrc recipe (or the future merged
-sysroot). Full closure (`--root`, target == base) is unaffected.
+## Binary packages
 
-### bashrc support
-
-`em` sources portage's `bashrc` hooks per phase (not PMS; matches
-`__source_all_bashrcs`): each profile's `profile.bashrc` in stack order, then
-the user's `${PORTAGE_CONFIGROOT}/etc/portage/bashrc`, after the environment is
-set up and before the phase function. They see the full env (`ROOT`, `EROOT`,
-`SYSROOT`, `ESYSROOT`, `BROOT`, `PORTAGE_CONFIGROOT`, `get_libdir`, the flag
-vars). The per-package `/etc/portage/env/` mapping is not yet sourced. This is
-the general user hook for env tweaks; the overlay recipe above is one use.
-
-### Known hard part
-
-Native (`CHOST == CBUILD`) discovery of **non-`.pc` headers/libs** under a
-`target ≠ /` is the genuine soft spot: a plain host `gcc` won't look in
-`target/usr/include` without `--sysroot`/`-I` injection. It is mostly papered
-over by pkg-config (`ESYSROOT`) + `econf --with-sysroot`, and the `bashrc`
-recipe handles it for `--prefix`. The merged sysroot resolves it generally;
-true isolation across arches is crossdev's job (CHOST-prefixed toolchain with a
-baked sysroot).
-
-## Orthogonal axis: package source (build vs binpkg)
-
-How a package's *image* is produced — built from source, or unpacked from a
-**binary package** (local or third-party) — is independent of the root model.
-Once an image exists, the **merge** is identical: walk image → `target`,
-register VDB, CONFIG_PROTECT, ecompress/estrip already applied at build/package
-time. So binpkg support (`-k/-K`, gpkg/xpak, third-party `BINHOST`) is a
-separate axis that reuses the same merge path; it changes only the *producer*,
-never the root handling.
-
-## Implementation staging
-
-- **Stage 1 — the three-root split (planner side) [done]:** `Roots`
-  (`config`/`base`/`target`); planner config from `config_root`, installed =
-  `VDB(R) ∪ VDB(P)`, merge into `target`; applets (`env`, `world`, `query`, …)
-  read the right root; `SYSROOT` trailing slash.
-- **Stage 1b — the builder side [done]:** thread the roots through
-  `build_and_merge`/`run`/`run_phase_group` to `EbuildShell::set_build_roots`;
-  `run_phase` sets `PORTAGE_CONFIGROOT = config`, `ROOT/EROOT = target`,
-  `SYSROOT/ESYSROOT = base` (collapsing to `ROOT` when base == target), `BROOT
-  = /`; `apply_profile_env` reads config from `config_root`. Makes host, full
-  offset / stage, and single-package `--prefix` (deps in base) builds correct.
-- **Stage 2 — overlay (`--prefix`, target ≠ base) [config-driven, done]:** `em`
-  sources portage `bashrc` hooks per phase exposing the roots + `get_libdir`;
-  the user wires overlay search paths there (recipe in "Overlay support"). No
-  build-system knowledge in code. The zero-config **merged sysroot** (single
-  `ESYSROOT` over a `fuse-overlayfs`/`overlayfs` union) is deferred to M3.
-- **Stage 3a — BDEPEND native parity [partial]:** `--with-bdeps` flag,
-  `host_installed` filtering, default-off matching `emerge --with-bdeps=n` on
-  offset builds. Per-edge filter only; see [BDEPEND / crossdev](#bdepend-rdepend-and---with-bdeps).
-- **Stage 3b — dual-root planner [partial, 2026-06]:** `MergeRoot` on
-  `PortagePackage`; auto-activation for crossdev, `config_root ≠ merge_root`,
-  or `merge_root ≠ /` (native stage/offset). Dep classes routed per PMS table
-  8.2; host-satisfied `BDEPEND`/`IDEPEND` dropped on BROOT. Cross `gcc -p`
-  matches emerge (18 packages) with or without `--with-bdeps`. Post-solve
-  within-run `BDEPEND` trim for `--with-bdeps` prefix chains (stage 3e).
-  Profile `ACCEPT_LICENSE` `@GROUP` tokens expanded via `profiles/license_groups`
-  (`portage-repo::AcceptLicense`).
-- **Orthogonal — binpkg:** producer-only; plugs into the existing merge.
-
-## Sequencing: `--root` → crossdev → `--local`/`--prefix`
-
-Stages 1–2 above are the shared three-root plumbing (done). **Stage 3 is the
-multi-root *dep routing*, and it is staged by how much machinery each target
-needs — each tier reuses what the previous built, so they are not independent
-features and must land in this order.**
-
-### Tier 1 — `--root` for a Gentoo host (native offset, active)
-
-`em -p --root <empty> --config-root / <atoms>`. The simplest multi-root case
-and the foundation. Same arch throughout (`CBUILD == CHOST`), `BROOT = /`,
-`SYSROOT` collapses to `ROOT`. This is where per-class edge routing must become
-correct: each of `BDEPEND`/`DEPEND`/`RDEPEND`/`IDEPEND` checked against its own
-satisfaction root, including the rule the current open gap exposes — an
-**unsatisfied `BDEPEND`/`DEPEND` edge on `BROOT` must schedule a native merge
-to `/`** (a `MergeRoot::Host` entry), not be silently broot-filtered. The
-offset `@system` gap (em 177 vs emerge 180; the `nghttp2/nghttp3/ngtcp2`
-host-side build copies) is exactly this. Once the solver emits
-`(cpn, slot, MergeRoot::Host)` entries for native offsets, Tier 1 reaches
-parity.
-
-### Tier 2 — crossdev (`{target}-emerge`, `CBUILD ≠ CHOST`)
-
-Crossdev is Tier 1's dual-root model with one addition: the `Host` and
-`Target` entries are built by *different compilers* (native `gcc` vs the
-`<CHOST>-gcc` cross-toolchain). The **routing is identical** to what Tier 1
-made correct — `crossdev` already auto-activates dual-root scheduling and
-matches `riscv64-emerge -p gcc` (18 packages). Tier 1's Host-merge scheduling
-is the missing piece for the cross equivalent of the offset gap; once it
-exists, cross is "turn on the foreign `CHOST`" over the same
-`(cpn, slot, root)` plan entries. **Depends on Tier 1**: cross cannot schedule
-host-side build deps correctly before native offset can.
-
-### Tier 3 — `--local` / `--prefix` (non-Gentoo host; BROOT becomes the prefix)
-
-The most divergent, and last by design. On a Debian/Arch/Fedora host there is
-no portage VDB and no recorded toolchain, so **`BROOT ≠ /`**: it is a **stage1
-build-tool subset installed *into* the prefix** (compiler + core build tools,
-sharing the host **libc** — the Gentoo-Prefix "coexist with a foreign
-userland" property). It reuses Tier 1/2's dep-class routing and
-`(cpn, slot, root)` scheduling verbatim, but adds a *mutable BROOT* and the
-`--setup` ceremony that bootstraps the subset. Deferred because the "host is
-Gentoo and provides `BROOT=/`" assumption that makes Tiers 1–2 tractable does
-not hold here, so it is the most work and the least general. Today `--setup`
-*borrows* host tools via symlinks (`portage-cli/src/setup/mod.rs`) rather than
-building a real subset; making the prefix self-hosting is this tier.
+Whether a package is built or taken from a binary package does not depend on the roots: both produce an
+image that is merged the same way. [Binary packages](binhost.md) covers `-k`, `-K` and binhosts.

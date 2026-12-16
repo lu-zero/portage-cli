@@ -345,7 +345,7 @@ pub(crate) async fn apply_profile_env(
     config_overlay: Option<&Utf8Path>,
 ) -> Result<bool> {
     // PORTAGE_CONFIGROOT: profile/make.conf come from here (host unless --root
-    // / --config-root offsets it). See docs/user/root-model.md.
+    // / --config-root offsets it). See docs/design/root-topology.md.
     let base = config_root.unwrap_or_else(|| Utf8Path::new("/"));
     let Some(stack) = crate::settings::profile_stack(base, config_overlay)? else {
         return Ok(false);
@@ -1401,14 +1401,14 @@ impl PackageSetup {
                 .context("exporting package.env environment")?;
         }
 
-        // Root model (docs/user/root-model.md): PORTAGE_CONFIGROOT = config_root, and
+        // Root model (docs/design/root-topology.md): PORTAGE_CONFIGROOT = config_root, and
         // SYSROOT/ESYSROOT = the build-against base — the real host `/` for a
         // --prefix overlay or a same-arch --root; SYSROOT = ROOT only for a
         // topology with its own build closure (--local, cross --target).
         //
         // NB: in overlay mode (target ≠ base) a package merged into the target is
         // not yet visible to later builds in the run — that needs a merged sysroot,
-        // which is shelved (see docs/user/root-model.md "Overlay support — shelved").
+        // which is shelved (see docs/design/root-topology.md "Overlay support — shelved").
         let ld_library_path = build_ld_library_path(eprefix, sysroot);
         shell.set_build_roots(
             config_root,

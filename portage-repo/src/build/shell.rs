@@ -786,7 +786,7 @@ impl EbuildShell {
 
     /// Set `PORTAGE_CONFIGROOT`, `SYSROOT`/`ESYSROOT`, `broot`, and
     /// `LD_LIBRARY_PATH` for subsequent phases. All already-resolved values
-    /// from the caller — see docs/user/root-model.md.
+    /// from the caller — see docs/design/root-topology.md.
     pub fn set_build_roots(
         &mut self,
         config_root: Option<&Utf8Path>,

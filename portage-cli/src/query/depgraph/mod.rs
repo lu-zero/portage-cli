@@ -260,7 +260,7 @@ pub struct DepgraphOpts<'a> {
     pub autounmask_widen: bool,
     /// The resolved root set (config / base / target / BROOT)
     ///
-    /// See docs/user/root-model.md. `roots.satisfaction_root(DepClass::Bdepend)` answers the
+    /// See docs/design/root-topology.md. `roots.satisfaction_root(DepClass::Bdepend)` answers the
     /// Host-routed BDEPEND/IDEPEND question directly — `roots` carries BROOT correctly even
     /// under an active `--target` sysroot substitution, so a separate `host_roots` field is no
     /// longer needed (see `Cli::roots`'s doc comment).

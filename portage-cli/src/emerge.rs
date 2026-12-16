@@ -427,7 +427,7 @@ async fn emerge_atoms_inner(
     } else {
         query::ResolveMode::Error
     };
-    // Root model (docs/user/root-model.md): config from roots.config, installed
+    // Root model (docs/design/root-topology.md): config from roots.config, installed
     // view = VDB(base) ∪ VDB(target), merge into target. `use_outer_eroot`
     // skips `--target` sysroot substitution for host-side `cross-*` steps.
     // Use `outer_roots()`, not `base_roots()`: the latter is BROOT (host `/`
