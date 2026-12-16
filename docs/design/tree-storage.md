@@ -1,31 +1,13 @@
-# Repository storage backends
-
-| Field | Value |
-|---|---|
-| Status | Steps 1–7 done; em writes and syncs the redb databases (`sync-type = git-redb`). Experimental, behind the `redb` feature. Decisions recorded 2026-11-05 and 2026-11-07 |
-| Date | 2026-11-05 |
-| Scope | `portage-repo`'s `Repository`, and the callers in `portage-resolve` and `portage-cli` that reach into the tree by path |
-| Non-scope | Host configuration (`/etc/portage`), the installed-package database, binpkgs |
-| Results | [`tree-storage-experiment.md`](./tree-storage-experiment.md): measurements and what the experiment taught |
+# Repository storage
 
 A `Repository` used to be a directory: every reader joined a path onto `Repository::path()` and
-called `std::fs`. This page records how what a caller wants from the tree (an entry, a profile
-file, an eclass) was split from how it is stored, so a repository can also live in redb databases
-synced straight from git.
+called `std::fs`. Now what a caller wants from the tree (an entry, a profile file, an eclass) is
+split from how it is stored, so a repository can also live in redb databases synced straight from
+git. The redb backend is experimental, behind the `redb` feature;
+[the redb experiment](./tree-storage-experiment.md) has the measurements and what they taught.
 
-## Why
-
-A `::gentoo` checkout is 132,574 files. em reads it in three ways, each with its own cost:
-
-| | directory | redb (spike for sync, `repo_load` bench and `em -p @world` for the rest) |
-|---|---|---|
-| Sync, 1–12 days behind | git fetch + `reset --hard`: 0.83–1.96 s | fetch, resolve, apply in one transaction: 0.54–1.41 s |
-| Entries, unchanged tree | 71–76 ms (139 ms counting freeing them): gap index, read 34k files, eclass digests | 56 ms: merge the ebuild and md5-cache tables, compare stored md5s |
-| Entries, first run after a sync | 415 ms: stat 34k ebuilds, re-digest ~5k whose mtime moved | same as the unchanged case: the tree came from one verified commit |
-| `em -p @world`, cold page cache | 1.32–1.42 s, 124 MiB read | 1.19–1.25 s, 119 MiB read |
-
-The spike lives on the `spike/redb-storage` branch (`spikes/tree-redb`); its sync and schema now
-live in em, see [Schema and sync in em](#schema-and-sync-in-em).
+Host configuration (`/etc/portage`), the installed-package database and binary packages stay on
+the filesystem.
 
 ## Before the split
 
@@ -336,64 +318,21 @@ flowchart LR
   way is warned about when `repos.conf` is loaded, since it is read in place of the checkout sync
   updates.
 
-## Migration
+## Builds
 
-```mermaid
----
-config:
-  theme: base
-  themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
-    primaryBorderColor: "#5fafaf"
-    lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
----
-flowchart LR
-  s1["1 cleanups: callers use Repository queries"] --> s2["2 TreeSource + EntrySource, FsTree only"]
-  s2 --> s3["3 portage-repo reads through TreeSource"]
-  s3 --> s4["4 profiles read through their repository's tree"]
-  s4 --> s5["5 ebuilds, discovery, bulk reads through the backend"]
-  s5 --> s6["6 RedbTree behind a feature, resolve side"]
-  s6 --> s7["7 checkout() for builds"]
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-```
+A build opens its repository by the location the plan carries, and `inherit` reads eclasses
+through the trees of the repository and its masters, so `_eclasses_` digests come from the text
+sourced. Only the package directory must be real, for `FILESDIR`, `EBUILD` and the Manifest: a
+checkout's own, or for redb a copy under `/var/cache/edb/em-checkout` as root (otherwise
+`$XDG_CACHE_HOME/em/checkout`), keyed by location and tree, staged and renamed whole. Using a copy
+refreshes its time; copies unused for a week are pruned, so an `em` still building from an older
+tree keeps its files. The hakoniwa sandbox binds the databases and the copies.
 
-Steps 2–5 change no behaviour and are checked against the `repo_load` and `resolve` benches.
-Steps 1–7 are on the `tree-source` branch:
-
-1. Callers read Manifests and cache entries through `Repository` (748f93f6).
-2. `TreeSource`, `EntrySource` and `Storage` (tree, entries, primary cache), the checkout by
-   default.
-3. `Repository`'s own files, `Category`, `Package` and the USE descriptions read through the tree.
-4. Profiles read through the tree of the repository enclosing them, `make.defaults` included.
-5. Ebuilds read through their repository's tree; discovery uses the backend's index when it keeps
-   one; bulk md5-cache reads take the backend's stored entries; mask explanations, alias entries,
-   `em grep`, `em query`, `em info` and moveinst read through the tree.
-6. The redb backend and its `em` wiring, behind the `redb` feature.
-7. A build opens its repository by the location the plan carries, and `inherit` reads eclasses
-   through the trees of the repository and its masters, so `_eclasses_` digests come from the
-   text sourced. Only the package directory must be real, for `FILESDIR`, `EBUILD` and the
-   Manifest: a checkout's own, or for redb a copy under `/var/cache/edb/em-checkout` as root
-   (otherwise `$XDG_CACHE_HOME/em/checkout`), keyed by location and tree, staged and renamed
-   whole. Using a copy refreshes its time; copies unused for a week are pruned, so an em still
-   building from an older tree keeps its files. The hakoniwa sandbox binds the databases and
-   the copies.
-
-With `::gentoo` only in redb, no checkout at its location, `em -pv @world`, `em pkg use`,
+With `::gentoo` only in redb and no checkout at its location, `em -pv @world`, `em pkg use`,
 `em query`, `em search` and `em grep` give the checkout's output; `em query which` and mask
 explanations name files with `redb://` URIs.
 
-### What still uses paths
+## What still uses paths
 
 | kind | sites | why, or what it becomes |
 |---|---|---|
@@ -423,8 +362,7 @@ explanations name files with `redb://` URIs.
 
 ## `Ebuild::path`
 
-`Ebuild::path` has 44 uses. They fall into five roles, and each maps to something other than a
-path:
+`Ebuild::path`'s uses fall into five roles, and each maps to something other than a path:
 
 | Role | Uses | Becomes |
 |---|---|---|
@@ -470,35 +408,15 @@ One file per repository, `<location>.redb`, next to the location `repos.conf` gi
   other text; syncs compress with them. Manifests are mostly hashes and keep plain zstd, as does a
   class too small to train. Each value records the dictionary it was compressed with.
 
-## Measured (2026-11-05, `tree-source` branch)
+## Costs
 
-`::gentoo` at one commit, both redb files imported from the same commit, pinned to one NUMA node.
-The bench times entries without freeing them (`iter_with_large_drop`): freeing 34k entries costs
-~65 ms in either backend, and em does it off the caller's thread.
-
-End-to-end `em -p @world` and uncached sourcing times, re-measured with both trees on one
-commit, are in [`tree-storage-experiment.md`](./tree-storage-experiment.md).
-
-| | master | branch, checkout | branch, redb |
-|---|---|---|---|
-| entries, unchanged tree (bench) | 73–75 ms | 71–76 ms | 56 ms |
-| `profile_updates` (~70 small files, bench) | 411 µs | 395 µs | 448 µs |
-
-- The `dyn TreeSource` indirection costs nothing measurable.
-- Warm, the entries saving disappears in a ~0.95 s run; redb trades system time for zstd decoding.
-- With the md5-cache keyed by oid inside the tree file, a cold run read 264 MiB and was the
-  slowest of the three; the separate cache file is read in one pass.
-- redb small reads are ~13% slower: one read transaction and a zstd decode per file.
-- Space depends on the filesystem. On btrfs with `compress=zstd:3` the checkout's files take
-  112 MiB (`compsize`; 124k of the 132k files are stored inline in btrfs metadata), less than
-  the two redb files (173 MiB, already zstd, so btrfs leaves them as they are). Syncing needs the
-  checkout plus `.git` (~210 MiB of packs), so redb still about halves that. Without compression,
-  e.g. ext4 with 4 KiB blocks, the checkout's files take about 593 MiB (one block or more per file)
-  and redb saves roughly three quarters.
-- redb stores the md5-cache twice: as git objects in the tree file (the bases sync diffs against)
-  and in the cache file, 31 MiB each.
-- Incremental cache update over a 12-day sync: 2564 entries written, 1565 removed, 267 ms including
-  compaction; the result matches a full rebuild.
+- The `dyn TreeSource` indirection costs nothing measurable in the `repo_load` and `resolve`
+  benches.
+- A small redb read is about 13% slower than a file read: one read transaction and a zstd decode.
+- redb stores the md5-cache twice, 31 MiB each: as git objects in the tree file, the bases a sync
+  diffs against, and in the cache file.
+- Updating the cache after a 12-day sync wrote 2,564 entries and removed 1,565 in 267 ms,
+  compaction included, matching a full rebuild.
 
 ## Schema and sync in em
 
@@ -574,14 +492,14 @@ transport: the paths added, changed and removed, the objects they name, the new 
   bases from the database and resolved in memory, then the tree diff. The tip's signature is
   checked with `CommitVerifier` before anything is written, and when the remote has not moved, so
   a key revoked or a verification turned on since still applies to the stored commit.
-- **Configuration** (decided 2026-11-07): `sync-type = git-redb` in `repos.conf`. emerge does not
+- **Configuration:** `sync-type = git-redb` in `repos.conf`. emerge does not
   know the sync type, so only em syncs such a repository. Readers still find `<location>.redb` by
   its file, since many open a repository by location alone; loading `repos.conf` warns about any
   disagreement and names the fix. `git-redb` without a database reads the checkout until `em sync`
   creates one; a database under any other sync type is read, though nothing updates it. Either way
   the tree read is one consistent tree, so a warning is enough.
 
-Measured on ::gentoo (2026-11-07), each result compared table by table, refcounts included:
+Measured on ::gentoo in November 2026, each result compared table by table, refcounts included:
 
 | | time | peak RSS | compared with |
 |---|---|---|---|
