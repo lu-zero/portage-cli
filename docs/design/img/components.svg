@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="em-figure" width="1024" height="668" viewBox="0 0 720 470" role="img" aria-label="What each crate does, from reading the tree to installing a package.">
+<style>
+.em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+@media (prefers-color-scheme: dark) {
+    .em-figure {
+        --ink: #e6e6e6;
+        --muted: #a8a8a8;
+        --accent: #7fd1d1;
+        --green: #7fd17f;
+        --partial: #afd0d0;
+        --bad: #ef7f7f;
+        --warn: #e7a0a0;
+    }
+}
+.em-ink { fill: var(--ink); }
+.em-muted { fill: var(--muted); }
+.em-accent { fill: var(--accent); }
+.em-green { fill: var(--green); }
+.em-partial { fill: var(--partial); }
+.em-bad { fill: var(--bad); }
+.em-warn { fill: var(--warn); }
+.em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
+.em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
+.em-line-muted { fill: none; stroke: var(--muted); }
+.em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
+.em-arrow-muted { fill: var(--muted); }
+</style>
+<rect width="720" height="470" fill="none"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="em-arrow-muted"/></marker></defs>
+<rect x="16" y="14" width="688" height="48" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="360.0" y="35.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" class="em-ink" text-anchor="middle" font-weight="600">em  (portage-cli)</text>
+<text x="360.0" y="53.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="middle">the command line, the applets, the plan display and the merge loop</text>
+<path d="M96.8 62 L96.8 84" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="96.8" y="102.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-accent" text-anchor="middle" font-weight="600">read</text>
+<rect x="16.0" y="122" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="26.0" y="140.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-repo</text>
+<text x="26.0" y="155.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">repositories, profiles,</text>
+<text x="26.0" y="168.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">make.conf, package.*</text>
+<rect x="16.0" y="184" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="26.0" y="202.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-metadata</text>
+<text x="26.0" y="217.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">md5-cache entries: IUSE,</text>
+<text x="26.0" y="230.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">KEYWORDS, dependencies</text>
+<rect x="16.0" y="246" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="26.0" y="264.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-atom</text>
+<text x="26.0" y="279.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">atoms, versions,</text>
+<text x="26.0" y="292.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">dependency trees</text>
+<rect x="16.0" y="308" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="26.0" y="326.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-vdb</text>
+<text x="26.0" y="341.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">what is installed:</text>
+<text x="26.0" y="354.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">/var/db/pkg</text>
+<path d="M272.2 62 L272.2 84" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="272.2" y="102.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-accent" text-anchor="middle" font-weight="600">decide</text>
+<path d="M179.5 98 L189.5 98" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="191.5" y="122" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="201.5" y="140.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-resolve</text>
+<text x="201.5" y="155.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">USE, keywords, masks,</text>
+<text x="201.5" y="168.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">roots, post-solve checks</text>
+<rect x="191.5" y="184" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="201.5" y="202.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-atom-pubgrub</text>
+<text x="201.5" y="217.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">PubGrub bridge,</text>
+<text x="201.5" y="230.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">the default resolver</text>
+<rect x="191.5" y="246" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="201.5" y="264.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-atom-resolvo</text>
+<text x="201.5" y="279.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">resolvo (SAT) bridge,</text>
+<text x="201.5" y="292.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">behind a Cargo feature</text>
+<rect x="191.5" y="308" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="201.5" y="326.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-solver</text>
+<text x="201.5" y="341.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">the trait and vocabulary</text>
+<text x="201.5" y="354.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">both bridges share</text>
+<path d="M447.8 62 L447.8 84" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="447.8" y="102.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-accent" text-anchor="middle" font-weight="600">fetch</text>
+<path d="M355.0 98 L365.0 98" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="367.0" y="122" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="377.0" y="140.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-distfiles</text>
+<text x="377.0" y="155.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">SRC_URI from mirrors,</text>
+<text x="377.0" y="168.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">checked against Manifest</text>
+<rect x="367.0" y="184" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="377.0" y="202.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">portage-binpkg</text>
+<text x="377.0" y="217.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">GPKG binary packages</text>
+<text x="377.0" y="230.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">from a binhost</text>
+<rect x="367.0" y="246" width="161.5" height="52" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="377.0" y="264.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">gentoo-stages</text>
+<text x="377.0" y="279.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">stage3 tarballs:</text>
+<text x="377.0" y="292.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">download and cache</text>
+<path d="M623.2 62 L623.2 84" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="623.2" y="102.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" class="em-accent" text-anchor="middle" font-weight="600">build and install</text>
+<path d="M530.5 98 L540.5 98" class="em-line-muted" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="542.5" y="122" width="161.5" height="52" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="552.5" y="140.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">portage-repo</text>
+<text x="552.5" y="155.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">ebuild phases in brush,</text>
+<text x="552.5" y="168.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">a bash inside em</text>
+<rect x="542.5" y="184" width="161.5" height="52" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="552.5" y="202.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">portage-cli</text>
+<text x="552.5" y="217.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">the build worker,</text>
+<text x="552.5" y="230.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">sandboxed or privileged</text>
+<rect x="542.5" y="246" width="161.5" height="52" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="552.5" y="264.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">portage-vdb</text>
+<text x="552.5" y="279.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">merge, register,</text>
+<text x="552.5" y="292.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">file collisions</text>
+<rect x="542.5" y="308" width="161.5" height="52" rx="6" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="552.5" y="326.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">portage-binpkg</text>
+<text x="552.5" y="341.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">write a GPKG of</text>
+<text x="552.5" y="354.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">what was built</text>
+<rect x="16.0" y="378" width="337.0" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="26.0" y="399.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">gentoo-core</text>
+<text x="134.0" y="399.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">architectures, variants, USE tokens</text>
+<rect x="367.0" y="378" width="337.0" height="34" rx="6" class="em-box-accent" stroke-width="1.5"/>
+<text x="377.0" y="399.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-ink" text-anchor="start" font-weight="600">gentoo-interner</text>
+<text x="485.0" y="399.5" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">string interning</text>
+<text x="360.0" y="430.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" class="em-muted" text-anchor="middle">used by every step</text>
+<rect x="16" y="445" width="22" height="14" rx="3" class="em-box-muted" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="46.0" y="456.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">a crate already shown, doing a second job</text>
+</svg>

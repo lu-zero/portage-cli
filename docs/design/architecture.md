@@ -13,6 +13,10 @@ Related pages: [testing](./testing.md), [benchmarks](./benchmarks.md),
 
 ## Crates
 
+![What each crate does, from reading the tree to installing a package](./img/components.svg)
+
+Each step of `em`'s work belongs to a few crates; `scripts/components.py` draws the figure from the table below.
+
 ![Workspace crates and their dependencies](./img/crates.svg)
 
 Lower crates know nothing of higher ones; the arrows are the `[dependencies]`

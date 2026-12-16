@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="em-figure" width="1024" height="737" viewBox="0 0 720 518" role="img" aria-label="Which em command takes the place of each Gentoo tool, grouped by the package that ships it.">
+<style>
+.em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+@media (prefers-color-scheme: dark) {
+    .em-figure {
+        --ink: #e6e6e6;
+        --muted: #a8a8a8;
+        --accent: #7fd1d1;
+        --green: #7fd17f;
+        --partial: #afd0d0;
+        --bad: #ef7f7f;
+        --warn: #e7a0a0;
+    }
+}
+.em-ink { fill: var(--ink); }
+.em-muted { fill: var(--muted); }
+.em-accent { fill: var(--accent); }
+.em-green { fill: var(--green); }
+.em-partial { fill: var(--partial); }
+.em-bad { fill: var(--bad); }
+.em-warn { fill: var(--warn); }
+.em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
+.em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-partial { fill: var(--partial); fill-opacity: 0.08; stroke: var(--partial); }
+.em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
+.em-line-muted { fill: none; stroke: var(--muted); }
+.em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
+.em-arrow-muted { fill: var(--muted); }
+</style>
+<rect width="720" height="518" fill="none"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="em-arrow-muted"/></marker></defs>
+<text x="16.0" y="22.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">Gentoo tool</text>
+<text x="348.0" y="22.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="end" font-weight="600">em</text>
+<text x="372.0" y="22.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="start" font-weight="600">Gentoo tool</text>
+<text x="704.0" y="22.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-muted" text-anchor="end" font-weight="600">em</text>
+<text x="16.0" y="58.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">sys-apps/portage</text>
+<path d="M16.0 63 L348.0 63" class="em-grid" stroke-width="1"/>
+<text x="24.0" y="84.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emerge</text>
+<path d="M202.0 80 L226.0 80" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="71.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="84.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em</text>
+<text x="24.0" y="106.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emerge --sync</text>
+<path d="M202.0 102 L226.0 102" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="93.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="106.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em sync</text>
+<text x="24.0" y="128.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emerge --regen</text>
+<path d="M202.0 124 L226.0 124" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="115.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="128.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em regen</text>
+<text x="24.0" y="150.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emerge --search</text>
+<path d="M202.0 146 L226.0 146" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="137.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="150.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em search</text>
+<text x="24.0" y="172.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emerge --depclean</text>
+<path d="M202.0 168 L226.0 168" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="159.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="172.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em depclean</text>
+<text x="24.0" y="194.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">ebuild</text>
+<path d="M202.0 190 L226.0 190" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="181.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="194.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em ebuild</text>
+<text x="24.0" y="216.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emaint</text>
+<path d="M202.0 212 L226.0 212" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="203.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="290.0" y="216.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em maint</text>
+<text x="24.0" y="238.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">portageq</text>
+<path d="M202.0 234 L226.0 234" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="225.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="290.0" y="238.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em portageq</text>
+<text x="24.0" y="260.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">quickpkg</text>
+<path d="M202.0 256 L226.0 256" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="247.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="260.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em quickpkg</text>
+<text x="24.0" y="282.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">env-update</text>
+<path d="M202.0 278 L226.0 278" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="269.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="282.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em env</text>
+<text x="24.0" y="304.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">etc-update, dispatch-conf</text>
+<path d="M202.0 300 L226.0 300" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="291.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="304.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em etc</text>
+<text x="24.0" y="326.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">emirrordist</text>
+<path d="M202.0 322 L226.0 322" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="232.0" y="313.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="290.0" y="326.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em mirrordist</text>
+<text x="16.0" y="350.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">only in em</text>
+<path d="M16.0 355 L348.0 355" class="em-grid" stroke-width="1"/>
+<rect x="232.0" y="363.0" width="116" height="18" rx="9" class="em-box-accent" stroke-width="1.3"/>
+<text x="290.0" y="376.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em atom</text>
+<rect x="232.0" y="385.0" width="116" height="18" rx="9" class="em-box-accent" stroke-width="1.3"/>
+<text x="290.0" y="398.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em pkg</text>
+<rect x="232.0" y="407.0" width="116" height="18" rx="9" class="em-box-accent" stroke-width="1.3"/>
+<text x="290.0" y="420.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em setup</text>
+<rect x="232.0" y="429.0" width="116" height="18" rx="9" class="em-box-accent" stroke-width="1.3"/>
+<text x="290.0" y="442.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em toolchain</text>
+<rect x="232.0" y="451.0" width="116" height="18" rx="9" class="em-box-accent" stroke-width="1.3"/>
+<text x="290.0" y="464.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em active</text>
+<text x="372.0" y="58.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">app-portage/gentoolkit</text>
+<path d="M372.0 63 L704.0 63" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="84.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">equery</text>
+<path d="M558.0 80 L582.0 80" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="71.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="646.0" y="84.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em query</text>
+<text x="380.0" y="106.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">euse</text>
+<path d="M558.0 102 L582.0 102" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="93.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="646.0" y="106.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em use</text>
+<text x="380.0" y="128.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">eclean</text>
+<path d="M558.0 124 L582.0 124" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="115.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="128.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em clean</text>
+<text x="380.0" y="150.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">revdep-rebuild</text>
+<path d="M558.0 146 L582.0 146" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="137.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="150.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em revdep</text>
+<text x="380.0" y="172.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">glsa-check</text>
+<path d="M558.0 168 L582.0 168" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="159.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="646.0" y="172.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em select glsa</text>
+<text x="372.0" y="196.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">app-admin/eselect</text>
+<path d="M372.0 201 L704.0 201" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="222.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">eselect</text>
+<path d="M558.0 218 L582.0 218" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="209.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="646.0" y="222.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em select</text>
+<text x="372.0" y="246.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">app-portage/portage-utils</text>
+<path d="M372.0 251 L704.0 251" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="272.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">qgrep</text>
+<path d="M558.0 268 L582.0 268" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="259.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="272.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em grep</text>
+<text x="372.0" y="296.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">app-portage/genlop</text>
+<path d="M372.0 301 L704.0 301" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="322.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">genlop</text>
+<path d="M558.0 318 L582.0 318" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="309.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="322.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em log</text>
+<text x="372.0" y="346.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">app-portage/elogv</text>
+<path d="M372.0 351 L704.0 351" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="372.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">elogv</text>
+<path d="M558.0 368 L582.0 368" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="359.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="372.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em read</text>
+<text x="372.0" y="396.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">sys-devel/crossdev</text>
+<path d="M372.0 401 L704.0 401" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="422.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">crossdev</text>
+<path d="M558.0 418 L582.0 418" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="409.0" width="116" height="18" rx="9" class="em-box-green" stroke-width="1.3"/>
+<text x="646.0" y="422.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em crossdev</text>
+<text x="372.0" y="446.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" class="em-accent" text-anchor="start" font-weight="600">dev-util/catalyst</text>
+<path d="M372.0 451 L704.0 451" class="em-grid" stroke-width="1"/>
+<text x="380.0" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="start">catalyst stage1, stage3</text>
+<path d="M558.0 468 L582.0 468" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="588.0" y="459.0" width="116" height="18" rx="9" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="646.0" y="472.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" class="em-ink" text-anchor="middle" font-weight="600">em stages</text>
+<rect x="16" y="495" width="22" height="14" rx="7" class="em-box-green" stroke-width="1.3"/>
+<text x="46.0" y="506.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">working</text>
+<rect x="136" y="495" width="22" height="14" rx="7" class="em-box-partial" stroke-width="1.3" stroke-dasharray="4 2.5"/>
+<text x="166.0" y="506.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">partial: see the applet notes</text>
+<rect x="386" y="495" width="22" height="14" rx="7" class="em-box-accent" stroke-width="1.3"/>
+<text x="416.0" y="506.0" font-family="ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" class="em-muted" text-anchor="start">no Gentoo counterpart</text>
+</svg>

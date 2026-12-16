@@ -41,6 +41,8 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 
 ## Applet status
 
+![Which em command takes the place of each Gentoo tool](./docs/ecosystem.svg)
+
 <details>
 <summary>All 28 applets</summary>
 

@@ -36,6 +36,7 @@ STYLE = """<style>
 .em-warn { fill: var(--warn); }
 .em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
 .em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-partial { fill: var(--partial); fill-opacity: 0.08; stroke: var(--partial); }
 .em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
 .em-line-muted { fill: none; stroke: var(--muted); }
 .em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
