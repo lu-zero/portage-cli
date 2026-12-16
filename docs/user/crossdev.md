@@ -1,460 +1,173 @@
 # Cross-compiling
 
-`em crossdev` is `em`'s built-in workalike for Gentoo's `crossdev` tool: it
-sets up a cross-compilation target (a `CTARGET` tuple like
-`riscv64-unknown-linux-gnu`) so you can build a cross-toolchain and then
-cross-build ordinary packages against it, all through `em` itself — no
-separate `crossdev` binary, no on-disk symlink overlay.
+`em crossdev` does what Gentoo's `crossdev` does: it sets up a target tuple such as
+`riscv64-unknown-linux-gnu`, builds a cross toolchain for it, and lets the ordinary `em` commands build
+packages for it. It needs no `crossdev` install and writes no overlay to disk.
 
-This is the user-facing how-to. For the design rationale (why the category
-is derived on the fly, how root/config resolution works across `--target`/
-`--prefix`/`--local`, the `PackageArch` host/target split) see
-[`root-topology.md`](../design/root-topology.md). For how **bash-crossdev** assigns
-stage letters and `package.env` (and where `em` still diverges — especially
-LLVM runtimes), see [`bash-crossdev-matrix.md`](../design/bash-crossdev-matrix.md).
-For **EPREFIX / multi-root path assumptions** (baselayout, host-tool links,
-why probes go wrong), see [`em-prefix-experiment.md`](../design/em-prefix-experiment.md).
+## How it works
 
-## The model, briefly
+- **One flag, `--target T`**, both sets a target up (`em crossdev --target T --setup`) and uses it
+  (`em --target T foo`).
+- **The `cross-T` category is a view of `::gentoo`.** `--init-target` adds a `repos.conf` entry that maps
+  `cross-T/gcc` onto `sys-devel/gcc` and so on. The toolchain eclasses see the category name and build a
+  cross compiler; `em` only supplies the environment.
+- **The toolchain runs on the build machine.** `binutils`, `gcc` and the extras install on the host (or the
+  prefix) and produce code for `T`. Kernel headers, the libc and LLVM's runtimes go into the sysroot.
+- **The sysroot** is `/usr/T`, or `DIR/usr/T` under `--prefix DIR` or `--local DIR`. `crossdev` does not
+  take `--root`.
 
-- **`--target <tuple>` is one flag, two roles.** `em crossdev --target T
-  --init-target` *sets up* tuple `T`; `em stages --target T --stage1` (or
-  any plain atom build) *uses* the already-set-up `T`, resolving/installing
-  into the target sysroot. There's no separate `-t` for crossdev.
-- **`cross-<tuple>/<pkg>` packages are derived on the fly**, not symlinked on
-  disk. `--init-target` writes a `Location::Alias` `repos.conf` entry that
-  maps the `cross-<tuple>` category onto the real `::gentoo` ebuilds
-  (`sys-devel/binutils`, `sys-devel/gcc`, …). The eclasses (`toolchain.eclass`
-  etc.) do the actual cross-compilation magic, triggered by the category name
-  — `em` doesn't reimplement cross-compilation, it just builds the aliased
-  ebuild phases with the right env.
-- **Two package classes live in the same category (host emerge, not
-  cross-emerge).** `binutils`/`gcc` (and any
-  `--ex-pkg` extra) are **host-arch** tools: they run on the build machine
-  and produce code for the target, so they install onto the host/prefix, not
-  the sysroot. Their keyword acceptance mirrors what the *host* would already
-  pick for the real package (installed version, or the newest available one
-  bounded to its own release branch) — not a blanket accept-anything, which
-  used to let a package's live `9999` ebuild win over a perfectly good dated
-  snapshot. `linux-headers`/the libc are **target-ABI** in package.env
-  (bash-crossdev letters K|L). LLVM runtimes install target code into the
-  sysroot via the ebuild but are **host-env** in bash-crossdev (`*` letters
-  R/U/A/P) — `em` still marks them target-env today; see the
-  [matrix](../design/bash-crossdev-matrix.md).
-- **The sysroot** is `<EROOT>/usr/<tuple>` — `/usr/<tuple>` for a bare/
-  privileged setup, `<prefix>/usr/<tuple>` under `--prefix`/`--local`.
-  `crossdev` does not take `--root`.
+[crossdev package roles](../design/bash-crossdev-matrix.md)
+compares each package's treatment with `crossdev`'s.
 
-## Flags
+## Options
 
-```
-em crossdev [OPTIONS]
-```
-
-| flag | what it does |
+| Option | Does |
 |---|---|
-| `--target T` / `-T T` (global) | the tuple to set up or use, e.g. `riscv64-unknown-linux-gnu`, or a [spec file](#spec-files) |
-| `--show-target-cfg` | print the derived config (category, sysroot, package set) and exit — no writes |
-| `--print-spec` | print the target's built-in sysroot spec as TOML (toolchains, libc, profile, who builds what) and exit — no writes |
-| `--init-target` | lay down the overlay alias + sysroot `make.conf`/`make.profile`, no building |
-| `--setup` | bootstrap the full cross toolchain (binutils → headers → gcc-stage1 → libc → gcc-stage2) into the sysroot; implies `--init-target` |
-| `-r` / `--resume` | with `--setup`, skip the steps an earlier run completed |
-| `--stage N` | bootstrap only through crossdev's stage `N` (0 binutils, 1 a bare C compiler, 2 kernel headers, 3 libc, 4 the full compiler and the extras); implies `--setup` |
-| `--ex-only` | build only the extras onto a target whose bootstrap is complete; implies `--setup` |
-| `-C` / `--clean` | uninstall the target: its `cross-<tuple>` packages, toolchain links, host config and sysroot |
-| `-L` / `--llvm` | build with clang; see [LLVM/Clang](#llvmclang) below |
-| `--ex-pkg CATEGORY/PN` | build an extra package onto the target (repeatable); see [Extra packages](#extra-packages---ex-pkg) below |
+| `--target T`, `-T T` | the tuple, or a [spec file](#spec-files) |
+| `--show-target-cfg` | print the category, sysroot and packages; writes nothing |
+| `--print-spec` | print the target's spec as TOML; writes nothing |
+| `--init-target` | write the configuration, build nothing |
+| `--setup` | build the toolchain into the sysroot; implies `--init-target` |
+| `-r`, `--resume` | with `--setup`, skip the steps an earlier run finished |
+| `--stage N` | stop after `crossdev`'s stage `N`; implies `--setup` |
+| `--ex-pkg CAT/PN` | add an [extra package](#extra-packages), repeatable |
+| `--ex-only` | build only the extras on a finished target |
+| `-L`, `--llvm` | use clang; see [LLVM](#llvm) |
+| `-C`, `--clean` | remove the target |
 
-Plus `-p`/`--pretend` (preview, write nothing), `-a`/`--ask` (preview and
-confirm before writing), `--prefix DIR`/`--local` (where the target lands —
-see `root-topology.md`). `--root` is a parse error on `crossdev`.
+`-p` previews and `-a` asks before writing, as for emerge.
 
-### Supported tuples
+The tuple's suffix picks the libc: `gnu`, `gnueabi` and `gnueabihf` use glibc, `musl` uses musl, and `elf`,
+`eabi` and `newlib` are bare metal with newlib and no kernel headers.
 
-The tuple's suffix picks the libc/OS model (crossdev's own `parse_target`):
-
-| suffix | libc | kernel headers | example |
-|---|---|---|---|
-| `...gnu`, `...gnueabi`, `...gnueabihf` | glibc | yes | `riscv64-unknown-linux-gnu` |
-| `...musl` | musl | yes | `aarch64-unknown-linux-musl` |
-| `...elf`, `...eabi`, `...newlib` | newlib (bare metal) | no | `riscv64-unknown-elf` |
-
-`-L`/`--llvm` on a glibc target keeps gcc for glibc and builds everything else with clang; see
-[LLVM/Clang](#llvmclang).
-
-## Spec files
-
-`--print-spec` prints what a tuple builds as TOML. Edit a copy and pass its path as `--target` (any value
-containing `/` or ending in `.toml` is read as a file):
+## Set up a target
 
 ```
-$ em crossdev --target riscv64-unknown-linux-gnu --print-spec > k3.toml
-$ $EDITOR k3.toml          # e.g. cflags = "-O3 -march=rva23u64 -pipe"
-$ em crossdev --target ./k3.toml --setup
-```
-
-`--setup` with a spec file applies the whole spec, creating the target if needed and replacing
-what it generated before, so no separate `--init-target` is needed. Given just the tuple, `--setup`
-reads the saved spec and only fills gaps, so hand edits survive.
-
-With a spec file, `--init-target` and `--setup` give the sysroot its own profile: an overlay at
-`<sysroot>/var/db/repos/cross-sysroot`, listed in the sysroot's `repos.conf`, whose
-`profiles/sysroot` inherits the spec's `profile` from `::gentoo` (`gentoo:<profile>`, the
-`portage-2` profile format) and holds the spec as `cross-sysroot.toml`. `make.profile` links
-there, so later commands given just the tuple read that saved spec. A built-in tuple links
-`make.profile` to the `::gentoo` profile directly, as before.
-
-A version or slot on a toolchain package is a pin, e.g. `compiler = "sys-devel/gcc:15"`: the
-sysroot profile masks the package and unmasks the pin, so the target's own packages stay inside
-it, and the host's `package.mask`/`package.unmask`/`package.accept_keywords` for the cross
-category do the same for the cross toolchain, up to the newest keyworded release the pin allows
-(never a live ebuild). The clang compiler's slot is the LLVM slot instead.
-
-A spec may define both toolchains: `[system] built-by = "clang"` with `exceptions.gcc = [...]` makes
-clang the target's compiler and keeps gcc for the listed packages, and `--setup` builds the gcc
-toolchain and the libc first, then the clang wrappers and LLVM's runtimes. `profile` may list several
-parents (e.g. the arch profile plus `features/llvm`), `[package-use]` gives packages the flags the
-toolchain needs, and `[toolchain.<name>.env]` overrides the variables that select a toolchain.
-`[make-conf]` adds variables to the sysroot's `make.conf` (`FEATURES`, `ACCEPT_KEYWORDS`, …), after the
-generated ones so it wins. `ARCH`, `CBUILD`, `CFLAGS`, `CHOST` and `ROOT` are refused there.
-
-A spec is refused when read if it asks for other toolchain packages than the tuple's, has gcc and
-clang but not gcc building the libc, names an undefined toolchain, or pins with a blocker, USE
-dependency, repository or slot operator.
-
-How each part of a spec maps to Portage files, and what is still planned:
-[cross-sysroot-spec.md](../design/cross-sysroot-spec.md).
-
-## Examples
-
-### Preview a target before touching anything
-
-```
-$ em crossdev --target riscv64-unknown-linux-gnu --show-target-cfg
-  Target    riscv64-unknown-linux-gnu
-  Model     GCC
-  Category  cross-riscv64-unknown-linux-gnu
-  ARCH      riscv
-  Profile   default/linux/riscv/23.0/rv64/lp64d
-  Sysroot   /usr/riscv64-unknown-linux-gnu
-  CFLAGS    -O3 -march=rv64gc -pipe
-  Packages
-    cross-riscv64-unknown-linux-gnu/binutils → sys-devel/binutils
-    cross-riscv64-unknown-linux-gnu/linux-headers → sys-kernel/linux-headers
-    cross-riscv64-unknown-linux-gnu/gcc → sys-devel/gcc
-    cross-riscv64-unknown-linux-gnu/glibc → sys-libs/glibc
-```
-
-No writes happen — this is purely informational, and works before
-`--init-target` has ever been run.
-
-### Set up a target (privileged, classic crossdev layout)
-
-```
-em crossdev --target riscv64-unknown-linux-gnu --init-target
-```
-
-Writes the alias `repos.conf` entry and the sysroot's own
-`etc/portage/{make.conf,make.profile}` under `/usr/riscv64-unknown-linux-gnu`.
-Nothing is built yet.
-
-### Bootstrap the full cross-toolchain
-
-```
+em crossdev --target riscv64-unknown-linux-gnu --show-target-cfg
+em crossdev -p --target riscv64-unknown-linux-gnu --setup
 em crossdev --target riscv64-unknown-linux-gnu --setup
 ```
 
-Implies `--init-target`, then runs the staged bootstrap (binutils → headers
-→ gcc-stage1 → libc → gcc-stage2) through the normal merge path. Preview
-first with `-p`:
+`--setup` builds binutils, gcc stage 1, the kernel headers, the libc and the full gcc through the normal merge
+path. `--stage N` stops early, and `--setup -r` carries on later:
 
-```
-em crossdev -p --target riscv64-unknown-linux-gnu --setup
-```
-
-### Build part of a toolchain, then the rest
-
-`--stage N` stops after crossdev's stage `N`; `--setup -r` later picks up where it stopped. The
-stages map onto em's steps (em builds gcc-stage1 before the headers, as crossdev does):
-
-| stage | gcc model | LLVM model |
+| Stage | gcc | LLVM |
 |---|---|---|
 | 0 | baselayout, binutils | baselayout, clang wrappers |
-| 1 | gcc-stage1 | kernel and libc headers, compiler-rt |
-| 2 | kernel headers | — |
+| 1 | gcc stage 1 | kernel and libc headers, compiler-rt |
+| 2 | kernel headers | |
 | 3 | libc | libc |
-| 4 | gcc-stage2, then the extras | libunwind, libc++abi, libc++, then the extras |
+| 4 | full gcc, then the extras | libunwind, libc++abi, libc++, then the extras |
+
+Unprivileged, everything moves under the prefix:
 
 ```
-em crossdev --target riscv64-unknown-linux-gnu --stage 1
-em crossdev --target riscv64-unknown-linux-gnu --setup -r
+em crossdev --prefix /opt/xp --target riscv64-unknown-linux-gnu --setup
 ```
 
-`--ex-pkg` with a stage below 4 is an error. `--ex-only` builds just the extras, and refuses until
-the setup record shows the rest complete.
+Re-running `--init-target` or `--setup` writes only what changed; with `-p` or `-a` it lists the files first.
+`em` owns the files it generates (the sysroot's `make.conf`, the `package.*` and `env` files for the
+category) and rewrites them on each run, as `crossdev` does. A `[crossdev]` repository it did not write is
+left alone.
 
-### Uninstall a target
+## Build for the target
+
+```
+em --target riscv64-unknown-linux-gnu sys-apps/coreutils
+em --target riscv64-unknown-linux-gnu --emptytree @system
+em stages --target riscv64-unknown-linux-gnu --stage1
+```
+
+These install into the sysroot with its `make.conf`. A package needs only its own dependencies there: the
+libc and headers from `--setup` satisfy them, so building `@system` first is optional. Run `--init-target` at
+least once before using `--target` this way, or nothing resolves.
+
+`sys-devel/gcc` built for the target is a different package from `cross-T/gcc`, the compiler on the host;
+upgrading one does not upgrade the other. A `cross-T/...` atom names its target itself, so it needs no
+`--target`: `em --prefix /opt/xp -p cross-riscv64-unknown-linux-gnu/gcc`.
+
+## Extra packages
+
+`--ex-pkg` adds a host tool for the target after the toolchain, such as `dev-debug/gdb` or
+`sys-devel/rust-std` (the Rust standard library for the tuple):
+
+```
+em crossdev --target riscv64-unknown-linux-gnu --init-target --ex-pkg dev-debug/gdb --ex-pkg sys-devel/rust-std
+em crossdev --target riscv64-unknown-linux-gnu --setup
+```
+
+`--init-target` replaces the recorded list each time, so an extra left off a later `--init-target` is dropped,
+as in `crossdev`. `--setup` builds what is recorded; on an initialised target it refuses an extra that is not.
+An extra must exist in `::gentoo`, and it takes the host's installed version or the newest keyworded one.
+Pick a tool nothing in the toolchain already pulls in, or it is hard to tell what the extra added.
+
+## Remove a target
 
 ```
 em crossdev -p --target riscv64-unknown-linux-gnu -C
 em crossdev --target riscv64-unknown-linux-gnu -C
 ```
 
-Unmerges every installed `cross-<tuple>` package, then removes the `<tuple>-*` links and
-`env.d` selections, the alias `repos.conf`, the category's `package.*` and `env` files, the
-clang cross config, `usr/lib/gcc/<tuple>` and the whole sysroot. `-p` lists it and writes
-nothing; `-a` asks once. Files shared with other toolchains (`05binutils`, the pkg-config
-backend script) stay.
+This unmerges the `cross-T` packages and removes the `T-*` links, the `env.d` entries, the generated
+configuration, `usr/lib/gcc/T` and the sysroot. Files shared with other toolchains stay.
 
-### Unprivileged, under `--prefix`
+## Spec files
 
-Everything above works identically under `--prefix`/`--local` — the sysroot
-and config just move under the prefix instead of the real host `/`:
+`--print-spec` prints what a tuple builds. Edit a copy and pass its path as `--target`; a value containing
+`/` or ending in `.toml` is read as a file:
 
 ```
-em crossdev --prefix /opt/xp --target riscv64-unknown-linux-gnu --init-target
-em crossdev --prefix /opt/xp --target riscv64-unknown-linux-gnu --setup
+em crossdev --target riscv64-unknown-linux-gnu --print-spec > k3.toml
+$EDITOR k3.toml                 # e.g. cflags = "-O3 -march=rva23u64 -pipe"
+em crossdev --target ./k3.toml --setup
 ```
 
-Sysroot lands at `/opt/xp/usr/riscv64-unknown-linux-gnu`; the alias/env
-config lands in `/opt/xp/etc/portage`.
+`--setup` with a spec file applies all of it, replacing what it generated before. With just the tuple it
+reads the saved spec and fills only gaps, so hand edits survive. The sysroot gets its own profile, inheriting
+the spec's `profile` from `::gentoo` and keeping the spec beside it.
 
-### Preview and confirm config changes
+What a spec can say:
 
-`--init-target` (and `--setup`'s own config-laydown step) diffs what it's
-about to write against what's already there, so it's safe to re-run and
-plays along with `-p`/`-a`:
+- a version or slot on a toolchain package pins it (`compiler = "sys-devel/gcc:15"`), for the sysroot and
+  the cross toolchain alike;
+- two toolchains: `[system] built-by = "clang"` with `exceptions.gcc = [...]` builds with clang except the
+  listed packages, and `--setup` builds gcc and the libc first;
+- several `profile` parents, such as the arch profile plus `features/llvm`;
+- `[package-use]` flags, `[toolchain.<name>.env]` overrides, and `[make-conf]` variables, which may not set
+  `ARCH`, `CBUILD`, `CFLAGS`, `CHOST` or `ROOT`.
 
-```
-$ em crossdev -p --prefix /opt/xp --target riscv64-unknown-linux-gnu --init-target
->>> config changes:
-  update /opt/xp/etc/portage/repos.conf/crossdev.conf
+A spec is refused if it names other toolchain packages than the tuple's, has gcc and clang without gcc
+building the libc, names an undefined toolchain, or pins with a blocker, USE dependency, repository or slot
+operator. [Cross sysroot specs](../design/cross-sysroot-spec.md)
+maps each part to Portage files.
 
-$ em crossdev -a --prefix /opt/xp --target riscv64-unknown-linux-gnu --init-target
->>> config changes:
-  update /opt/xp/etc/portage/repos.conf/crossdev.conf
-
->>> Would you like to write these 1 config file(s)? [y/N] y
->>> cross target riscv64-unknown-linux-gnu ready
-    ...
-```
-
-A re-run with nothing to change prints no config-changes noise at all — just
-the normal "ready" summary.
-
-### Build the target's package set
-
-Once the toolchain exists, use the same `--target` flag with the ordinary
-`em` commands — no separate entry point:
+## LLVM
 
 ```
-em stages --target riscv64-unknown-linux-gnu --stage1     # packages.build (@system seed)
-em --target riscv64-unknown-linux-gnu --emptytree @system # full target-native @system
-em --target riscv64-unknown-linux-gnu sys-apps/coreutils  # one target package
-```
-
-These resolve and install into the target sysroot (`<EROOT>/usr/<tuple>`),
-using the sysroot's own `make.conf` for `CHOST`/`CFLAGS`/keywords.
-
-### After setup: what is (and isn’t) required
-
-A full **`@system` / stage1 is not inherently required** just to *cross-build*
-packages into a sysroot. Runtime (RDEPEND) closure for a complete target
-userland is a different goal from “this emerge can compile and link.”
-
-What *is* required for ordinary target packages is that **library DEPEND**
-(headers / `.so` you build against under `SYSROOT`/`ESYSROOT`) is
-**solver-visible** under the **real Cpns** ebuilds name — profile-shaped
-libc (`sys-libs/glibc` *or* `sys-libs/musl`, …), headers, zlib, etc.
-
-`crossdev --setup` already puts those **files** on disk, but registers them
-as **`cross-<tuple>/…`**. Ordinary ebuilds Depend on **`sys-libs/glibc`** (or
-musl), not `cross-T/glibc`. Until Favor/provided/alias bridges that identity,
-the plan re-pulls a second libc (and friends) — the libcrypt / ballooned
-clang-plan class of failures (2026-08-07). That is a **library-identity**
-problem, not “missing full @system.”
-
-| Need | Satisfied by |
-|------|----------------|
-| Compiler + link against sysroot | Files under sysroot + correct **DEPEND** Favor/provided (libc/headers/libs) |
-| Full target runtime / chroot / stage | stage1 / `@system` / stage3 (optional for pure cross-build) |
-| Host build tools (BDEPEND) | BROOT / dual-root (host or prefix) |
-
-**Ways to fix library DEPEND** (product choice, not all required together):
-
-1. **Identity bridge** — installed `cross-T/foo` Favor-satisfies `real_cpn(foo)`, and/or `package.provided` for real libc/headers after setup.  
-2. **Register toolchain under real Cpns** in the sysroot VDB.  
-3. **stage1 / manual baselayout+libc** — works, but heavier than needed if the only gap is Cpn identity for libs already on disk.
-
-### Worked example: bootstrap a toolchain and cross-build a real package, under `--prefix`
-
-End-to-end recipe, unprivileged (`riscv64-unknown-linux-gnu`, GCC model):
-
-```
-# 1. Cross toolchain (binutils → headers → gcc-stage1 → libc → gcc-stage2).
-#    Files under sysroot; VDB identities are cross-<tuple>/… today.
-em crossdev --prefix /opt/xp --target riscv64-unknown-linux-gnu --setup --jobs 8
-
-# 2. Ordinary target package (real target-arch atoms into the sysroot).
-#    Needs library DEPEND satisfaction (see above) — not a full @system.
-#    Optional: stages --stage1 if you want packages.build / a richer base.
-em --prefix /opt/xp --target riscv64-unknown-linux-gnu -b llvm-core/clang --jobs 8
-```
-
-Step 2 is different from step 1’s `cross-<tuple>/*` packages (see "Two package
-classes"): real Cpns, sysroot `CHOST`/`CFLAGS`. Host vs target search paths:
-`setup/mod.rs` `BASHRC_PREFIX`, `shell.rs` `ESYSROOT`.
-
-### Build one cross-category package directly (no `--target` needed)
-
-A `cross-<tuple>/<pkg>` atom fully identifies its own target through its
-category name, so you don't need `--target` at all to build one directly —
-just name it like any other atom:
-
-```
-em --prefix /opt/xp -p cross-riscv64-unknown-linux-gnu/gcc
-```
-
-Combining this with `--target` at the same time doesn't do what it looks
-like it does: `--target` sets up a *separate* dual-root session for
-resolving ordinary (non-cross-category) packages against the target sysroot
-— a different concern from naming a cross-category atom directly. Don't mix
-them for this use case.
-
-### Extra packages (`--ex-pkg`)
-
-The base toolchain set (binutils/headers/gcc/libc) is fixed, but you can add
-more host-arch tools onto an established target — crossdev's own "Extra
-Fun". These are **per-invocation**, not persisted: a later `--init-target`
-that omits the flag drops the extra again, exactly like real crossdev.
-
-`--init-target` records the extra and exits; `--setup` builds what is recorded,
-after the toolchain. `--setup --ex-pkg X` also works on a target not initialized
-yet. On an initialized target it refuses an extra not recorded there: run
-`--init-target --ex-pkg X` first. Without a version, an extra resolves to the
-host's installed version or the newest keyworded release; a spec's `extra` may
-bound it, e.g. `"<sys-devel/clang-crossdev-wrappers-24"`.
-
-```
-# Build a cross-gdb (dev-debug/gdb) alongside the toolchain:
-em crossdev --target riscv64-unknown-linux-gnu --init-target --ex-pkg dev-debug/gdb
-em crossdev --target riscv64-unknown-linux-gnu --setup
-
-# The Rust standard library for this target (sys-devel/rust-std — its own
-# ::gentoo DESCRIPTION literally says "standalone (for crossdev)"), needed
-# to cross-compile Rust code targeting the tuple:
-em crossdev --target riscv64-unknown-linux-gnu --init-target --ex-pkg sys-devel/rust-std
-em crossdev --target riscv64-unknown-linux-gnu --setup
-
-# Multiple extras, repeatable:
-em crossdev --target riscv64-unknown-linux-gnu --init-target --ex-pkg dev-debug/gdb --ex-pkg sys-devel/rust-std
-em crossdev --target riscv64-unknown-linux-gnu --setup
-```
-
-Pick a genuine standalone host-arch tool for `--ex-pkg` — something that
-isn't already an ordinary transitive dependency of anything in the
-toolchain's own build closure (`sys-devel/rust-std`, like `dev-debug/gdb`,
-is built purpose-made for this).
-A widely-depended-on package (e.g. `dev-vcs/git`) is a poor choice: it's
-liable to already be pulled in transitively by something else in the
-closure (e.g. a doc-build BDEPEND), which only creates confusion about what
-`--ex-pkg` actually added.
-
-After that, the extra resolves like any other cross-category package — no
-`--target` needed:
-
-```
-em --prefix /opt/xp -p cross-riscv64-unknown-linux-gnu/gdb
-```
-
-`--ex-pkg` atoms must be `CATEGORY/PN` (validated as a real `Cpn`, and
-checked to actually exist in `::gentoo` before the alias is written) — a
-malformed or nonexistent atom is rejected up front with a clear error rather
-than surfacing later as an opaque resolver failure.
-
-### LLVM/Clang
-
-```
-em crossdev --target aarch64-unknown-linux-musl -L --show-target-cfg
 em crossdev --target aarch64-unknown-linux-musl -L --setup
 em crossdev --target riscv64-unknown-linux-gnu -L --setup
 ```
 
-The host clang cross-targets the tuple through per-target wrappers, and the target gets LLVM's runtimes
-(`compiler-rt`, `libunwind`, `libcxxabi`, `libcxx`). What else `-L` builds depends on the libc:
+The host's clang targets the tuple through per-target wrappers, and the target gets LLVM's runtimes:
+`compiler-rt`, `libunwind`, `libcxxabi` and `libcxx`.
 
-- **musl and bare metal**: no gcc at all. The category is `cross_llvm-<tuple>`.
-- **glibc**: glibc builds with gcc, so the target keeps the GCC toolchain for it and clang builds everything
-  else. The category stays `cross-<tuple>`. `--setup` runs the gcc bootstrap through glibc and gcc-stage2,
-  then the clang wrappers and the LLVM runtimes. The sysroot's profile adds `features/llvm`, makes clang the
-  default compiler and keeps gcc for `sys-libs/glibc` only. This is the built-in form of a
-  [spec](#spec-files) with both toolchains; `--print-spec` shows it.
+- **musl and bare metal** use no gcc at all; the category is `cross_llvm-T`.
+- **glibc** needs gcc to build glibc, so the target keeps a gcc toolchain for it and clang builds the rest.
+  The category stays `cross-T`, and the sysroot profile adds `features/llvm`. This is a built-in two-toolchain
+  spec; `--print-spec` shows it.
 
-`em` writes the `<tuple>-clang`, `-clang++` and `-clang-cpp` wrappers itself, under the prefix, each running
-the prefix's clang on its own `etc/clang/cross/<tuple>.cfg`. The "clang wrappers" step merges `llvm-core/clang`
-and `llvm-core/lld` of the LLVM slot, then writes the scripts. A spec that sets `wrappers =
-"sys-devel/clang-crossdev-wrappers"` merges that ebuild instead, and `em` warns under `--prefix`/`--local`:
-the ebuild's scripts read the host's `/etc/clang/cross`, not the prefix's.
+`em` writes the `T-clang`, `T-clang++` and `T-clang-cpp` wrappers into the prefix itself, each reading
+`etc/clang/cross/T.cfg` there. A spec may use `sys-devel/clang-crossdev-wrappers` instead; under `--prefix`
+or `--local`, `em` warns that its scripts read the host's `/etc/clang/cross`.
 
-## Gaps vs crossdev
+## Differences from crossdev
 
-`em crossdev` covers config setup, the full toolchain bootstrap and the LLVM
-model. The real tool's wider option surface is not implemented:
-
-**Missing options:**
-
-- Per-component version selectors (`--b/--g/--k/--l`, LLVM equivalents) with
-  depend atoms, and `-S/--stable`. A [spec file](#spec-files) can pin exact
-  versions, but there is no CLI range or stable selector.
-- Per-component `--[bdgkl]cat/pkg/env` overrides, `--ex-gcc` extra frontends
-  and `--ex-gdb` (use `--ex-pkg dev-debug/gdb`).
-- `-A/--abis`, `--host-abi`, `-f/--force`, `-P/--portage` and
-  `--show-fail-log`. Note that `-f` means `--fetchonly` in em, so real
-  crossdev command lines do not carry over.
-- Overlay selection flags. em discovers repositories and writes a virtual
-  config entry instead; see the
-  [fidelity matrix](../design/bash-crossdev-matrix.md).
-
-**Different behaviour:**
-
-- The letters `b`, `g`, `k`, `r`, `u`, `a`, `p` and `t` mean different things
-  in em because they are shared with emerge. Real crossdev lines are not
-  portable.
-- `--show-target-cfg` prints a human table, not shell-evaluable `key=value`.
-- Supported [tuples](#supported-tuples) are narrower: `gnu*`, `musl` and
-  bare-metal `-elf`/`-eabi`/`-newlib` targets.
-- em regenerates config on `--init-target`/`--setup` rather than restoring
-  `/etc/portage/crossdev/<tuple>` settings, and installs no per-target
-  wrappers. Use `em --target T …` instead.
-
-Reference: [`crossdev`](./cli/crossdev.md).
-
-## Gotchas
-
-- **`--local` needs a native seed before crossdev.** A fresh `--local` prefix
-  has an empty VDB; `toolchain --setup` / `crossdev --setup` hit a genuine
-  hard cycle unless `package.provided` declares host-supplied tools. Prefer
-  `--prefix` on a Gentoo host when you only need an overlay; see
-  [`stages-and-testing.md`](./stages-and-testing.md).
-- **`--target` alone doesn't imply a config has been set up.** Run
-  `--init-target` (or `--setup`, which implies it) at least once before
-  using `--target T` for ordinary builds — otherwise the sysroot has no
-  `make.conf`/`repos.conf` and nothing resolves.
-- **Extras aren't sticky.** If you want `dev-debug/gdb` to keep resolving,
-  pass `--ex-pkg dev-debug/gdb` every time you re-run `--init-target`/`--setup` — it's not
-  remembered from a previous run, on purpose (matches real crossdev).
-- **`cross-<CTARGET>/gcc` and `sys-devel/gcc` are different packages that can
-  drift.** The former is the host-side cross-compiler built once by
-  `--setup`; the latter is whatever ordinary compiler version
-  `stages --stage1`/plain merges install *into* the target sysroot. Upgrading
-  one doesn't upgrade the other.
-- **Don't hand-edit the generated config.** The sysroot `make.conf`, the
-  per-package `env/<category>/<pkg>.conf` files, `package.env`, and
-  `package.accept_keywords` are entirely `em`-owned and unconditionally
-  regenerated on every `--init-target`/`--setup` re-run — any hand edit is
-  silently discarded (this matches real crossdev, which does the same for
-  its equivalent files). The `[crossdev]` alias `repos.conf` entry behaves
-  the same way once it's recognisable as `em`'s own. The one thing that *is*
-  left alone is a **foreign** `[crossdev]` entry — one with no
-  `alias-target =` key, e.g. a real crossdev/eselect-managed physical
-  overlay — `em` never touches that.
+- Not implemented: the per-component version selectors (`--b`, `--g`, `--k`, `--l`) and `-S`, the
+  per-component overrides, `--ex-gcc`, `--ex-gdb` (use `--ex-pkg dev-debug/gdb`), `-A`, `--host-abi`, `-f`,
+  `-P`, `--show-fail-log` and the overlay options. A spec file can pin versions.
+- `b`, `g`, `k`, `r`, `u`, `a`, `p`, `t` and `f` are emerge's letters in `em`, so `crossdev` command lines do
+  not carry over.
+- `--show-target-cfg` prints a table, not `key=value` lines.
+- `em` writes no per-target `T-emerge` wrapper; use `em --target T`.
+- A `--local` prefix needs its host tools in `package.provided` before `--setup`; see
+  [Building stages](stages-and-testing.md).
