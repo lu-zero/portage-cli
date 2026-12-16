@@ -50,7 +50,7 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 |--------|---------|--------|
 | `atom` | — | Working |
 | `query` | `equery` | Partial — [detail](./docs/user/applets.md#em-query-equery) |
-| `use` | `euse` | Partial — [detail](./docs/user/applets.md#em-use-euse) |
+| `use` | `euse` | Partial — [detail](./docs/user/applets.md#em-use-euse-and-em-pkg) |
 | `pkg` | — | Working — edit `package.use` / `.accept_keywords` / `.mask` / `.env` |
 | `maint` | `emaint` | Partial — [detail](./docs/user/applets.md#em-maint-emaint) |
 | `sync` | `emaint sync` / `emerge --sync` | Working — `git` and `rsync` from `repos.conf` |
@@ -65,8 +65,8 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 | `revdep` | `revdep-rebuild` | Working — [detail](./docs/user/applets.md#em-revdep-revdep-rebuild) |
 | `log` | `genlop` | Working — `current`/`list`/`time`/`predict`; see [docs/user/activity.md](./docs/user/activity.md) |
 | `grep` | `qgrep` | Working — search ebuilds, eclasses or installed ebuild copies — [detail](./docs/user/applets.md#em-grep-qgrep) |
-| `portageq` | `portageq` | Partial — the installed-package group (`has_version`, `best_version`, `match`, `mass_best_version`) — [detail](./docs/user/applets.md#em-portageq-portageq) |
-| `read` | `elogv` / elog reader | Working — [detail](./docs/user/applets.md#em-read-elogv-and-the-elog-system) |
+| `portageq` | `portageq` | Partial — the installed-package group (`has_version`, `best_version`, `match`, `mass_best_version`) — [detail](./docs/user/applets.md#em-portageq) |
+| `read` | `elogv` / elog reader | Working — [detail](./docs/user/applets.md#em-read-elogv) |
 | `select` | `eselect` | Partial — `profile`, `repository`, `compiler`, `binutils`, `linker`, `clang`, `pkgconf`, `mirrors`, `news` (`eselect news`), `glsa` (`glsa-check`), … |
 | `active` | — | Working — register default `--prefix`/`--local` for bare `em` |
 | `setup` | — | Working — bootstrap a prefix layout (`--local` / `--prefix`) |
@@ -74,7 +74,7 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 | `toolchain` | — | Working — native self-hosting toolchain bootstrap (`--root` / `--prefix` / `--local`) |
 | `stages` | catalyst stage1/3 | Partial — `--stage1` (`packages.build`), `--stage3` (emptytree `@system`); no stage4 yet |
 | `dispatch` | `dispatch-conf` | Working — alias of `etc` |
-| `etc` | `etc-update` / `dispatch-conf` | Working — one command for both — [detail](./docs/user/applets.md#em-etc-etc-update--dispatch-conf) |
+| `etc` | `etc-update` / `dispatch-conf` | Working — one command for both — [detail](./docs/user/applets.md#em-etc-etc-update-dispatch-conf) |
 | `env` | `env-update` | Working — `profile.env` + `ld.so.conf` from `etc/env.d` |
 
 </details>
