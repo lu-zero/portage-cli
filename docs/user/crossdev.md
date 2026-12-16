@@ -170,4 +170,4 @@ or `--local`, `em` warns that its scripts read the host's `/etc/clang/cross`.
 - `--show-target-cfg` prints a table, not `key=value` lines.
 - `em` writes no per-target `T-emerge` wrapper; use `em --target T`.
 - A `--local` prefix needs its host tools in `package.provided` before `--setup`; see
-  [Building stages](stages-and-testing.md).
+  [Building stages](stages.md).

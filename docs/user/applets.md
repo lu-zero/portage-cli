@@ -6,7 +6,7 @@ What each applet covers and where it differs from the Gentoo tool it replaces. E
 ![Which em command takes the place of each Gentoo tool](../ecosystem.svg)
 
 Some applets have their own page: [`crossdev`](crossdev.md), [`toolchain`](prefix-toolchain.md),
-[`stages`](stages-and-testing.md), [`log`](activity.md), and [`maint binhost` and `maint binpkg`](binhost.md).
+[`stages`](stages.md), [`log`](activity.md), and [`maint binhost` and `maint binpkg`](binhost.md).
 
 ## `em emerge`
 

@@ -107,14 +107,12 @@ How to actually run `em`.
 | [`docs/user/crossdev.md`](./docs/user/crossdev.md) | Cross-compilation targets (`--target`, `em crossdev`) |
 | [`docs/user/binhost.md`](./docs/user/binhost.md) | Binary packages (`-b`/`-B`/`-k`/`-g`) and binhost identity model |
 | [`docs/user/activity.md`](./docs/user/activity.md) | Structured progress/history/ETA (`em log`) |
-| [`docs/user/applets.md`](./docs/user/applets.md) | Per-applet detail, gaps vs. the real tool, benchmarks |
-| [`docs/user/stages-and-testing.md`](./docs/user/stages-and-testing.md) | Bootstrapping and validating a ROOT with `em stages` |
+| [`docs/user/applets.md`](./docs/user/applets.md) | Per-applet detail and differences from the real tool |
+| [`docs/user/stages.md`](./docs/user/stages.md) | Building a toolchain, stage1 and stage3 into a root |
 
 </details>
 
-There is no dedicated `--local` user guide yet;
-[`docs/user/stages-and-testing.md`](./docs/user/stages-and-testing.md) covers
-the bootstrap. Remaining gaps are tracked under `todo/`.
+[`docs/user/stages.md`](./docs/user/stages.md) also covers bootstrapping a `--local` prefix.
 
 ## Development
 

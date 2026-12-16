@@ -636,8 +636,8 @@ pub fn gcc_refresh_plan(target: &CrossTarget, version: &str) -> StagePlan {
 /// The native **stage1** plan (catalyst `stage1/chroot.sh`): baselayout first
 /// (`USE=build`, `--nodeps`), then the profile's
 /// [`packages.build`](ProfileStack::stage1_packages) set with
-/// `USE="-* build ${BOOTSTRAP_USE}"`. See [Stage1](../../../docs/user/stages-and-testing.md)
-/// for why `BOOTSTRAP_USE` is spliced in explicitly and `--autosolve-use` is always on.
+/// `USE="-* build ${BOOTSTRAP_USE}"`: `BOOTSTRAP_USE` is not part of the profile's USE fold, so `-*`
+/// would drop it, and `--autosolve-use` is always on to settle the `REQUIRED_USE` the wipe breaks.
 ///
 /// Distinct from [`toolchain_plan`]'s `BootstrapKind::Native`, which builds
 /// the *compiler* itself (binutils/glibc/gcc) — stage1 assumes that

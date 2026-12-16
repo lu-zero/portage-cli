@@ -54,9 +54,9 @@ execution, privileges or root mapping:
 - **A whole closure in a throwaway root**: the toolchain bootstrap or the
   firefox closure under `--local` or `--prefix`.
 
-[`stages-and-testing.md`](../user/stages-and-testing.md) walks through the
-toolchain, stage1 and stage3 flow, and [`test-scripts/`](../../test-scripts/README.md)
-automates the sandbox below.
+[`stages.md`](../user/stages.md) has the toolchain, stage1 and stage3 commands, and
+[`test-scripts/`](../../test-scripts/README.md) automates the sandbox below, including a regression matrix
+over `--root`, `--prefix`, `--local` and crossdev.
 
 ### A sandbox from crossdev-stages
 

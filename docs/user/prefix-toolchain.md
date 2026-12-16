@@ -48,4 +48,4 @@ own. Giving `P` its own gcc is what makes the difference.
 `em active env`'s `LD_LIBRARY_PATH` export is keyed on the activated path's
 `ld.so.conf`, so `--local` gets the same fix. A standalone `--local` prefix
 does not share the host VDB and needs its own libc; see
-[`stages-and-testing.md`](./stages-and-testing.md).
+[`stages.md`](./stages.md).

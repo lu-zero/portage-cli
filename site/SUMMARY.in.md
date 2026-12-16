@@ -9,7 +9,7 @@
   - user/root-model.md
     - user/prefix-toolchain.md
   - user/crossdev.md
-    - user/stages-and-testing.md
+    - user/stages.md
   - user/binhost.md
   - user/activity.md
 
