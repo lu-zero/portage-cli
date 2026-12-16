@@ -100,8 +100,6 @@ To clean up, `sudo umount -R` the five mounts, then
 - No property-based or fuzz tests. A USE fold change deserves a committed test
   against a hand-derived oracle, not a throwaway script.
 - Coverage is uploaded to Codecov but gates nothing.
-- CI builds `portage-cli` without the `resolvo` feature, so the `--resolver=resolvo`
-  path is checked only locally.
 
 ## CI
 
@@ -110,9 +108,9 @@ applies:
 
 | Job | Command |
 |---|---|
-| `test` | `cargo test --workspace --exclude portage-bench`, then `portage-repo` and `portage-cli` with `redb` and `sync-gix` |
+| `test` | `cargo test --workspace --exclude portage-bench`, then `portage-repo` and `portage-cli` with `redb`, `sync-gix` and `resolvo` |
 | `msrv` | `cargo msrv verify --rust-version 1.95 --path portage-cli` |
-| `clippy` | `cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings`, and again with `redb` and `sync-gix` |
+| `clippy` | `cargo clippy --workspace --exclude portage-bench --all-targets -- -D warnings`, and again with `redb`, `sync-gix` and `resolvo` |
 | `fmt` | `cargo fmt --all -- --check` |
 | `bench-smoke` | `cargo check -p portage-bench --benches --features pkgcraft-compare` |
 | `coverage` | `cargo llvm-cov --workspace --exclude portage-bench --all-features --lcov` |
