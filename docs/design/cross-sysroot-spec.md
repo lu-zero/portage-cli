@@ -1,10 +1,8 @@
-# Cross-sysroot spec: what it says and how it becomes Portage config
+# Cross sysroot specs
 
 A cross target's description is data: `SysrootSpec` (`portage-cli/src/crossdev/spec.rs`), serialised as
 TOML. A tuple has a built-in spec (`em crossdev --target T --print-spec`); `--target` also takes a spec file.
 This page states how a spec turns into files Portage and `em` read, and what is still missing.
-
-> **Slop warning.** Verify against the code before relying on this page; update it when it drifts.
 
 ## The two conversions
 
@@ -105,27 +103,16 @@ Stage1 builds with `USE="-* build"`, which resets the derived profile's `package
 the environment above `package.use`). A spec's `package-use` states what its toolchain needs, so `em stages
 --stage1` passes it as the staged run's own `package.use`, above the reset.
 
-## Clang-main riscv64 glibc, run 2026-10-21/22
+## Verified
 
-Sandbox `em-clang-main` (arm64 host), from a spec file with both toolchains, `profile` = the riscv64 lp64d profile
-plus `features/llvm`, `exceptions.gcc` = glibc and gcc, and `static-libs` on the runtimes:
+On an arm64 host, in fresh crossdev-stages sandboxes, for riscv64 glibc with clang building the system:
 
-- `em --target clang-main.toml crossdev --setup`: 12 steps, the gcc toolchain and glibc, then clang 23 wrappers,
-  the LLVM runtimes and the sysroot's clang config. `<tuple>-clang++` links libc++, libc++abi and libunwind.
-- `em --target <tuple> --root /root/stage stages --stage1`: 106 packages, no `sys-devel/gcc` or binutils, LLVM,
-  clang and lld 23 for riscv64; the recorded `CC` is `<tuple>-clang` for bash, coreutils, python and llvm and
-  `<tuple>-gcc` for glibc. The hand-made experiment reached the same 106 packages.
-- Bugs found and fixed on the way: post-install strip ran with em's own PATH (`llvm-strip` not found);
-  the missing CPP and friends above; stage1 dropping `package-use`; the target's LLVM resolving above the
-  cross slot; the sysroot lacking the clang config packages.
-
-## Clang-main via `-L`, run 2026-11-25
-
-Fresh crossdev-stages sandbox (arm64 host), `em crossdev -T riscv64-unknown-linux-gnu -L --setup`, 12 steps. glibc
-recorded `CC=<tuple>-gcc`; compiler-rt, libunwind, libc++abi, libc++ and every sysroot package `<tuple>-clang`. A
-C++ test program and `em --target <tuple> dev-libs/libfmt` link libc++, libc++abi and libunwind. `-r` skips all 12
-steps, `--show-target-cfg` without `-L` reads the saved spec, and `-C` leaves no target VDB, sysroot, wrappers or
-clang cross cfg.
+- From a spec file (October 2026): `crossdev --setup` ran 12 steps, gcc and glibc, then the clang 23
+  wrappers, the LLVM runtimes and the sysroot's clang config. `stages --stage1` built 106 packages with no gcc or
+  binutils; glibc recorded `CC=<tuple>-gcc`, everything else `<tuple>-clang`.
+- With `em crossdev -T riscv64-unknown-linux-gnu -L --setup` (November 2026): the same 12 steps. A C++ program
+  and `dev-libs/libfmt` link libc++, libc++abi and libunwind; `-r` skips all 12 steps; `-C` leaves no target VDB,
+  sysroot, wrappers or clang config.
 
 ## `-p` before `--init-target`
 

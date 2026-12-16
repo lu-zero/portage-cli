@@ -1,8 +1,8 @@
-# cargo-eb
+# cargo eb
 
-Standalone workspace crate. Binary name `cargo-eb` so Cargo's applet lookup
-makes `cargo eb` work. Not an `em` applet. CLI is winnow-args, same as `em`.
-MIT; no GPL source.
+`cargo eb` writes a Gentoo ebuild and a vendor tarball for a Rust crate. It is
+its own workspace crate, `cargo-eb`, named so that Cargo finds it as `cargo eb`;
+it is not an `em` applet. It parses its arguments with winnow-args, like `em`.
 
 ## What it produces
 
