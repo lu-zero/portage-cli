@@ -1,4 +1,4 @@
-# Stages setup and testing (with crossdev-stages)
+# Building stages
 
 Operator-facing how-to for bootstrapping a
 ROOT with `em` and validating it inside a

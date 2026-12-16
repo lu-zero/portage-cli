@@ -1,4 +1,4 @@
-# Applet reference
+# Applets
 
 Detail behind the summary table in the [README](../../README.md#applet-status):
 per-subcommand status, gaps against the real Portage tool, and notes on

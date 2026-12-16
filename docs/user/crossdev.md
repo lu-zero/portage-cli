@@ -1,4 +1,4 @@
-# `em crossdev` — cross-compilation targets
+# Cross-compiling
 
 `em crossdev` is `em`'s built-in workalike for Gentoo's `crossdev` tool: it
 sets up a cross-compilation target (a `CTARGET` tuple like
@@ -63,7 +63,7 @@ em crossdev [OPTIONS]
 | `--ex-only` | build only the extras onto a target whose bootstrap is complete; implies `--setup` |
 | `-C` / `--clean` | uninstall the target: its `cross-<tuple>` packages, toolchain links, host config and sysroot |
 | `-L` / `--llvm` | build with clang; see [LLVM/Clang](#llvmclang) below |
-| `--ex-pkg CATEGORY/PN` | build an extra package onto the target (repeatable); see [Extra packages](#extra-packages-ex-pkg) below |
+| `--ex-pkg CATEGORY/PN` | build an extra package onto the target (repeatable); see [Extra packages](#extra-packages---ex-pkg) below |
 
 Plus `-p`/`--pretend` (preview, write nothing), `-a`/`--ask` (preview and
 confirm before writing), `--prefix DIR`/`--local` (where the target lands —

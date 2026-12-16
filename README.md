@@ -130,18 +130,20 @@ How `em` is built, and why.
 | Doc | Covers |
 |-----|--------|
 | [`docs/design/architecture.md`](./docs/design/architecture.md) | The crates, the `em -p` pipeline, USE stacking, post-solve checks, differences from emerge |
-| [`docs/design/root-topology.md`](./docs/design/root-topology.md) | Design authority for the root/prefix/sysroot model — read this first |
-| [`docs/design/cross-sysroot-spec.md`](./docs/design/cross-sysroot-spec.md) | How a cross target's spec becomes Portage config |
-| [`docs/design/sync-backends.md`](./docs/design/sync-backends.md) | `em sync`'s git and gix backends, and what gix still lacks |
-| [`docs/design/cargo-eb.md`](./docs/design/cargo-eb.md) | The `cargo eb` applet |
-| [`docs/design/em-prefix-experiment.md`](./docs/design/em-prefix-experiment.md) | Why EPREFIX/multi-root bugs happen |
-| [`docs/design/build-environment.md`](./docs/design/build-environment.md) | How phase env vars are resolved and read |
-| [`docs/design/bash-crossdev-matrix.md`](./docs/design/bash-crossdev-matrix.md) | `em crossdev` vs. real bash-crossdev fidelity reference |
-| [`docs/design/worker-build-tree.md`](./docs/design/worker-build-tree.md) | The unprivileged-build worker split |
 | [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md) | What matching emerge's plans takes, and pubgrub against resolvo |
-| [`docs/design/use-flags-api-design.md`](./docs/design/use-flags-api-design.md) | Effective-USE-flag API design notes |
+| [`docs/design/use-flags-api-design.md`](./docs/design/use-flags-api-design.md) | How a profile stack becomes the effective USE |
+| [`docs/design/root-topology.md`](./docs/design/root-topology.md) | The roles, what each location flag moves, which root satisfies each dependency |
+| [`docs/design/em-prefix-experiment.md`](./docs/design/em-prefix-experiment.md) | Why paths leak across roots, and which mechanism answers each case |
+| [`docs/design/build-environment.md`](./docs/design/build-environment.md) | How phase environment variables are resolved and read |
+| [`docs/design/worker-build-tree.md`](./docs/design/worker-build-tree.md) | The unprivileged build worker split |
+| [`docs/design/cross-sysroot-spec.md`](./docs/design/cross-sysroot-spec.md) | How a cross target's spec becomes Portage config |
+| [`docs/design/bash-crossdev-matrix.md`](./docs/design/bash-crossdev-matrix.md) | Which crossdev packages build for the host and which for the target |
+| [`docs/design/tree-storage.md`](./docs/design/tree-storage.md) | Reading a repository through its storage: a checkout or redb |
+| [`docs/design/tree-storage-experiment.md`](./docs/design/tree-storage-experiment.md) | What the redb backend measured and taught |
+| [`docs/design/sync-backends.md`](./docs/design/sync-backends.md) | `em sync`'s git and gix backends, and what gix still lacks |
 | [`docs/design/testing.md`](./docs/design/testing.md) | What CI runs, comparing against emerge, real builds in a sandbox |
 | [`docs/design/benchmarks.md`](./docs/design/benchmarks.md) | How to measure performance across the workspace |
+| [`docs/design/cargo-eb.md`](./docs/design/cargo-eb.md) | The `cargo eb` applet |
 | [`AGENTS.md`](AGENTS.md) | Contributor conventions: style and commit format |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build commands, checklists, MSRV verification and the test suites |
 

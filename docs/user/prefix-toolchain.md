@@ -1,4 +1,4 @@
-# Bootstrapping a usable compiler under `--prefix`
+# A compiler inside a prefix
 
 Give a `--prefix` overlay its own gcc (and anything built on it, e.g. clang)
 and actually **use** the result.

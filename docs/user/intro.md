@@ -1,4 +1,4 @@
-# Introduction to `em`
+# Introduction
 
 `em` is a **Rust reimplementation** of the Gentoo Portage package manager, designed to be
 faster, more reliable, and easier to maintain while preserving the behavior and

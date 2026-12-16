@@ -1,4 +1,4 @@
-# Activity, progress, and ETA
+# Progress and ETA
 
 `em` emits a structured stream of **activity events** (session / package /
 phase transitions) that front-ends, dashboards, and ETA consume. The flat

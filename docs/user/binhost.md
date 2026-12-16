@@ -1,4 +1,4 @@
-# Binary packages & binhosts — operator guide
+# Binary packages
 
 `em` builds, indexes, verifies, and reuses GLEP 78 binary packages (`.gpkg.tar`
 containers) locally (`-b`/`-B`, `-k`/`-K`) and over the network (`-g`/`-G`,
