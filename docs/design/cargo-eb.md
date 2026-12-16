@@ -1,4 +1,4 @@
-# cargo eb
+# How cargo eb works
 
 `cargo eb` writes a Gentoo ebuild and a vendor tarball for a Rust crate. It is
 its own workspace crate, `cargo-eb`, named so that Cargo finds it as `cargo eb`;
