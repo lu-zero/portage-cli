@@ -140,7 +140,7 @@ How `em` is built, and why.
 | [`docs/design/worker-build-tree.md`](./docs/design/worker-build-tree.md) | The unprivileged-build worker split |
 | [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md) | What matching emerge's plans takes, and pubgrub against resolvo |
 | [`docs/design/use-flags-api-design.md`](./docs/design/use-flags-api-design.md) | Effective-USE-flag API design notes |
-| [`docs/design/testing.md`](./docs/design/testing.md) | Testing strategy, benchmarking, bumping the brush fork |
+| [`docs/design/testing.md`](./docs/design/testing.md) | What CI runs, comparing against emerge, real builds in a sandbox |
 | [`docs/design/benchmarks.md`](./docs/design/benchmarks.md) | How to measure performance across the workspace |
 | [`AGENTS.md`](AGENTS.md) | Contributor conventions: style and commit format |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build commands, checklists, MSRV verification and the test suites |
