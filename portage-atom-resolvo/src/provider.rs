@@ -1956,9 +1956,12 @@ impl PortageDependencyProvider {
                         from_use.get(*flag),
                         UseFlagState::Enabled | UseFlagState::SolverDecided { .. }
                     );
-                    let include = if *negate { !flag_active } else { flag_active };
-                    if include {
-                        self.collect_dep_edges(from, class, children, solution, Some(*flag), edges);
+                    // Only `flag? ( … )` goes away with the flag off, so `!flag?` keeps the outer label.
+                    if *negate && !flag_active {
+                        self.collect_dep_edges(from, class, children, solution, via, edges);
+                    } else if !*negate && flag_active {
+                        let via = via.or(Some(*flag));
+                        self.collect_dep_edges(from, class, children, solution, via, edges);
                     }
                 }
                 DepEntry::AnyOf(alternatives)

@@ -1490,6 +1490,22 @@ fn resolvo_cycle_split_builds_the_package_flag_off_first_then_rebuilds_it() {
     assert!(ul[0] < po4a && po4a < ul[1], "{:?}", names(&outcome));
 }
 
+#[cfg(feature = "resolvo")]
+#[test]
+fn resolvo_cycle_split_never_turns_off_a_flag_that_is_already_off() {
+    let mut pkgs = docbook_cycle();
+    pkgs[2].bdepend = "!nls? ( app-text/po4a )";
+    pkgs[2].iuse = "nls";
+    let fix = fixture(&pkgs, &[]);
+    let atoms = [TargetAtom::explicit("app-text/dxsl")];
+    let outcome = solve(&fix, Solve::new(&atoms).resolver(Resolver::Resolvo));
+    let ul = names(&outcome)
+        .iter()
+        .filter(|n| *n == "sys-apps/ul-1")
+        .count();
+    assert_eq!(ul, 1, "{:?}", names(&outcome));
+}
+
 #[test]
 fn cycle_split_opens_two_independent_cycles() {
     let pkgs: Vec<Pkg> = ["x", "y"]
