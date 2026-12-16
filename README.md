@@ -72,7 +72,7 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 | `toolchain` | — | Working — native self-hosting toolchain bootstrap (`--root` / `--prefix` / `--local`) |
 | `stages` | catalyst stage1/3 | Partial — `--stage1` (`packages.build`), `--stage3` (emptytree `@system`); no stage4 yet |
 | `dispatch` | `dispatch-conf` | Working — alias of `etc` |
-| `etc` | `etc-update` / `dispatch-conf` | Working — one command for both — [detail](./docs/user/applets.md#em-etc-etc-update-dispatch-conf) |
+| `etc` | `etc-update` / `dispatch-conf` | Working — one command for both — [detail](./docs/user/applets.md#em-etc-etc-update--dispatch-conf) |
 | `env` | `env-update` | Working — `profile.env` + `ld.so.conf` from `etc/env.d` |
 
 </details>
