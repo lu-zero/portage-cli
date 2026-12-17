@@ -63,7 +63,7 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 | `mirrordist` | `emirrordist` | Working — [detail](./docs/user/applets.md#em-mirrordist-emirrordist) |
 | `clean` | `eclean` | Working — [detail](./docs/user/applets.md#em-clean-eclean) |
 | `revdep` | `revdep-rebuild` | Working — [detail](./docs/user/applets.md#em-revdep-revdep-rebuild) |
-| `log` | `genlop` | Working — `current`/`list`/`time`/`predict`; see [docs/user/activity.md](./docs/user/activity.md) |
+| `log` | `genlop` | Working — `current`/`list`/`time`/`predict`; see [applets](./docs/user/applets.md#em-log-genlop) |
 | `grep` | `qgrep` | Working — search ebuilds, eclasses or installed ebuild copies — [detail](./docs/user/applets.md#em-grep-qgrep) |
 | `portageq` | `portageq` | Partial — the installed-package group (`has_version`, `best_version`, `match`, `mass_best_version`) — [detail](./docs/user/applets.md#em-portageq) |
 | `read` | `elogv` / elog reader | Working — [detail](./docs/user/applets.md#em-read-elogv) |
@@ -106,7 +106,7 @@ How to actually run `em`.
 | [`docs/user/prefix-toolchain.md`](./docs/user/prefix-toolchain.md) | How to bootstrap and use a `--prefix`'s own compiler |
 | [`docs/user/crossdev.md`](./docs/user/crossdev.md) | Cross-compilation targets (`--target`, `em crossdev`) |
 | [`docs/user/binhost.md`](./docs/user/binhost.md) | Binary packages (`-b`/`-B`/`-k`/`-g`) and binhost identity model |
-| [`docs/user/activity.md`](./docs/user/activity.md) | Structured progress/history/ETA (`em log`) |
+| [`docs/user/events.md`](./docs/user/events.md) | The JSON event stream and on-disk state for programs following a merge |
 | [`docs/user/applets.md`](./docs/user/applets.md) | Per-applet detail and differences from the real tool |
 | [`docs/user/stages.md`](./docs/user/stages.md) | Building a toolchain, stage1 and stage3 into a root |
 

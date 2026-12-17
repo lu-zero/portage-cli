@@ -6,7 +6,6 @@
 
 - user/intro.md
   - user/applets.md
-  - user/activity.md
 
 ## Additional features
 
@@ -15,6 +14,10 @@
 - user/crossdev.md
   - user/stages.md
 - user/binhost.md
+
+## Integrators
+
+- user/events.md
 
 ## Commands
 

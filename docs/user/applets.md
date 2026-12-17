@@ -6,7 +6,7 @@ What each applet covers and where it differs from the Gentoo tool it replaces. E
 ![Which em command takes the place of each Gentoo tool](../img/ecosystem.svg)
 
 Some applets have their own page: [`crossdev`](crossdev.md), [`toolchain`](prefix-toolchain.md),
-[`stages`](stages.md), [`log`](activity.md), and [`maint binhost` and `maint binpkg`](binhost.md).
+[`stages`](stages.md), and [`maint binhost` and `maint binpkg`](binhost.md).
 
 ## `em emerge`
 
@@ -29,6 +29,26 @@ lacks; `em --info` lists what it dropped. `EM_DEFAULT_OPTS` takes `em`'s own syn
 there is an error.
 
 `--jobs` is how many packages build at once; merging stays one at a time. `MAKEOPTS` is separate.
+
+### What a merge prints
+
+A real run prints the plan only with `-v` or `--tree`. `-p` and `-a` always show it, and so does a run whose
+plan needs configuration changes, ahead of the problems, as emerge does.
+
+| Flags | Terminal | Build output |
+|---|---|---|
+| default | `>>> Emerging (N of M)` and a `===` line per phase | terminal and `build.log` |
+| `-v` | the plan, then the same, with each phase's time | terminal and `build.log` |
+| `--jobs` above 1 | one line per package | `build.log` only |
+| `-q` | failures only | `build.log` only |
+| `FEATURES=candy` | live progress bars | `build.log` only |
+
+With `candy` in `FEATURES` and a terminal, a merge draws one bar for the plan, with an ETA, and one per
+running package, with its phase, its time against its usual build time, and the last line of its log.
+
+On a terminal a build runs on a pseudo-terminal, so tools such as `gcc-config` colour their output as they
+would under Portage, and `build.log` keeps those colour codes. `-vv` and `-vvv` add `em`'s own debug and trace
+logs; `RUST_LOG` replaces the filter, for example `RUST_LOG=expansion=debug` for the ebuild shell.
 
 ### Differences from emerge
 
@@ -119,6 +139,22 @@ fetches from.
 refuses when the scan was incomplete, unless `--delete-allow-incomplete`, and always when it found nothing
 referenced. Only the flat layout is supported: a `layout.conf` asking for the hashed layout is refused.
 `GENTOO_MIRRORS` is not used unless `--gentoo-mirrors-fallback`.
+
+## `em log` (genlop)
+
+| Command | Shows |
+|---|---|
+| `em log current` | running merges: progress through the plan, and each package's phase and time |
+| `em log list [-n N]` | recently finished packages, 20 by default |
+| `em log time [atom]` | last, median and mean build time of a package, or the overall median |
+| `em log predict` | when a running merge will finish |
+
+`em -p --eta` adds an estimate to a plan. Estimates use each package's median recent build time and schedule
+the plan over `--jobs`; a package never built before shows as `unknown`. The history lives under the merge
+root, so a `--root` or `--prefix` keeps its own.
+
+`--emergelog`, or `EM_EMERGELOG=1`, also writes Portage's `emerge.log` under the merge root, for `qlop`,
+`genlop` and `emlop`. It is off by default.
 
 ## `em read` (elogv)
 
