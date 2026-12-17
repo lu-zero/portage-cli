@@ -8,6 +8,7 @@ scripts/crates.py docs/design/img/crates.svg
 scripts/components.py docs/design/img/components.svg
 scripts/ecosystem.py docs/img/ecosystem.svg
 scripts/tree_storage.py docs/design/img/tree-storage
+scripts/terminal.py scripts/data/cycle-split.ansi docs/img/cycle-split.svg
 ```
 
 - `performance.py`: the timing graph in the README and in
@@ -26,6 +27,9 @@ scripts/tree_storage.py docs/design/img/tree-storage
 - `tree_storage.py`: the five charts of
   [`docs/design/tree-storage-experiment.md`](../docs/design/tree-storage-experiment.md),
   with the numbers from that page.
+- `terminal.py`: captured `em --color always` output drawn as a terminal, in
+  [`docs/user/intro.md`](../docs/user/intro.md). The script's docstring says
+  how `data/cycle-split.ansi` was captured; recapture it after a display change.
 
 The colours for both themes live in `svg_theme.py`, the same palette as
 winnow-args' figures, scoped to the figure's root so one SVG works as an image

@@ -5,6 +5,11 @@ The same values as winnow-args' figures. Light values hold 4.5:1 (text) and 3:1
 stays transparent: the embedding page supplies it."""
 
 FONT = "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
+MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
+
+# A dark terminal for captured output, the same in either colour scheme; each colour holds 4.5:1 on it.
+TERMINAL = {"bg": "#1e1f22", "fg": "#d4d4d4", 31: "#f28b82", 32: "#81c995", 33: "#fdd663", 34: "#8ab4f8",
+            35: "#d7aefb", 36: "#78d9ec", 37: "#e8eaed"}
 
 STYLE = """<style>
 .em-figure {
@@ -45,7 +50,7 @@ STYLE = """<style>
 
 
 def escape(s):
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def svg(width, height, label, body):

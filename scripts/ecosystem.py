@@ -4,9 +4,7 @@
 The rows and their status follow the README's applet table; tools are grouped by the package
 that ships them. --intro keeps only the everyday tools, for the introduction."""
 import sys
-from svg_theme import FONT, escape, svg
-
-MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
+from svg_theme import FONT, MONO, escape, svg
 W, M, GAP, ROW, HEAD = 720, 16, 24, 22, 34
 CW = (W - 2 * M - GAP) / 2
 WORKING, PARTIAL, OWN = "green", "partial", "accent"

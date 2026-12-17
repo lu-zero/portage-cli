@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="em-figure" width="1024" height="255" viewBox="0 0 820 204" role="img" aria-label="[ebuild  N     ] sys-devel/binutils-2.47  USE=&quot;nls plugins zstd (-cet) -debuginfod -doc -gprofng -hardened -multitarget -pgo -static-libs -test -vanilla -verify-sig -xxhash&quot; (built again below)
+[ebuild  N     ] sys-apps/kmod-34.2  USE=&quot;lzma (tools) zlib zstd -debug -doc -pkcs7&quot;
+…
+[ebuild  N     ] app-arch/libarchive-3.8.11  USE=&quot;acl bzip2 e2fsprogs iconv lzma xattr zstd -blake2 -expat -lz4 -lzo -nettle -static-libs -test -verify-sig&quot;
+[ebuild  N     ] dev-libs/elfutils-0.197  USE=&quot;bzip2 debuginfod libarchive lzma nls utils -libpfm -stackprof -static-libs -test -threads -valgrind -verify-sig -zstd&quot;
+[ebuild   R    ] sys-devel/binutils-2.47  USE=&quot;debuginfod nls plugins zstd (-cet) -doc -gprofng -hardened -multitarget -pgo -static-libs -test -vanilla -verify-sig -xxhash&quot;">
+<style>
+.em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+@media (prefers-color-scheme: dark) {
+    .em-figure {
+        --ink: #e6e6e6;
+        --muted: #a8a8a8;
+        --accent: #7fd1d1;
+        --green: #7fd17f;
+        --partial: #afd0d0;
+        --bad: #ef7f7f;
+        --warn: #e7a0a0;
+    }
+}
+.em-ink { fill: var(--ink); }
+.em-muted { fill: var(--muted); }
+.em-accent { fill: var(--accent); }
+.em-green { fill: var(--green); }
+.em-partial { fill: var(--partial); }
+.em-bad { fill: var(--bad); }
+.em-warn { fill: var(--warn); }
+.em-box-accent { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); }
+.em-box-green { fill: var(--green); fill-opacity: 0.08; stroke: var(--green); }
+.em-box-partial { fill: var(--partial); fill-opacity: 0.08; stroke: var(--partial); }
+.em-box-muted { fill: var(--muted); fill-opacity: 0.06; stroke: var(--muted); }
+.em-line-muted { fill: none; stroke: var(--muted); }
+.em-grid { stroke: var(--muted); stroke-opacity: 0.35; }
+.em-arrow-muted { fill: var(--muted); }
+</style>
+<rect width="820" height="204" fill="none"/>
+<rect width="820" height="204" rx="6" fill="#1e1f22"/>
+<text x="14" y="23" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">[</tspan><tspan fill="#81c995">ebuild</tspan><tspan fill="#d4d4d4">  </tspan><tspan fill="#81c995" font-weight="700">N</tspan><tspan fill="#d4d4d4">     ] </tspan><tspan fill="#81c995">sys-devel/binutils-2.47</tspan><tspan fill="#d4d4d4">  USE=&quot;</tspan><tspan fill="#f28b82" font-weight="700">nls</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">plugins</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">zstd</tspan><tspan fill="#d4d4d4"> (</tspan><tspan fill="#8ab4f8" font-weight="700">-cet</tspan><tspan fill="#d4d4d4">) </tspan><tspan fill="#8ab4f8" font-weight="700">-debuginfod</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-doc</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-gprofng</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-hardened</tspan><tspan fill="#d4d4d4"> </tspan></text>
+<text x="14" y="41" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#8ab4f8" font-weight="700">-multitarget</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-pgo</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-static-libs</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-test</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-vanilla</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-verify-sig</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-xxhash</tspan><tspan fill="#d4d4d4">&quot; </tspan><tspan fill="#d4d4d4" fill-opacity="0.6">(built again below)</tspan></text>
+<text x="14" y="59" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">[</tspan><tspan fill="#81c995">ebuild</tspan><tspan fill="#d4d4d4">  </tspan><tspan fill="#81c995" font-weight="700">N</tspan><tspan fill="#d4d4d4">     ] </tspan><tspan fill="#81c995">sys-apps/kmod-34.2</tspan><tspan fill="#d4d4d4">  USE=&quot;</tspan><tspan fill="#f28b82" font-weight="700">lzma</tspan><tspan fill="#d4d4d4"> (</tspan><tspan fill="#f28b82" font-weight="700">tools</tspan><tspan fill="#d4d4d4">) </tspan><tspan fill="#f28b82" font-weight="700">zlib</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">zstd</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-debug</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-doc</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-pkcs7</tspan><tspan fill="#d4d4d4">&quot;</tspan></text>
+<text x="14" y="77" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">…</tspan></text>
+<text x="14" y="95" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">[</tspan><tspan fill="#81c995">ebuild</tspan><tspan fill="#d4d4d4">  </tspan><tspan fill="#81c995" font-weight="700">N</tspan><tspan fill="#d4d4d4">     ] </tspan><tspan fill="#81c995">app-arch/libarchive-3.8.11</tspan><tspan fill="#d4d4d4">  USE=&quot;</tspan><tspan fill="#f28b82" font-weight="700">acl</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">bzip2</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">e2fsprogs</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">iconv</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">lzma</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">xattr</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">zstd</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-blake2</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-expat</tspan><tspan fill="#d4d4d4"> </tspan></text>
+<text x="14" y="113" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#8ab4f8" font-weight="700">-lz4</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-lzo</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-nettle</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-static-libs</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-test</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-verify-sig</tspan><tspan fill="#d4d4d4">&quot;</tspan></text>
+<text x="14" y="131" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">[</tspan><tspan fill="#81c995">ebuild</tspan><tspan fill="#d4d4d4">  </tspan><tspan fill="#81c995" font-weight="700">N</tspan><tspan fill="#d4d4d4">     ] </tspan><tspan fill="#81c995">dev-libs/elfutils-0.197</tspan><tspan fill="#d4d4d4">  USE=&quot;</tspan><tspan fill="#f28b82" font-weight="700">bzip2</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">debuginfod</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">libarchive</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">lzma</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">nls</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">utils</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-libpfm</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-stackprof</tspan><tspan fill="#d4d4d4"> </tspan></text>
+<text x="14" y="149" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#8ab4f8" font-weight="700">-static-libs</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-test</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-threads</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-valgrind</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-verify-sig</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-zstd</tspan><tspan fill="#d4d4d4">&quot;</tspan></text>
+<text x="14" y="167" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#d4d4d4">[</tspan><tspan fill="#81c995">ebuild</tspan><tspan fill="#d4d4d4">   </tspan><tspan fill="#fdd663" font-weight="700">R</tspan><tspan fill="#d4d4d4">    ] </tspan><tspan fill="#81c995">sys-devel/binutils-2.47</tspan><tspan fill="#d4d4d4">  USE=&quot;</tspan><tspan fill="#f28b82" font-weight="700">debuginfod</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">nls</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">plugins</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#f28b82" font-weight="700">zstd</tspan><tspan fill="#d4d4d4"> (</tspan><tspan fill="#8ab4f8" font-weight="700">-cet</tspan><tspan fill="#d4d4d4">) </tspan><tspan fill="#8ab4f8" font-weight="700">-doc</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-gprofng</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-hardened</tspan><tspan fill="#d4d4d4"> </tspan></text>
+<text x="14" y="185" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" xml:space="preserve"><tspan fill="#8ab4f8" font-weight="700">-multitarget</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-pgo</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-static-libs</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-test</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-vanilla</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-verify-sig</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#8ab4f8" font-weight="700">-xxhash</tspan><tspan fill="#d4d4d4">&quot;</tspan></text>
+</svg>

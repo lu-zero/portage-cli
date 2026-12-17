@@ -55,16 +55,11 @@ Some build-time cycles have no valid order, typically when bootstrapping a new r
 the cycle, `em` builds that package twice: first with the flag off, then with it on once the rest of the cycle
 is built.
 
-```text
-[ebuild  N     ] sys-apps/util-linux-2.42.3  USE="… -nls -pam -su …" (built again below)
-[ebuild  N     ] app-text/build-docbook-catalog-2.4
-…
-[ebuild  N     ] app-text/po4a-0.74-r1
-[ebuild   R    ] sys-apps/util-linux-2.42.3  USE="… nls pam su …"
-```
+![em -p @system into an empty root: binutils is built without debuginfod, then rebuilt with it after elfutils](../img/cycle-split.svg)
 
-Flags that `REQUIRED_USE` ties to the first one go off with it (`su? ( pam )` above); a flag the profile forces
-stays on. If a run stops between the two builds, `em -r` does the rebuild. `--cycle-split=n` turns this off.
+Here `binutils` is built first without `debuginfod`, which needs `elfutils`, and again with it once `elfutils`
+is in place. Flags that `REQUIRED_USE` ties to the split flag go off with it; a flag the profile forces stays on.
+If a run stops between the two builds, `em -r` does the rebuild. `--cycle-split=n` turns this off.
 
 ## Configuration
 
