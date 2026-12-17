@@ -5,10 +5,24 @@
 - **For the whole host**, run as root, `em` takes Portage's place: it installs into `/` and reads
   `/etc/portage`, exactly as `emerge` does.
 - **For one user**, `em` keeps its packages in a directory of that user's, the way Homebrew does, and needs no
-  root privileges. On a Gentoo host, `--prefix` adds what the host lacks and uses everything the host already
-  has. On any Linux distribution, `--local` sets up a Gentoo Prefix in `~/.gentoo` with its own packages and
-  configuration; it borrows the host's compilers until it has built its own.
-- **For another system**, `--root` builds a complete one into a directory: a stage, a chroot or an image.
+  root privileges.
+
+Separately, [`--root`](#building-into-another-root) builds into a directory that is not a system anyone runs
+`em` from: a stage, a chroot, or packages built from a clean tree.
+
+## Per user: `--prefix` and `--local`
+
+**`--prefix DIR`**, on a Gentoo host, adds to the host: whatever the host has installed counts, and only what
+is missing goes into `DIR`.
+
+```bash
+em setup --prefix ~/.gentoo-overlay
+em --prefix ~/.gentoo-overlay app-misc/foo
+```
+
+**`--local`**, on any Linux distribution, is a Gentoo Prefix of its own in `~/.gentoo`: its own packages and
+configuration, and once built, its own compilers. Until then it borrows the host's tools, which its
+`package.provided` lists.
 
 ```bash
 em setup --local                                   # a per-user Gentoo in ~/.gentoo
@@ -17,9 +31,26 @@ em --local= app-editors/neovim                     # install into it
 em active set --local= && eval "$(em active env)"  # put it on PATH
 ```
 
-`--local=` means the default `~/.gentoo`; a bare `--local` would take the next word as the directory.
+`--local=` means the default `~/.gentoo`; a bare `--local` takes the next word as the directory. Both modes
+set `EPREFIX`, [which changes how packages build](#eprefix-and-prefix-guest).
 
-## The flags
+## Building into another root
+
+`--root DIR` builds a complete system in `DIR`. Nothing on the host counts as installed, so an empty `DIR`
+gets the whole run-time dependency closure, built with the host's tools and configured from the host's
+`/etc/portage`, as `ROOT=` does for `emerge`. Use it to build stages and chroots, or packages in a tree
+that holds nothing but their dependencies:
+
+```bash
+em toolchain --root /var/tmp/stage1 --setup
+em stages --root /var/tmp/stage1 --stage1
+em --root /var/tmp/clean -b app-misc/foo           # foo and its dependencies, from scratch, as binary packages
+```
+
+`--config-root DIR` reads the configuration from `DIR` instead. [Building stages](stages.md) has the
+stage workflow.
+
+## What each flag moves
 
 A Portage install involves several locations, and `em` keeps them apart:
 
@@ -31,8 +62,8 @@ A Portage install involves several locations, and `em` keeps them apart:
 | sysroot | `SYSROOT` | the headers and libraries a build compiles against |
 | build root | `BROOT` | the tools a build runs |
 
-For a plain `em firefox` all of them are `/`. Each flag moves some of them and leaves the rest;
-[Root topology](../design/root-topology.md) has how the solver and the builder use them.
+For a plain `em firefox` all of them are `/`. [Root topology](../design/root-topology.md) has how the
+solver and the builder use them.
 
 | Flag | Target | Base | Configuration | Build root | `EPREFIX` |
 |---|---|---|---|---|---|
@@ -41,33 +72,11 @@ For a plain `em firefox` all of them are `/`. Each flag moves some of them and l
 | `--prefix DIR` | `DIR` | `/` plus `DIR` | `/` | `/` | `DIR` |
 | `--local [DIR]` | `DIR` | `DIR` | `DIR` once it has a profile, `/` before | `DIR` | `DIR` |
 
-`DIR` for `--local` defaults to `~/.gentoo`. `--config-root DIR` moves the configuration on its own, and
-`--vdb PATH` points at another installed-package database.
+`em --prefix B --root A` combines them: base `A`, new packages into `B`. `--vdb PATH` points at another
+installed-package database.
 
-- **`--root`** builds a full system in `DIR`: nothing on the host counts as installed, so an empty `DIR`
-  gets the whole dependency closure. This is how a stage or a chroot is built. The configuration still comes
-  from the host, as `ROOT=` does for `emerge`.
-- **`--prefix`** adds to the host: whatever the host has counts as installed, and only what is missing goes
-  into `DIR`. Packages need no root privileges to land there.
-- **`--local`** is a Gentoo Prefix of its own, on any Linux host: its own packages, configuration and,
-  once built, its own tools. Until then it needs the host's tools listed in its `package.provided`.
-
-`em --prefix B --root A` is the general case: base `A`, new packages into `B`.
-
-Topology flags may come before an applet name (`em --prefix P toolchain`); any other leading flag starts an
+These flags may come before an applet name (`em --prefix P toolchain`); any other leading flag starts an
 emerge command line instead, so `em -p toolchain` plans a package named `toolchain`.
-
-```bash
-em --root /var/tmp/stage1 toolchain --setup     # or: em toolchain --root /var/tmp/stage1 --setup
-em stages --root /var/tmp/stage1 --stage1
-
-em setup --prefix ~/.gentoo-overlay
-em --prefix ~/.gentoo-overlay app-misc/foo
-
-em setup --local
-em select profile set --local ~/.gentoo default/linux/amd64/23.0/no-multilib
-em toolchain --local ~/.gentoo --setup
-```
 
 ## `EPREFIX` and prefix-guest
 
