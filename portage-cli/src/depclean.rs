@@ -201,10 +201,11 @@ fn unmet(
 ) {
     for e in entries {
         match e {
-            DepEntry::Atom(dep) if dep.blocker.is_none() => {
-                if matching(dep, Some(parent), installed).next().is_none() {
-                    out.push(dep.clone());
-                }
+            DepEntry::Atom(dep)
+                if dep.blocker.is_none()
+                    && matching(dep, Some(parent), installed).next().is_none() =>
+            {
+                out.push(dep.clone());
             }
             DepEntry::AllOf(c) => unmet(c, parent, installed, out),
             DepEntry::AnyOf(c) => {
@@ -471,7 +472,7 @@ impl Choice {
                 _ => {}
             }
         }
-        (newer && !older) || (self.kept && !earlier.kept && !(older && !newer))
+        (newer && !older) || (self.kept && !earlier.kept && (newer || !older))
     }
 }
 
