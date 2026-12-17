@@ -4,6 +4,38 @@
     height: auto;
 }
 
+/* The figures follow the system colour scheme on their own; inlined here, the site's theme picks the
+   palette instead, so a light page never gets dark figures. Values from scripts/svg_theme.py. */
+.book .em-figure {
+    --ink: #17181a;
+    --muted: #6b6b6b;
+    --accent: #2f8f8f;
+    --green: #3e8e41;
+    --partial: #5f8787;
+    --bad: #c95050;
+    --warn: #c46a6a;
+}
+
+.book.theme-night .em-figure {
+    --ink: #e6e6e6;
+    --muted: #a8a8a8;
+    --accent: #7fd1d1;
+    --green: #7fd17f;
+    --partial: #afd0d0;
+    --bad: #ef7f7f;
+    --warn: #e7a0a0;
+}
+
+.book.theme-sepia .em-figure {
+    --ink: #3b3024;
+    --muted: #6b5a44;
+    --accent: #3f7f7f;
+    --green: #4f7f4f;
+    --partial: #6f8f8f;
+    --bad: #a34f4f;
+    --warn: #a36f4f;
+}
+
 /* Night mode recolours only some highlight.js classes and leaves the rest in the light github theme,
    unreadable on dark; give every class a colour after highlight.js's github-dark theme. */
 .book.theme-night .hljs-doctag,
