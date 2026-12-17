@@ -4,7 +4,70 @@
     height: auto;
 }
 
-/* Night mode paints hljs-meta the same gray as comments. Attributes are meta. */
-.book.theme-night .hljs-meta {
-    color: #79b8ff;
+/* Night mode recolours only some highlight.js classes and leaves the rest in the light github theme,
+   unreadable on dark; give every class a colour after highlight.js's github-dark theme. */
+.book.theme-night .hljs-doctag,
+.book.theme-night .hljs-keyword,
+.book.theme-night .hljs-meta .hljs-keyword,
+.book.theme-night .hljs-template-tag,
+.book.theme-night .hljs-template-variable,
+.book.theme-night .hljs-type,
+.book.theme-night .hljs-variable.language_ {
+    color: #ff7b72;
+}
+.book.theme-night .hljs-title,
+.book.theme-night .hljs-title.class_,
+.book.theme-night .hljs-title.function_ {
+    color: #d2a8ff;
+}
+.book.theme-night .hljs-attr,
+.book.theme-night .hljs-attribute,
+.book.theme-night .hljs-literal,
+.book.theme-night .hljs-meta,
+.book.theme-night .hljs-number,
+.book.theme-night .hljs-operator,
+.book.theme-night .hljs-variable,
+.book.theme-night .hljs-selector-attr,
+.book.theme-night .hljs-selector-class,
+.book.theme-night .hljs-selector-id {
+    color: #79c0ff;
+}
+.book.theme-night .hljs-regexp,
+.book.theme-night .hljs-string,
+.book.theme-night .hljs-meta .hljs-string {
+    color: #a5d6ff;
+}
+.book.theme-night .hljs-built_in,
+.book.theme-night .hljs-symbol {
+    color: #ffa657;
+}
+.book.theme-night .hljs-comment,
+.book.theme-night .hljs-code,
+.book.theme-night .hljs-formula {
+    color: #959da5;
+}
+.book.theme-night .hljs-name,
+.book.theme-night .hljs-quote,
+.book.theme-night .hljs-selector-tag,
+.book.theme-night .hljs-selector-pseudo {
+    color: #7ee787;
+}
+.book.theme-night .hljs-subst,
+.book.theme-night .hljs-params {
+    color: #c9d1d9;
+}
+.book.theme-night .hljs-section {
+    color: #58a6ff;
+    font-weight: bold;
+}
+.book.theme-night .hljs-bullet {
+    color: #f2cc60;
+}
+.book.theme-night .hljs-addition {
+    color: #aff5b4;
+    background-color: #033a16;
+}
+.book.theme-night .hljs-deletion {
+    color: #ffdcd7;
+    background-color: #67060c;
 }

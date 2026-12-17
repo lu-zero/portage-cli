@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Write which em command takes the place of each Gentoo tool: scripts/ecosystem.py docs/img/ecosystem.svg
+"""Write which em command takes the place of each Gentoo tool: scripts/ecosystem.py [--intro] OUT.svg
 
 The rows and their status follow the README's applet table; tools are grouped by the package
-that ships them."""
+that ships them. --intro keeps only the everyday tools, for the introduction."""
 import sys
 from svg_theme import FONT, escape, svg
 
@@ -51,6 +51,12 @@ COLUMNS = [
         ("dev-util/catalyst", [("catalyst stage1, stage3", "em stages", PARTIAL)]),
     ],
 ]
+INTRO = {"emerge", "emerge --sync", "emerge --search", "emerge --depclean", "emaint", "etc-update, dispatch-conf",
+         "equery", "euse", "eclean", "revdep-rebuild", "eselect", "genlop"}
+intro = sys.argv[1] == "--intro"
+if intro:
+    COLUMNS = [[(pkg, kept) for pkg, rows in groups if (kept := [r for r in rows if r[0] in INTRO])]
+               for groups in COLUMNS]
 out = []
 
 
@@ -84,14 +90,17 @@ for c, groups in enumerate(COLUMNS):
             y += ROW
             if tool:
                 text(x + 8, y, tool, 11.5, "ink", None, "start", MONO)
-                out.append(f'<path d="M{x + 186:.1f} {y - 4} L{x + 210:.1f} {y - 4}" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>')
+                out.append(f'<path d="M{x + 194:.1f} {y - 4} L{x + 212:.1f} {y - 4}" class="em-line-muted" stroke-width="1.2" marker-end="url(#arrow)"/>')
             pill(x + CW - 116, y, 116, cmd, status)
     bottom = max(bottom, y)
 
 ly = bottom + 34
-for i, (status, label) in enumerate([(WORKING, "working"), (PARTIAL, "partial: see the applet notes"), (OWN, "no Gentoo counterpart")]):
+legend = [(WORKING, "working"), (PARTIAL, "partial: see the applet notes"), (OWN, "no Gentoo counterpart")]
+for i, (status, label) in enumerate(legend[:2] if intro else legend):
     lx = M + [0, 120, 370][i]
     dash = ' stroke-dasharray="4 2.5"' if status == PARTIAL else ""
     out.append(f'<rect x="{lx}" y="{ly - 11}" width="22" height="14" rx="7" class="em-box-{status}" stroke-width="1.3"{dash}/>')
     text(lx + 30, ly, label)
-open(sys.argv[1], "w").write(svg(W, ly + 12, "Which em command takes the place of each Gentoo tool, grouped by the package that ships it.", out))
+title = "Which em command takes the place of each everyday Gentoo tool." if intro else \
+    "Which em command takes the place of each Gentoo tool, grouped by the package that ships it."
+open(sys.argv[-1], "w").write(svg(W, ly + 12, title, out))

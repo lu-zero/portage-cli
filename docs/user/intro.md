@@ -2,18 +2,11 @@
 
 `em` is one binary that does the work of Portage's command-line tools. Each tool becomes an applet:
 
-| Gentoo tool | `em` |
-|---|---|
-| `emerge` | `em` (the default applet) |
-| `equery`, `qlist`, `qfile` | `em query` |
-| `euse` | `em use` |
-| `emaint` | `em maint` |
-| `dispatch-conf`, `etc-update` | `em etc` |
-| `eclean` | `em clean` |
-| `genlop` | `em log` |
+![Which em command takes the place of each everyday Gentoo tool](../img/ecosystem-intro.svg)
 
-[Applets](applets.md) has what each one covers and what it still lacks. `em` is pre-release; for a mature Rust
-take on Gentoo package management, see [pkgcraft](https://pkgcraft.github.io/).
+The [Overview](../README.md) has the full map, and [Applets](applets.md) what each one covers and what it
+still lacks. `em` is pre-release; for a mature Rust take on Gentoo package management, see
+[pkgcraft](https://pkgcraft.github.io/).
 
 ## Install
 
