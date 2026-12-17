@@ -2,7 +2,7 @@
 
 What `em` had to model to reach emerge's plans, and how its two resolvers,
 pubgrub and resolvo, compare. The pipeline around the solve is in
-[architecture.md](./architecture.md#the-planning-pipeline).
+[architecture.md](./architecture.md#the-em--p-pipeline).
 
 ## What matching emerge takes
 
@@ -57,7 +57,7 @@ overridden, and that demand stays a warning.
 through the libtool eclass. Ordering such a cycle needs one of them installed
 already. `install_order` condenses cycles into strongly connected components and
 breaks them on runtime edges; a cycle closed only by build-time edges is opened
-by a [cycle split](./architecture.md#the-planning-pipeline) instead of being
+by a [cycle split](./architecture.md#the-em--p-pipeline) instead of being
 dropped from the plan.
 
 ## Two resolvers

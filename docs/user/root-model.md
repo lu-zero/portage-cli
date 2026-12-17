@@ -10,7 +10,7 @@
 Separately, [`--root`](#building-into-another-root) builds into a directory that is not a system anyone runs
 `em` from: a stage, a chroot, or packages built from a clean tree.
 
-## Per user
+## Per user: `--prefix` and `--local`
 
 **`--prefix DIR`**, on a Gentoo host, adds to the host: whatever the host has installed counts, and only what
 is missing goes into `DIR`.
@@ -78,7 +78,7 @@ installed-package database.
 These flags may come before an applet name (`em --prefix P toolchain`); any other leading flag starts an
 emerge command line instead, so `em -p toolchain` plans a package named `toolchain`.
 
-## EPREFIX and prefix-guest
+## `EPREFIX` and prefix-guest
 
 `--prefix` and `--local` set `EPREFIX`, and that changes how ebuilds build: with a non-empty `EPREFIX`,
 many take their Gentoo Prefix code paths. `clang`, for example, then defaults its sysroot and its ELF
@@ -113,7 +113,7 @@ with `--with-bdeps`, which is on by default for installs. `-k`, `-K`, `-g` and `
 `--root DIR` installs into `DIR` instead, keeping that configuration; build tools still run from the host.
 `--sysroot DIR` sets what the build compiles against: equal to `--root`, builds use the install tree.
 
-## Chains inside a prefix
+## Chains inside a `--prefix`
 
 A build compiles against the host's `/`, not the prefix, so a package does not see another one installed
 into the same prefix earlier in the run. Each build system finds its dependencies its own way, and `em`

@@ -154,7 +154,7 @@ Both differ from emerge on purpose.
 - With several targets, `em` warns about one it cannot resolve and solves the
   rest; it fails only when none resolve. emerge aborts the command.
 
-## The planning pipeline
+## The `em -p` pipeline
 
 `em -p` and `em query depgraph` share `portage-cli/src/query/depgraph/`:
 `prepare.rs` loads the inputs, `round.rs` and `round/` solve and order, and

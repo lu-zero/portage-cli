@@ -27,13 +27,13 @@ jobs:
       - uses: actions/checkout@v4
       - id: pages
         uses: actions/configure-pages@v5
-      # The upstream release still ships <html lang="ja">; pin the fork commit
-      # that carries the language fix until the upstream PR is released.
+      # Pinned to the fork's portage-cli-site branch: upstream main plus the open PRs
+      # for the html lang (#19), collapsed chapters (#21) and heading ids (#23, #24).
       - name: Install guidebook from fork
         run: |
           cargo install guidebook \
             --git https://github.com/lu-zero/guidebook.git \
-            --rev 42ddbd760bc8e08ea4bb267bb9973474ba572d86 \
+            --rev 98c74326088685c1c30a49f2b2acd816b15d16a5 \
             --locked --root "$RUNNER_TEMP/guidebook"
           echo "$RUNNER_TEMP/guidebook/bin" >> "$GITHUB_PATH"
       - run: ./check-doc-links.py
