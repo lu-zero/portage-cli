@@ -16,8 +16,9 @@ use gentoo_core::Arch;
 /// labeling.
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 pub struct VerboseArg {
-    /// Increase verbosity: `-v` labels each build phase, `-vv`/`-vvv` add
-    /// `em`'s own debug/trace logs (see also `RUST_LOG`).
+    /// More output: `-v` labels each build phase, `-vv` and `-vvv` add debug and trace logs
+    ///
+    /// `RUST_LOG` selects logs in more detail.
     #[arg(short = 'v', long, count, global)]
     pub verbose: u8,
 }
@@ -39,7 +40,7 @@ pub struct QuietArg {
 /// selects `toolchain`; write `em toolchain -p` instead.
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 pub struct PretendArg {
-    /// Show what would be done without actually performing any actions
+    /// Show what would be done, without doing it
     #[arg(short = 'p', long, global)]
     pub pretend: bool,
 }
@@ -47,7 +48,7 @@ pub struct PretendArg {
 /// `--arch`, for applets whose logic branches on target architecture.
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct ArchArg {
-    /// Target architecture for operations
+    /// Architecture to work for
     #[arg(
         from_str,
         long,
@@ -70,10 +71,10 @@ impl Default for ArchArg {
 /// `--repo`, for applets that read from a single, possibly-overridden repository.
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 pub struct RepoArg {
-    /// Pin search/query to a single repository
+    /// Read this repository only
     ///
-    /// When unset, repositories are auto-discovered from `repos.conf` (the main repo wins for
-    /// single-repo applets; search walks all of them).
+    /// Otherwise the repositories come from `repos.conf`: searches read all of them, other commands
+    /// the main one.
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub repo: Option<String>,
 }
@@ -87,7 +88,7 @@ pub struct RepoArg {
 /// `em toolchain` would parse but do nothing.
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 pub struct VdbArg {
-    /// Override VDB path (the default is the merge root's `/var/db/pkg`)
+    /// Installed-package database to read (default: the root's `/var/db/pkg`)
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub vdb: Option<String>,
 }
@@ -102,6 +103,7 @@ pub struct VdbArg {
     output("json", framing = "json", help = "Machine-parsable JSON")
 )]
 pub struct FormatArg {
+    /// Output format
     #[arg(long, default = "pretty")]
     pub format: OutputFormat,
 }
@@ -109,9 +111,9 @@ pub struct FormatArg {
 /// See [`FormatArg`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, winnow_args::ValueEnum)]
 pub enum OutputFormat {
-    /// Human-readable text (default)
+    /// Text, the default
     #[default]
     Pretty,
-    /// Machine-parsable JSON
+    /// JSON
     Json,
 }

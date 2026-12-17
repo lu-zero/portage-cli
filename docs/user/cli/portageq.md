@@ -1,7 +1,9 @@
 <!-- @generated from em's command line; do not edit -->
 # em portageq
 
-`em portageq` — a subset of Portage's own query interface (byte-compatible where implemented: the installed-package queries and `envvar`)
+Answer Portage's queries for scripts
+
+The installed-package queries and `envvar` print what Portage's own would.
 
 **Effect:** read-only.
 
@@ -35,7 +37,7 @@ em portageq [OPTIONS] <COMMAND>
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.

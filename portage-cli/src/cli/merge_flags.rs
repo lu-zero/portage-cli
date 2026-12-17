@@ -28,7 +28,7 @@ pub struct MergeFlags {
     #[arg(short = 'u', long)]
     pub update: bool,
 
-    /// Write required USE changes to /etc/portage/package.use/
+    /// Write the USE changes the plan needs to /etc/portage/package.use/
     #[arg(long)]
     pub autounmask_write: bool,
 
@@ -40,8 +40,7 @@ pub struct MergeFlags {
     #[arg(short = 'f', long)]
     pub fetchonly: bool,
 
-    /// Instead of building, just fetch every SRC_URI file (regardless of
-    /// USE setting) for the resolved packages.
+    /// Fetch every SRC_URI file of the planned packages, whatever their USE, instead of building
     #[arg(short = 'F', long)]
     pub fetch_all_uri: bool,
 
@@ -49,10 +48,9 @@ pub struct MergeFlags {
     #[arg(short = 'b', long)]
     pub buildpkg: bool,
 
-    /// Build binary packages without merging/installing them
+    /// Build binary packages without installing them
     ///
-    /// All build-time dependencies must already be satisfied on the system -- this does not
-    /// resolve or install anything to make that true.
+    /// Build-time dependencies must already be installed: none are planned.
     #[arg(short = 'B', long)]
     pub buildpkgonly: bool,
 
@@ -72,19 +70,17 @@ pub struct MergeFlags {
     #[arg(short = 'G', long)]
     pub getbinpkgonly: bool,
 
-    /// Treat every atom as not-yet-installed, rebuilding the whole dependency
-    /// tree from scratch rather than only what is missing or outdated.
+    /// Rebuild the whole dependency tree, as if nothing were installed
     #[arg(short = 'e', long)]
     pub emptytree: bool,
 
-    /// Show the dependency tree, indenting each package under the one that
-    /// pulled it in, before merging.
+    /// Show the plan as a tree, each package under the one that pulled it in
     #[arg(short = 't', long)]
     pub tree: bool,
 
-    /// Emit the depgraph as machine-parsable JSON instead of pretend text
+    /// Print the plan as JSON instead of text
     ///
-    /// Takes precedence over `--tree`. Works with `-p` (including `-e`).
+    /// Takes precedence over `--tree`.
     #[arg(long)]
     pub json: bool,
 
@@ -102,19 +98,15 @@ pub struct MergeFlags {
     #[arg(long, value_name = "y|n", default_missing = "y", require_equals)]
     pub selective: Option<YesNo>,
 
-    /// Build up to N packages in parallel, respecting build-dependency order (merges are still
-    /// serialised)
+    /// Build up to N packages at once, in dependency order
     ///
-    /// Default 1 (sequential).
+    /// Packages are still installed one at a time. The default is 1.
     #[arg(short = 'j', long, value_name = "N")]
     pub jobs: Option<u32>,
 
-    /// Maximum 1-minute load average allowed when starting additional parallel builds (`--jobs`
-    /// > 1)
+    /// Start no further parallel build while the 1-minute load average is above LOAD
     ///
-    /// Once at least one job is running, further starts wait until load drops below LOAD
-    /// (matches real Portage's own load-average throttling). The first concurrent job is
-    /// always allowed. Displayed on the `Jobs:` status line regardless.
+    /// The first build always starts. The load is shown on the `Jobs:` status line.
     #[arg(short = 'l', long, value_name = "LOAD")]
     pub load_average: Option<f64>,
 
@@ -122,45 +114,43 @@ pub struct MergeFlags {
     #[arg(long)]
     pub ignore_default_opts: bool,
 
-    /// Continue merging as much as possible even if some packages fail
+    /// Keep merging the rest of the plan after a package fails
     #[arg(
         long,
-        warning = "Exists for portage parity; the run continues past failures."
+        warning = "The run carries on past failures and lists them at the end."
     )]
     pub keep_going: bool,
 
-    /// Accepted so existing command lines keep parsing. Config writes follow
-    /// `--autounmask-write` and whether this run is pretend or `--ask`; this
-    /// flag is not consulted.
+    /// Accepted and ignored
+    ///
+    /// `--autounmask-write` decides whether the changes a plan needs are written.
     #[arg(long)]
     pub autounmask: bool,
 
-    /// Let the solver choose USE flags to satisfy REQUIRED_USE (Level C) rather than only
-    /// reporting violations
+    /// Let the solver change USE flags to satisfy REQUIRED_USE
     ///
-    /// Off by default; flips are reported.
+    /// Off by default, when violations are only reported. Each change it makes is reported.
     #[arg(long)]
     pub autosolve_use: bool,
 
-    /// Open a dependency cycle no install order satisfies by building one package twice: first with
-    /// the USE flags that close the cycle off, then again with them on once the cycle is built
+    /// Break a dependency cycle no install order satisfies by building one package twice
     ///
-    /// On unless `--cycle-split=n`.
+    /// First with the USE flags that close the cycle off, then with them on once the rest of the
+    /// cycle is built. On unless `--cycle-split=n`.
     #[arg(long, value_name = "y|n", default_missing = "y", require_equals)]
     pub cycle_split: Option<YesNo>,
 
-    /// With `-p`/`--pretend` or `-a`/`--ask`, print an "Expected time of
-    /// completion" for the plan alongside the merge list, estimated from
-    /// activity history (median of recent successful merges per package;
-    /// wall uses the build graph + `--jobs` when blockers are available).
-    /// Shown even when the plan needs USE/mask changes to proceed.
+    /// With `-p` or `-a`, print when the plan is expected to finish
+    ///
+    /// Each package takes the median of its recent successful merges; the total accounts for
+    /// `--jobs` where the build order allows. Shown even when the plan needs USE or mask changes.
     #[arg(long = "eta")]
     pub eta: bool,
 
-    /// Re-solve with the installed packages whose dependencies the plan breaks, even with `--complete-graph-if-new-ver n`
+    /// Re-solve with the installed packages whose dependencies the plan breaks
     ///
-    /// A broken installed package (e.g. `clang` pinned to the `llvm` being upgraded) is updated along
-    /// with it, or holds the update back when no version of it fits. This is the default.
+    /// The default; this flag also overrides `--complete-graph-if-new-ver n`. A broken package, such
+    /// as `clang` pinned to the `llvm` being upgraded, is updated with it, or holds the update back.
     #[arg(long)]
     pub complete_graph: bool,
 
@@ -184,11 +174,10 @@ pub struct MergeFlags {
     #[arg(short = 'X', long, value_name = "ATOM")]
     pub exclude: Vec<String>,
 
-    /// Only require RDEPEND (not DEPEND) to be satisfied in the merge target.
-    /// Work-around for cross-compilation bootstrap: a still-empty target sysroot
-    /// cannot yet satisfy plain DEPEND (e.g. virtual/os-headers, acct-group/root)
-    /// while its own toolchain is being built. `em crossdev --setup` always applies
-    /// this unconditionally; elsewhere it defaults off.
+    /// Require only RDEPEND, not DEPEND, to be met in the target root
+    ///
+    /// For bootstrapping a cross target, whose empty sysroot cannot provide DEPEND such as
+    /// `virtual/os-headers` yet. `em crossdev --setup` always applies it.
     #[arg(long = "root-deps")]
     pub root_deps: bool,
 }

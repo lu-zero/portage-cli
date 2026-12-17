@@ -1,7 +1,7 @@
 <!-- @generated from em's command line; do not edit -->
 # em ebuild
 
-`em ebuild` — execute ebuild phases
+Run the phases of one ebuild
 
 ## Usage
 
@@ -12,41 +12,39 @@ em ebuild [OPTIONS] <EBUILD_PATH> <PHASE>...
 ## Arguments
 
 * `<EBUILD_PATH>` — Path to the `.ebuild` file to execute
-* `<PHASE>...` — Phase(s) to run in order (e.g. `compile`, `install`, `qmerge`)
+* `<PHASE>...` — Phases to run, in order, such as `compile`, `install` or `qmerge`
 
 ## Options
 
-* `-w, --work-dir <DIR>` — Override the build work directory (default: `/var/tmp/portage/<cat>/<pf>`)
-* `--repo <PATH>` — Pin search/query to a single repository
+* `-w, --work-dir <DIR>` — Build directory (default: `/var/tmp/portage/<cat>/<pf>`)
+* `--repo <PATH>` — Read this repository only
 
-  When unset, repositories are auto-discovered from `repos.conf` (the main repo wins for single-repo applets; search walks all of them).
-* `-p, --pretend` — Show what would be done without actually performing any actions
+  Otherwise the repositories come from `repos.conf`: searches read all of them, other commands the main one.
+* `-p, --pretend` — Show what would be done, without doing it
 * `-h, --help` — Print help (see a summary with '-h')
 
 ## Roots
 
 Which tree this invocation reads and writes.
 
-* `--prefix <DIR>` — Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config still from the host (use --root for a config offset).
-* `--local [<DIR>]` — Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not overlaid on the host (see --prefix for the overlay). Defaults to ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+* `--prefix <DIR>` — Install into DIR without root privileges, counting the host's packages as installed
 
-  A bare `--local` takes the next word as DIR.
-* `--config-root <PATH>` — Read config (profile, make.conf) from this root instead of `--root`
-* `-T, --target <TARGET>` — Cross-build/setup for a crossdev target tuple, or a spec file describing one
+  The configuration still comes from the host.
+* `--local [<DIR>]` — Install into a self-contained prefix with its own packages and configuration
 
-  A value containing `/` or ending in `.toml` is a spec file, in the form `em crossdev --print-spec` prints; its `tuple` is the target.
+  `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
+* `--config-root <PATH>` — Read the configuration (profile, make.conf) from this root instead of `--root`
+* `-T, --target <TARGET>` — Build for a cross target: a tuple, or a spec file describing one
 
-  The single source for "which tuple" everywhere: `em crossdev --target T --init-target` sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for `--config-root <sysroot> --root <sysroot>`.
+  A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec` prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its own make.conf; `em crossdev --target T --init-target` sets it up.
+* `--root <PATH>` — Install into this root, and read its installed packages
+* `--sysroot <PATH>` — Build against the libraries and headers in this root
 
-  Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the sysroot make.conf.
-* `--root <PATH>` — Installation root (the offset an applet installs into / queries)
-* `--sysroot <PATH>` — Build-against tree (`SYSROOT`).
-
-  Also read from the `SYSROOT` environment variable when this flag is absent. Does not move `--root` or `--config-root`.
+  Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.

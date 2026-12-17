@@ -1,7 +1,7 @@
 <!-- @generated from em's command line; do not edit -->
 # em completion
 
-`em completion` — print a shell completion script for `em`.
+Print a shell completion script for `em`
 
 ## Usage
 
@@ -19,7 +19,7 @@ em completion [OPTIONS] <SHELL>
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.

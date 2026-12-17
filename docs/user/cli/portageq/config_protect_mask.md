@@ -15,7 +15,7 @@ em portageq config_protect_mask [OPTIONS]
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.

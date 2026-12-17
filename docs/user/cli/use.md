@@ -1,7 +1,7 @@
 <!-- @generated from em's command line; do not edit -->
 # em use
 
-`em use` — enable/disable/query USE flags in make.conf
+Enable, disable and look up USE flags in make.conf
 
 ## Usage
 
@@ -11,42 +11,44 @@ em use [OPTIONS]
 
 ## Options
 
-* `-E, -a, --add <FLAG>...` — Add (enable) flags — euse calls this --enable/-E
-* `-D, -s, --subtract <FLAG>...` — Subtract flags (written with leading '-', e.g. -themes) — euse calls this --disable/-D
-* `-R, -P, -d, --drop <FLAG>...` — Drop flags entirely (removes both flag and -flag forms) — euse calls this --remove/-R or --prune/-P
+* `-E, -a, --add <FLAG>...` — Enable flags
+* `-D, -s, --subtract <FLAG>...` — Disable flags, writing each as `-flag`
+* `-R, -P, -d, --drop <FLAG>...` — Remove flags entirely, both `flag` and `-flag`
 * `-n, --dry-run` — Preview the resulting value without writing make.conf
-* `-e, --expand <VAR>` — Target a USE\_EXPAND variable (e.g. VIDEO\_CARDS) instead of USE — -a/-s/-d then edit that variable's value the same way
-* `-L, --list-expand` — List every USE\_EXPAND variable known to the active profile, each with its current make.conf value
-* `-i, --info <FLAG>...` — Show descriptions for the given USE flags (profiles/use.desc and use.local.desc, searching both unless -g/-l restricts it). With no flags given, lists every flag in scope
-* `-g, --global` — Restrict -i to global flags only (profiles/use.desc)
-* `-l, --local-desc` — Restrict -i to per-package local flags only (profiles/use.local.desc, searched across every package — see `em query uses <atom>` for a single package's flags instead)
-* `--make-conf <PATH>` — Path to make.conf (default: resolved like other config commands, following --config-root/--local/--prefix)
+* `-e, --expand <VAR>` — Edit a USE\_EXPAND variable, such as VIDEO\_CARDS, instead of USE
+* `-L, --list-expand` — List the profile's USE\_EXPAND variables with their make.conf values
+* `-i, --info <FLAG>...` — Describe these USE flags, or every flag when none is given
+
+  Reads profiles/use.desc and use.local.desc, unless `-g` or `-l` picks one.
+* `-g, --global` — With `-i`, only global flags (profiles/use.desc)
+* `-l, --local-desc` — With `-i`, only per-package flags (profiles/use.local.desc)
+
+  `em query uses <atom>` shows one package's flags.
+* `--make-conf <PATH>` — make.conf to edit (default: the one `--config-root`, `--local` or `--prefix` selects)
 * `-h, --help` — Print help (see a summary with '-h')
 
 ## Roots
 
 Which tree this invocation reads and writes.
 
-* `--prefix <DIR>` — Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config still from the host (use --root for a config offset).
-* `--local [<DIR>]` — Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not overlaid on the host (see --prefix for the overlay). Defaults to ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+* `--prefix <DIR>` — Install into DIR without root privileges, counting the host's packages as installed
 
-  A bare `--local` takes the next word as DIR.
-* `--config-root <PATH>` — Read config (profile, make.conf) from this root instead of `--root`
-* `-T, --target <TARGET>` — Cross-build/setup for a crossdev target tuple, or a spec file describing one
+  The configuration still comes from the host.
+* `--local [<DIR>]` — Install into a self-contained prefix with its own packages and configuration
 
-  A value containing `/` or ending in `.toml` is a spec file, in the form `em crossdev --print-spec` prints; its `tuple` is the target.
+  `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
+* `--config-root <PATH>` — Read the configuration (profile, make.conf) from this root instead of `--root`
+* `-T, --target <TARGET>` — Build for a cross target: a tuple, or a spec file describing one
 
-  The single source for "which tuple" everywhere: `em crossdev --target T --init-target` sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for `--config-root <sysroot> --root <sysroot>`.
+  A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec` prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its own make.conf; `em crossdev --target T --init-target` sets it up.
+* `--root <PATH>` — Install into this root, and read its installed packages
+* `--sysroot <PATH>` — Build against the libraries and headers in this root
 
-  Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the sysroot make.conf.
-* `--root <PATH>` — Installation root (the offset an applet installs into / queries)
-* `--sysroot <PATH>` — Build-against tree (`SYSROOT`).
-
-  Also read from the `SYSROOT` environment variable when this flag is absent. Does not move `--root` or `--config-root`.
+  Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.

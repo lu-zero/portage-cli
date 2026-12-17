@@ -16,29 +16,27 @@ em select pkgconf show [OPTIONS]
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.
-* `--prefix <DIR>` — Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config still from the host (use --root for a config offset).
-* `--local [<DIR>]` — Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not overlaid on the host (see --prefix for the overlay). Defaults to ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+* `--prefix <DIR>` — Install into DIR without root privileges, counting the host's packages as installed
 
-  A bare `--local` takes the next word as DIR.
-* `--config-root <PATH>` — Read config (profile, make.conf) from this root instead of `--root`
-* `-T, --target <TARGET>` — Cross-build/setup for a crossdev target tuple, or a spec file describing one
+  The configuration still comes from the host.
+* `--local [<DIR>]` — Install into a self-contained prefix with its own packages and configuration
 
-  A value containing `/` or ending in `.toml` is a spec file, in the form `em crossdev --print-spec` prints; its `tuple` is the target.
+  `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
+* `--config-root <PATH>` — Read the configuration (profile, make.conf) from this root instead of `--root`
+* `-T, --target <TARGET>` — Build for a cross target: a tuple, or a spec file describing one
 
-  The single source for "which tuple" everywhere: `em crossdev --target T --init-target` sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for `--config-root <sysroot> --root <sysroot>`.
+  A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec` prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its own make.conf; `em crossdev --target T --init-target` sets it up.
+* `--root <PATH>` — Install into this root, and read its installed packages
+* `--sysroot <PATH>` — Build against the libraries and headers in this root
 
-  Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the sysroot make.conf.
-* `--root <PATH>` — Installation root (the offset an applet installs into / queries)
-* `--sysroot <PATH>` — Build-against tree (`SYSROOT`).
+  Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
+* `--arch <ARCH>` — Architecture to work for \[default: current system architecture\]
+* `--repo <PATH>` — Read this repository only
 
-  Also read from the `SYSROOT` environment variable when this flag is absent. Does not move `--root` or `--config-root`.
-* `--arch <ARCH>` — Target architecture for operations \[default: current system architecture\]
-* `--repo <PATH>` — Pin search/query to a single repository
-
-  When unset, repositories are auto-discovered from `repos.conf` (the main repo wins for single-repo applets; search walks all of them).
-* `-p, --pretend` — Show what would be done without actually performing any actions
-* `--vdb <PATH>` — Override VDB path (the default is the merge root's `/var/db/pkg`)
+  Otherwise the repositories come from `repos.conf`: searches read all of them, other commands the main one.
+* `-p, --pretend` — Show what would be done, without doing it
+* `--vdb <PATH>` — Installed-package database to read (default: the root's `/var/db/pkg`)

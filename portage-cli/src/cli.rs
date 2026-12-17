@@ -253,8 +253,8 @@ fn swallowed_applet(args: &[OsString]) -> Option<String> {
 #[arg(
     name = "em",
     version,
-    about = "Gentoo Portage package manager workalike",
-    long_about = "Gentoo Portage package manager workalike",
+    about = "A package manager for Gentoo",
+    long_about = "A package manager for Gentoo, reading Portage's configuration and repositories",
     arg_required_else_help,
     unknown_flags = "error",
     default_subcommand = "emerge",
@@ -265,6 +265,7 @@ fn swallowed_applet(args: &[OsString]) -> Option<String> {
     example("em select profile list", header = "List profiles")
 )]
 pub struct Cli {
+    /// When to colour the output
     #[arg(long, global, default = "auto", value_name = "WHEN")]
     pub color: ColorChoice,
 
@@ -2679,29 +2680,27 @@ pub enum Applet {
     #[arg(name = "__worker", hide)]
     Worker(WorkerArgs),
 
-    #[arg(help = "Execute ebuild phases")]
+    #[arg(help = "Run the phases of one ebuild")]
     Ebuild(EbuildArgs),
 
     #[arg(help = "System maintenance and health checks")]
     Maint(MaintArgs),
 
-    #[arg(help = "Query Portage internal variables and data")]
+    #[arg(help = "Answer Portage's queries for scripts: installed versions, paths, variables")]
     Portageq(PortageqArgs),
 
-    /// Sync ebuild repositories from `repos.conf` (`git` and `rsync`)
+    /// Sync the repositories of `repos.conf` with `git` or `rsync`
     ///
-    /// With no names, syncs every entry with `auto-sync = yes` (Portage
-    /// default) and a usable `sync-type`/`sync-uri`. Named repos are synced
-    /// regardless of `auto-sync`. Uses `git` / `rsync` (Portage parity) for
-    /// the actual transfer.
+    /// With no names, syncs every repository with `auto-sync = yes` and a usable `sync-type` and
+    /// `sync-uri`; a named one is synced whatever its `auto-sync`.
     // Both dispatch to `crate::maint::sync::run`.
-    #[arg(help = "Sync repositories (git, rsync)")]
+    #[arg(help = "Sync repositories with git or rsync")]
     Sync(SyncArgs),
 
-    #[arg(help = "Remove orphaned/unused packages")]
+    #[arg(help = "Remove packages nothing needs")]
     Depclean(DepcleanArgs),
 
-    #[arg(help = "Regenerate metadata cache")]
+    #[arg(help = "Regenerate the metadata cache")]
     Regen(RegenArgs),
 
     #[arg(help = "Create binary packages from installed files")]
@@ -2710,30 +2709,30 @@ pub enum Applet {
     #[arg(
         name = "mirrordist",
         alias_hidden = "emirrordist",
-        help = "Build/maintain a distfiles mirror (emirrordist workalike)",
-        long_help = "Walks every ebuild in a repository, fetches every distfile its SRC_URI references (all versions, all USE branches), and verifies each against the repo Manifest — the server side of a Gentoo mirror.\n\nNot to be confused with `em select mirrors`, which chooses which mirrors *this* machine fetches from.\n\nRequires an up-to-date metadata cache: run `em regen <repo>` first for overlays."
+        help = "Build or update a distfiles mirror",
+        long_help = "Fetches every distfile any ebuild of a repository references, for all versions and USE settings, and checks each against the repository's Manifest: the server side of a Gentoo mirror.\n\n`em select mirrors` instead chooses the mirrors this machine fetches from.\n\nNeeds an up-to-date metadata cache: for an overlay, run `em regen <repo>` first."
     )]
     MirrorDist(MirrorDistArgs),
 
     #[arg(help = "Query package information")]
     Query(QueryArgs),
 
-    #[arg(help = "Clean distfiles and/or binary packages")]
+    #[arg(help = "Remove distfiles and binary packages no longer needed")]
     Clean(CleanArgs),
 
-    #[arg(help = "Enable/disable/query USE flags in make.conf")]
+    #[arg(help = "Enable, disable and look up USE flags in make.conf")]
     Use(UseArgs),
 
-    #[arg(help = "Edit per-package configuration (package.use, .keywords, .mask, .env)")]
+    #[arg(help = "Edit per-package configuration: package.use, .accept_keywords, .mask and .env")]
     Pkg(PkgArgs),
 
-    #[arg(help = "Rebuild packages with broken shared library deps")]
+    #[arg(help = "Rebuild packages linked against missing shared libraries")]
     Revdep(RevdepArgs),
 
-    #[arg(help = "Display Portage elog files")]
+    #[arg(help = "Read the messages packages logged while building")]
     Read(ReadArgs),
 
-    #[arg(help = "Analyze emerge.log")]
+    #[arg(help = "Show merge history and times, and what is merging now")]
     Log(LogArgs),
 
     #[arg(help = "Search inside ebuilds and eclasses")]
@@ -2742,48 +2741,48 @@ pub enum Applet {
     #[arg(help = "Search package names and descriptions")]
     Search(SearchArgs),
 
-    #[arg(help = "Parse/split atom strings")]
+    #[arg(help = "Parse package atoms and print them normalized")]
     Atom(AtomArgs),
 
-    #[arg(help = "Native config selectors (profile, repos) — eselect-like")]
+    #[arg(help = "Choose the profile, repositories, compilers and other settings")]
     Select(SelectArgs),
 
-    /// Register a default `--prefix` / `--local` so bare `em <pkg>` picks it up (dogfooding)
+    /// Set a default `--prefix` or `--local` for commands that name neither
     ///
-    /// Explicit `--prefix`/`--local`/`--root` still win. State is stored under
+    /// An explicit `--prefix`, `--local` or `--root` still wins. The state is kept under
     /// `$XDG_STATE_HOME/em/active`.
-    #[arg(help = "Register a default --prefix/--local for bare em invocations")]
+    #[arg(help = "Set a default --prefix or --local for commands that name neither")]
     Active(ActiveArgs),
 
-    #[arg(help = "Bootstrap a prefix layout (use with --local or --prefix)")]
+    #[arg(help = "Create the layout of a --local or --prefix install")]
     Setup(SetupArgs),
 
-    #[arg(help = "Set up a cross-compilation target (sysroot + overlay) — crossdev workalike")]
+    #[arg(help = "Set up a cross-compilation target and build its toolchain")]
     Crossdev(CrossdevArgs),
 
-    #[arg(help = "Bootstrap a self-hosting native toolchain (--root / --prefix / --local)")]
+    #[arg(help = "Build a native compiler and C library into a new root")]
     Toolchain(ToolchainArgs),
 
-    #[arg(help = "Assemble stage-build artifacts (stage1 packages.build) into --root")]
+    #[arg(help = "Build a stage1 or stage3 system into --root")]
     Stages(StagesArgs),
 
     #[arg(
-        help = "Reconcile pending config files (etc-update / dispatch-conf)",
+        help = "Review and merge updated configuration files",
         alias_hidden = "config",
         alias_hidden = "dispatch"
     )]
     Etc(EtcArgs),
 
-    #[arg(help = "Regenerate /etc/profile.env and ld.so cache")]
+    #[arg(help = "Regenerate /etc/profile.env and the ld.so cache")]
     Env(EnvArgs),
 
     #[arg(help = "Print a shell completion script")]
     Completion(CompletionArgs),
 
-    /// Resolve and merge/unmerge packages (emerge workalike).
+    /// Install, update and remove packages
     ///
-    /// `em <atoms>` and `em emerge <atoms>` parse into the same arguments.
-    #[arg(help = "Resolve and merge/unmerge packages (emerge workalike)")]
+    /// The default command: `em <atoms>` is `em emerge <atoms>`.
+    #[arg(help = "Install, update and remove packages")]
     Emerge(EmergeArgs),
 }
 
@@ -2799,16 +2798,16 @@ pub struct HelperArgs {
     pub args: Vec<String>,
 }
 
-/// `em ebuild` — execute ebuild phases
+/// Run the phases of one ebuild
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct EbuildArgs {
     /// Path to the `.ebuild` file to execute
     #[arg(positional)]
     pub ebuild_path: String,
-    /// Phase(s) to run in order (e.g. `compile`, `install`, `qmerge`)
+    /// Phases to run, in order, such as `compile`, `install` or `qmerge`
     #[arg(positional, required)]
     pub phase: Vec<String>,
-    /// Override the build work directory (default: `/var/tmp/portage/<cat>/<pf>`)
+    /// Build directory (default: `/var/tmp/portage/<cat>/<pf>`)
     #[arg(from_str, short = 'w', long, value_name = "DIR")]
     pub work_dir: Option<camino::Utf8PathBuf>,
     #[arg(flatten)]
@@ -2819,7 +2818,7 @@ pub struct EbuildArgs {
     pub pretend_arg: PretendArg,
 }
 
-/// `em maint` — system maintenance and health checks
+/// System maintenance and health checks
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(flatten_help)]
 pub struct MaintArgs {
@@ -2841,8 +2840,9 @@ pub struct MaintArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em portageq` — a subset of Portage's own query interface (byte-compatible
-/// where implemented: the installed-package queries and `envvar`)
+/// Answer Portage's queries for scripts
+///
+/// The installed-package queries and `envvar` print what Portage's own would.
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     effect = "read",
@@ -3003,10 +3003,10 @@ pub struct MassBestVersionArgs {
     pub atoms: Vec<String>,
 }
 
-/// `em sync` — sync repositories (git, rsync)
+/// Sync repositories with git or rsync
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct SyncArgs {
-    /// Repo names from repos.conf (default: auto-sync enabled repos)
+    /// Repositories to sync (default: those with `auto-sync = yes`)
     #[arg(positional)]
     pub repos: Vec<String>,
     #[arg(flatten)]
@@ -3019,12 +3019,11 @@ pub struct SyncArgs {
     pub pretend_arg: PretendArg,
 }
 
-/// `em depclean` — remove orphaned/unused packages
+/// Remove packages nothing needs
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(effect = "destructive")]
 pub struct DepcleanArgs {
-    /// Restrict cleaning to these atoms' dependency closure (every other
-    /// installed package is protected). Default: the whole `@world` set
+    /// Clean only these packages and their dependencies, keeping everything else
     #[arg(positional, double_dash = "automatic")]
     pub atoms: Vec<String>,
     #[arg(flatten)]
@@ -3039,11 +3038,12 @@ pub struct DepcleanArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em regen` — regenerate metadata cache
+/// Regenerate the metadata cache
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct RegenArgs {
-    /// Repo names or paths to regenerate (default: every repo except the
-    /// main one, whose cache is normally maintained upstream)
+    /// Repositories to regenerate, by name or path
+    ///
+    /// The default is all but the main repository, whose cache comes with it.
     #[arg(positional)]
     pub repos: Vec<String>,
     /// Write cache files to this directory instead of metadata/md5-cache, keeping its other
@@ -3061,13 +3061,13 @@ pub struct RegenArgs {
     /// the rest of the cache is kept
     #[arg(long, value_name = "CAT/PKG", conflicts("replace"))]
     pub only: Vec<String>,
-    /// Directory containing master repositories
+    /// Where the repositories an overlay builds on are
     #[arg(long, value_name = "DIR")]
     pub repos_dir: Option<String>,
-    /// Number of parallel workers
+    /// Parallel jobs
     #[arg(short = 'j', long)]
     pub jobs: Option<usize>,
-    /// Deduplicate top-level dep tokens before writing
+    /// Drop repeated top-level dependency entries before writing
     #[arg(long)]
     pub dedup: bool,
     /// Activity-output flags (`--activity-fd`/`--activity-jsonl`/
@@ -3082,16 +3082,16 @@ pub struct RegenArgs {
     pub quiet_arg: QuietArg,
 }
 
-/// `em quickpkg` — create binary packages from installed files
+/// Create binary packages from installed files
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct QuickpkgArgs {
-    /// Atoms, package sets (`@system`), or VDB paths (`/var/db/pkg/cat/pf`)
+    /// Packages: atoms, sets such as `@system`, or `/var/db/pkg/cat/pf` paths
     #[arg(positional, required)]
     pub atoms: Vec<String>,
-    /// Include CONFIG_PROTECT files
+    /// Include the configuration files CONFIG_PROTECT covers
     #[arg(long)]
     pub include_config: bool,
-    /// Include unmodified CONFIG_PROTECT files
+    /// Include the configuration files CONFIG_PROTECT covers that are still as installed
     #[arg(long)]
     pub include_unmodified_config: bool,
     #[arg(flatten)]
@@ -3100,22 +3100,20 @@ pub struct QuickpkgArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em mirrordist` — build/maintain a distfiles mirror
+/// Build or update a distfiles mirror
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(effect = "write")]
 pub struct MirrorDistArgs {
-    /// repos.conf name or path
-    ///
-    /// Defaults to the main repo (opposite default from `em regen`, which excludes it).
+    /// Repository, by `repos.conf` name or path (default: the main one)
     #[arg(positional)]
     pub repo: Option<String>,
-    /// Directory containing master repositories
+    /// Where the repositories an overlay builds on are
     #[arg(long, value_name = "DIR")]
     pub repos_dir: Option<String>,
     /// Distfiles directory to populate
     #[arg(from_str, long, value_name = "DIR")]
     pub distfiles: camino::Utf8PathBuf,
-    /// Concurrent downloads
+    /// Downloads to run at once
     #[arg(short = 'j', long)]
     pub jobs: Option<usize>,
     /// Delete distfiles no longer referenced by any ebuild
@@ -3133,18 +3131,16 @@ pub struct MirrorDistArgs {
     /// Tab-delimited log of fetch failures (appended)
     #[arg(from_str, long, value_name = "FILE")]
     pub failure_log: Option<camino::Utf8PathBuf>,
-    /// Report of files scheduled for deletion, grouped by date (rewritten)
+    /// Write the files scheduled for deletion, grouped by date, to FILE
     #[arg(from_str, long, value_name = "FILE")]
     pub scheduled_deletion_log: Option<camino::Utf8PathBuf>,
-    /// File(s) listing distfile names --delete must never remove (one
-    /// name per line, `#`-comments ignored).
+    /// Files naming distfiles `--delete` must keep, one per line; `#` starts a comment
     #[arg(from_str, long, value_name = "FILE")]
     pub whitelist_from: Vec<camino::Utf8PathBuf>,
     /// Re-hash already-present files instead of trusting their size
     #[arg(long)]
     pub verify_existing_digest: bool,
-    /// Also try GENTOO_MIRRORS after the ebuild's own URIs (real
-    /// emirrordist never does this — off by default).
+    /// Also try GENTOO_MIRRORS when an ebuild's own URIs fail
     #[arg(long)]
     pub gentoo_mirrors_fallback: bool,
     /// Allow --delete even when some ebuilds had no metadata cache entry
@@ -3156,7 +3152,7 @@ pub struct MirrorDistArgs {
     pub pretend_arg: PretendArg,
 }
 
-/// `em query` — query package information
+/// Query package information
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     flatten_help,
@@ -3180,7 +3176,7 @@ pub struct QueryArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em clean` — clean distfiles and/or binary packages
+/// Remove distfiles and binary packages no longer needed
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(flatten_help, effect = "destructive")]
 pub struct CleanArgs {
@@ -3192,38 +3188,34 @@ pub struct CleanArgs {
     pub pretend_arg: PretendArg,
 }
 
-/// `em use` — enable/disable/query USE flags in make.conf
+/// Enable, disable and look up USE flags in make.conf
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct UseArgs {
-    /// Add (enable) flags — euse calls this --enable/-E
+    /// Enable flags
     #[arg(short = 'E', short_alias = 'a', long = "add", value_name = "FLAG")]
     pub add: Vec<String>,
-    /// Subtract flags (written with leading '-', e.g. -themes) — euse
-    /// calls this --disable/-D
+    /// Disable flags, writing each as `-flag`
     #[arg(short = 'D', short_alias = 's', long = "subtract", value_name = "FLAG")]
     pub subtract: Vec<String>,
-    /// Drop flags entirely (removes both flag and -flag forms) — euse
-    /// calls this --remove/-R or --prune/-P
+    /// Remove flags entirely, both `flag` and `-flag`
     #[arg(short = 'R', short_alias('P', 'd'), long = "drop", value_name = "FLAG")]
     pub drop: Vec<String>,
     /// Preview the resulting value without writing make.conf
     #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
-    /// Target a USE_EXPAND variable (e.g. VIDEO_CARDS) instead of USE —
-    /// -a/-s/-d then edit that variable's value the same way
+    /// Edit a USE_EXPAND variable, such as VIDEO_CARDS, instead of USE
     #[arg(short = 'e', long = "expand", value_name = "VAR")]
     pub expand: Option<String>,
-    /// List every USE_EXPAND variable known to the active profile, each
-    /// with its current make.conf value
+    /// List the profile's USE_EXPAND variables with their make.conf values
     #[arg(
         short = 'L',
         long = "list-expand",
         conflicts("add", "subtract", "drop", "expand")
     )]
     pub list_expand: bool,
-    /// Show descriptions for the given USE flags (profiles/use.desc and
-    /// use.local.desc, searching both unless -g/-l restricts it). With
-    /// no flags given, lists every flag in scope
+    /// Describe these USE flags, or every flag when none is given
+    ///
+    /// Reads profiles/use.desc and use.local.desc, unless `-g` or `-l` picks one.
     #[arg(
         short = 'i',
         long = "info",
@@ -3231,31 +3223,30 @@ pub struct UseArgs {
         conflicts("add", "subtract", "drop", "expand", "list_expand")
     )]
     pub info: Vec<String>,
-    /// Restrict -i to global flags only (profiles/use.desc)
+    /// With `-i`, only global flags (profiles/use.desc)
     #[arg(
         short = 'g',
         long = "global",
         conflicts("add", "subtract", "drop", "expand", "list_expand", "local_desc")
     )]
     pub global: bool,
-    /// Restrict -i to per-package local flags only (profiles/use.local.desc,
-    /// searched across every package — see `em query uses <atom>` for a
-    /// single package's flags instead)
+    /// With `-i`, only per-package flags (profiles/use.local.desc)
+    ///
+    /// `em query uses <atom>` shows one package's flags.
     #[arg(
         short = 'l',
         long = "local-desc",
         conflicts("add", "subtract", "drop", "expand", "list_expand", "global")
     )]
     pub local_desc: bool,
-    /// Path to make.conf (default: resolved like other config commands,
-    /// following --config-root/--local/--prefix)
+    /// make.conf to edit (default: the one `--config-root`, `--local` or `--prefix` selects)
     #[arg(from_str, long = "make-conf", value_name = "PATH")]
     pub make_conf: Option<camino::Utf8PathBuf>,
     #[arg(flatten)]
     pub topology: RootedTopology,
 }
 
-/// `em pkg` — edit per-package configuration
+/// Edit per-package configuration
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct PkgArgs {
     #[arg(subcommand)]
@@ -3266,7 +3257,7 @@ pub struct PkgArgs {
     pub arch_arg: ArchArg,
 }
 
-/// `em revdep` — rebuild packages with broken shared library deps
+/// Rebuild packages linked against missing shared libraries
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct RevdepArgs {
     /// Only consider consumers of libraries whose soname contains NAME
@@ -3282,7 +3273,7 @@ pub struct RevdepArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em read` — display Portage elog files
+/// Read the messages packages logged while building
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct ReadArgs {
     /// Only show packages whose `<category>/<pf>` contains this text
@@ -3301,7 +3292,7 @@ pub struct ReadArgs {
     pub topology: RootedTopology,
 }
 
-/// `em log` — analyze emerge.log
+/// Show merge history and times, and what is merging now
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(effect = "read")]
 pub struct LogArgs {
@@ -3311,28 +3302,28 @@ pub struct LogArgs {
     pub topology: RootedTopology,
 }
 
-/// `em grep` — search inside ebuilds and eclasses (qgrep workalike)
+/// Search inside ebuilds and eclasses
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     effect = "read",
     example = "em grep PYTHON_COMPAT dev-python/setuptools"
 )]
 pub struct GrepArgs {
-    /// Pattern to search for (a literal substring unless -e/-x)
+    /// Text to search for, or a regular expression with `-e`
     #[arg(positional)]
     pub pattern: String,
 
-    /// Restrict the search to these atoms (`cat/pkg`, `cat/`, a bare package
-    /// name, or a full dependency atom like `>=cat/pkg-1.2`); default: every
-    /// package in scope
+    /// Packages to search: `cat/pkg`, `cat/`, a package name or an atom such as `>=cat/pkg-1.2`
+    ///
+    /// The default is every package.
     #[arg(positional, double_dash = "automatic")]
     pub targets: Vec<String>,
 
-    /// Invert the match: print lines that do NOT match
+    /// Print the lines that do not match
     #[arg(short = 'I', long = "invert-match")]
     pub invert_match: bool,
 
-    /// Case-insensitive match
+    /// Ignore case
     #[arg(short = 'i', long = "ignore-case")]
     pub ignore_case: bool,
 
@@ -3340,8 +3331,7 @@ pub struct GrepArgs {
     #[arg(short = 'N', long = "atom-name")]
     pub atom_name: bool,
 
-    /// Print each matching file's label and its match count instead of the
-    /// matching lines
+    /// Print each matching file's label and match count instead of the lines
     #[arg(short = 'c', long = "count", conflicts("list", "list_invert"))]
     pub count: bool,
 
@@ -3349,17 +3339,15 @@ pub struct GrepArgs {
     #[arg(short = 'l', long = "list", conflicts("count", "list_invert"))]
     pub list: bool,
 
-    /// Print only the labels of files that do NOT match
+    /// Print only the labels of files that do not match
     #[arg(short = 'L', long = "invert-list", conflicts("count", "list"))]
     pub list_invert: bool,
 
-    /// Treat PATTERN (and -S) as a regular expression instead of a literal
-    /// substring
+    /// Read PATTERN and `-S` as regular expressions
     #[arg(short = 'e', long = "regexp", short_alias = 'x', alias = "extended")]
     pub regexp: bool,
 
-    /// Search installed packages' own ebuild copies (under
-    /// --root/--prefix/--local) instead of the repo tree
+    /// Search the ebuilds installed packages were built from, instead of the repository
     #[arg(short = 'J', long = "installed")]
     pub installed: bool,
 
@@ -3375,8 +3363,7 @@ pub struct GrepArgs {
     #[arg(short = 'R', long = "show-repo")]
     pub show_repo: bool,
 
-    /// Also skip lines matching this pattern (same literal/regex/case mode
-    /// as PATTERN)
+    /// Also skip lines matching this pattern, read like PATTERN
     #[arg(short = 'S', long = "skip", value_name = "PATTERN")]
     pub skip: Option<String>,
 
@@ -3400,11 +3387,11 @@ pub struct GrepArgs {
     pub verbose_arg: VerboseArg,
 }
 
-/// `em search` — search package names and descriptions
+/// Search package names and descriptions
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(effect = "read", example = "em search firefox")]
 pub struct SearchArgs {
-    /// List all packages (no pattern required)
+    /// List every package
     #[arg(short = 'a', long)]
     pub all: bool,
     /// Search package descriptions instead of names
@@ -3424,7 +3411,7 @@ pub struct SearchArgs {
     pub show_repo: bool,
     #[arg(flatten)]
     pub verbose_arg: VerboseArg,
-    /// Regular expression to search, matched without regard to case (required unless --all)
+    /// Regular expression to look for, ignoring case (needed unless `--all`)
     #[arg(positional, required_unless = "all")]
     pub pattern: Option<String>,
     #[arg(flatten)]
@@ -3433,16 +3420,16 @@ pub struct SearchArgs {
     pub repo_arg: RepoArg,
 }
 
-/// `em atom` — parse/split atom strings
+/// Parse package atoms and print them normalized
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(effect = "read", example = "em atom >=dev-lang/python-3.10")]
 pub struct AtomArgs {
-    /// Atom strings to parse and print back in normalized form
+    /// Atoms to parse and print normalized
     #[arg(positional, required)]
     pub atoms: Vec<String>,
 }
 
-/// `em select` — native config selectors (profile, repos)
+/// Choose the profile, repositories, compilers and other settings
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(flatten_help)]
 pub struct SelectArgs {
@@ -3460,7 +3447,7 @@ pub struct SelectArgs {
     pub vdb_arg: VdbArg,
 }
 
-/// `em active` — register a default `--prefix`/`--local` for bare invocations
+/// Set a default `--prefix` or `--local` for commands that name neither
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     example("em active set --local=", header = "Register ~/.gentoo"),
@@ -3476,7 +3463,7 @@ pub struct ActiveArgs {
     pub topology: Topology,
 }
 
-/// `em etc` — reconcile pending config files
+/// Review and merge updated configuration files
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct EtcArgs {
     #[arg(subcommand)]
@@ -3491,14 +3478,14 @@ pub struct EtcArgs {
     pub pretend_arg: PretendArg,
 }
 
-/// `em env` — regenerate `/etc/profile.env` and ld.so cache
+/// Regenerate `/etc/profile.env` and the ld.so cache
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct EnvArgs {
     #[arg(flatten)]
     pub topology: RootedTopology,
 }
 
-/// `em completion` — print a shell completion script for `em`.
+/// Print a shell completion script for `em`
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct CompletionArgs {
     /// Shell to generate the script for
@@ -3510,20 +3497,17 @@ pub struct CompletionArgs {
     pub shell: String,
 }
 
-/// `em setup` — bootstrap a prefix layout
+/// Create the layout of a `--local` or `--prefix` install
 #[derive(winnow_args::Args, Default, Debug, Clone)]
 #[arg(
     effect = "write",
     example("em setup --local", header = "Bootstrap ~/.gentoo")
 )]
 pub struct SetupArgs {
-    /// Directory holding host tools this prefix should borrow while it has
-    /// none of its own, put ahead of the sanitised build `PATH`. Repeatable.
+    /// Directory of host tools the prefix may use until it has its own; repeatable
     ///
-    /// `--local` only: builds sanitise `$HOME` and `/usr/local` off `PATH` so a local
-    /// install cannot shadow the Gentoo toolchain, which also hides a hand-installed GNU
-    /// sed/grep. `em setup --local` finds the usual locations by itself and records what
-    /// the prefix borrows for its later merges; this is for anywhere else you keep them.
+    /// For `--local`: builds drop `$HOME` and `/usr/local` from `PATH`, which also hides a GNU sed
+    /// or grep installed there by hand. `em setup --local` finds the usual places itself.
     #[arg(from_str, long, value_name = "DIR")]
     pub extra_path: Vec<camino::Utf8PathBuf>,
 
@@ -3559,12 +3543,9 @@ pub struct SetupArgs {
     pub privilege: Privilege,
 }
 
-/// `em crossdev` — cross-target setup, mirroring crossdev's option surface (the
-/// no-build subset for now; building the toolchain is future work).
+/// Set up a cross-compilation target and build its toolchain
 ///
-/// `--root` is not accepted by `crossdev` — the cross toolchain always
-/// installs into `/usr/<tuple>` (or the target sysroot under `--target`);
-/// there is no separate destination to redirect.
+/// The toolchain goes into `/usr/<tuple>`, so `--root` is not accepted.
 #[derive(winnow_args::Args, Debug, Clone)]
 pub struct CrossdevArgs {
     /// Build the target with clang: the host clang cross-targets it, with LLVM's runtimes
@@ -3574,23 +3555,25 @@ pub struct CrossdevArgs {
     #[arg(short = 'L', long)]
     pub llvm: bool,
 
-    /// Lay down the overlay + sysroot config without building anything
+    /// Write the target's overlay and sysroot configuration, without building
     #[arg(long)]
     pub init_target: bool,
 
-    /// Bootstrap the cross toolchain into the prefix (`/usr/<tuple>`): the full
-    /// intertwined sequence (binutils → headers → gcc-stage1 → libc →
-    /// gcc-stage2). Implies `--init-target`.
+    /// Build the cross toolchain into `/usr/<tuple>`
+    ///
+    /// Binutils, kernel headers, a first gcc, the C library, then the full gcc. Implies
+    /// `--init-target`.
     #[arg(long)]
     pub setup: bool,
 
-    /// With `--setup`, skip the bootstrap steps an earlier run completed: steps recorded with
-    /// the same spec whose packages are still installed. The first step that does not hold
-    /// runs again, and every step after it.
+    /// With `--setup`, skip the steps an earlier run with the same spec completed
+    ///
+    /// A step counts as done while its packages are still installed; from the first that is not,
+    /// every step runs again.
     #[arg(short = 'r', long)]
     pub resume: bool,
 
-    /// Bootstrap only through crossdev stage `N`: 0 binutils, 1 a bare C compiler, 2 kernel
+    /// Stop the toolchain build after stage `N`: 0 binutils, 1 a bare C compiler, 2 kernel
     /// headers, 3 the C library, 4 the full compiler and the extras (the default)
     ///
     /// Implies `--setup`; a later `--setup -r` continues where it stopped.
@@ -3621,21 +3604,18 @@ pub struct CrossdevArgs {
     )]
     pub clean: bool,
 
-    /// Print the derived target configuration and exit (no writes)
+    /// Print the target's configuration and exit, writing nothing
     #[arg(long)]
     pub show_target_cfg: bool,
 
-    /// Print the target's built-in sysroot spec as TOML and exit (no writes)
+    /// Print the target's built-in spec as TOML and exit, writing nothing
     #[arg(long)]
     pub print_spec: bool,
 
-    /// Build an extra package onto the established cross target (may be given multiple times)
+    /// Also build this package for the target; repeatable
     ///
-    /// `CATEGORY/PN` — always runs on the host (like `binutils`/`gcc`), not the target sysroot,
-    /// matching real crossdev's `--ex-pkg`.
-    ///
-    /// Applies to `--init-target`/`--setup` only; named per invocation,
-    /// like real crossdev — not remembered across a later run that omits it.
+    /// It installs on the host, like binutils and gcc, not into the sysroot. Only this run's
+    /// `--init-target` or `--setup` builds it.
     #[arg(long, value_name = "CATEGORY/PN")]
     pub ex_pkg: Vec<String>,
 
@@ -3673,14 +3653,10 @@ pub struct CrossdevArgs {
     pub privilege: Privilege,
 }
 
-/// `em toolchain` — bootstrap a self-hosting native toolchain into `--root`
+/// Build a native compiler and C library into a new root
 ///
-/// The native twin of `crossdev --setup` (`CHOST == CBUILD`): the staged
-/// `baselayout → os-headers → python → perl → binutils → glibc → gcc` bootstrap that produces a
-/// working compiler + libc in a fresh ROOT. This is the *toolchain* primitive —
-/// the compiler the `em stages` production (stage1 `packages.build`, stage3
-/// `--emptytree @system`) then builds against. Kept separate from the stages on
-/// purpose (catalyst/crossdev-stages do the same: toolchain, then the stages).
+/// In order: baselayout, kernel headers, python, perl, binutils, glibc and gcc. `em stages` then
+/// builds the system with that toolchain.
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     effect = "write",
@@ -3690,8 +3666,7 @@ pub struct CrossdevArgs {
     )
 )]
 pub struct ToolchainArgs {
-    /// Build and install the toolchain into `--root` (the only action for now;
-    /// required, mirroring `crossdev --setup`).
+    /// Build and install the toolchain into `--root` (required)
     #[arg(long)]
     pub setup: bool,
 
@@ -3727,8 +3702,9 @@ pub struct ToolchainArgs {
     pub privilege: Privilege,
 }
 
-// `em stages` — assemble stage-build artifacts (stage1/stage3/stage4) *using*
-// a toolchain already built by `em toolchain --setup`.
+/// Build a stage1 or stage3 system into `--root`
+///
+/// The root needs a toolchain first, from `em toolchain --setup`.
 #[derive(winnow_args::Args, Debug, Clone)]
 #[arg(
     effect = "write",
@@ -3738,18 +3714,17 @@ pub struct ToolchainArgs {
     )
 )]
 pub struct StagesArgs {
-    /// Emerge the profile's `packages.build` bootstrap set into `--root`:
-    /// baselayout (USE=build, --nodeps) then the minimal stage1 package list
-    /// (USE="-* build"), mirroring catalyst's `stage1/chroot.sh`. Requires a
-    /// working toolchain already in the root (`em toolchain --setup`).
+    /// Install the profile's `packages.build` set into `--root`
+    ///
+    /// First baselayout with USE=build and no dependencies, then the set with USE="-* build". The
+    /// root needs a toolchain already, from `em toolchain --setup`.
     #[arg(long)]
     pub stage1: bool,
 
-    /// Emptytree rebuild of `@system` into `--root` (catalyst `stage3/chroot.sh`:
-    /// `emerge -e --update --deep --with-bdeps=y @system`). Forces `-e -uD
-    /// --with-bdeps y` on top of other merge flags; seeds PKGDIR with `-b` like
-    /// stage1. No stage2 (crossdev model). Requires a usable root (typically
-    /// after `--stage1` or an unpacked seed).
+    /// Rebuild `@system` from scratch in `--root`
+    ///
+    /// Adds `-e -uD --with-bdeps y` to the other merge flags, and `-b` as `--stage1` does. The root
+    /// must already work: after `--stage1`, or from an unpacked stage.
     #[arg(long)]
     pub stage3: bool,
 
@@ -3785,7 +3760,7 @@ pub struct StagesArgs {
     pub privilege: Privilege,
 }
 
-/// `em emerge` — resolve and merge/unmerge packages (real emerge workalike)
+/// Install, update and remove packages
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 #[arg(
     effect = "write",
@@ -3793,7 +3768,7 @@ pub struct StagesArgs {
     output(
         "json",
         framing = "json",
-        help = "Machine-parsable JSON (`--json` with `-p` or `--info`)"
+        help = "JSON, with `--json` and `-p` or `--info`"
     )
 )]
 pub struct EmergeArgs {
@@ -3846,17 +3821,16 @@ pub struct EmergeArgs {
 pub enum MaintCommand {
     #[arg(help = "Generate binary package metadata index")]
     Binhost,
-    #[arg(help = "Inspect/verify/prune local binary packages (em-only, no emaint equivalent)")]
+    #[arg(help = "Inspect, verify and prune the local binary packages")]
     Binpkg {
         #[arg(subcommand)]
         action: BinpkgAction,
     },
-    #[arg(help = "No-op: em keeps no config-memory file to go stale")]
+    #[arg(help = "Does nothing: em keeps no configuration-memory file")]
     Cleanconfmem,
     #[arg(help = "Discard saved resume lists")]
     Cleanresume {
-        /// Actually delete the saved resume/resume-backup lists (default:
-        /// just report what's there).
+        /// Delete the saved resume lists; without this they are only shown
         #[arg(short, long)]
         fix: bool,
     },
@@ -3877,20 +3851,20 @@ pub enum MaintCommand {
     Moveinst,
     #[arg(help = "Regenerate profiles/use.local.desc from metadata.xml")]
     RegenUse {
-        /// Write output here instead of profiles/use.local.desc ('-' for stdout)
+        /// Write here instead of profiles/use.local.desc (`-` for standard output)
         #[arg(short, long, value_name = "PATH")]
         output: Option<String>,
     },
-    #[arg(help = "Purge repo revision history from repo_revisions")]
+    #[arg(help = "Clear the recorded repository revisions")]
     Revisions {
         /// Purge only these repos (default: all)
         #[arg(positional, value_name = "REPO")]
         repos: Vec<String>,
     },
-    /// Same as `em sync` — shared implementation
-    #[arg(help = "Sync repositories (git, rsync)")]
+    /// Same as `em sync`
+    #[arg(help = "Sync repositories with git or rsync")]
     Sync {
-        /// Repo names from repos.conf (default: auto-sync enabled repos)
+        /// Repositories to sync (default: those with `auto-sync = yes`)
         #[arg(positional)]
         repos: Vec<String>,
     },
@@ -3910,16 +3884,14 @@ pub enum MaintCommand {
 // an em-only extension, built on the `Packages` index/reader substrate.
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum BinpkgAction {
-    #[arg(help = "Check each indexed binpkg's size/MD5/SHA1 against the file on disk")]
+    #[arg(help = "Check each indexed package's size and checksums against its file")]
     Verify {
-        /// Quarantine corrupt containers (rename to `.corrupt`) and drop
-        /// missing/corrupt entries from the index by regenerating it.
+        /// Move corrupt packages aside as `.corrupt`, and rebuild the index without them
         #[arg(long)]
         fix: bool,
-        /// Reject a container with no OpenPGP signature at all (matches
-        /// FEATURES=binpkg-request-signature); with a verify keyring
-        /// present (`em maint binpkg gpg-import`), signatures are always
-        /// cryptographically checked regardless of this flag.
+        /// Reject a package with no OpenPGP signature
+        ///
+        /// Once `em maint binpkg gpg-import` has imported a key, signatures are always checked.
         #[arg(long)]
         require_signature: bool,
     },
@@ -3931,30 +3903,27 @@ pub enum BinpkgAction {
         #[arg(long)]
         dry_run: bool,
     },
-    #[arg(help = "Print the build-env key for the current roots' make.conf flags")]
+    #[arg(help = "Print the key that identifies this configuration's binary packages")]
     Fingerprint {
-        /// Print the full key (space-joined sokgi hashes) instead of the
-        /// short path-safe slug.
+        /// Print the full key instead of its short form
         #[arg(long)]
         full: bool,
-        /// Fingerprint the host (BROOT) config instead of the target roots
-        /// (only differs under --target).
+        /// Use the host's configuration instead of the target's (they differ only with `--target`)
         #[arg(long)]
         host: bool,
     },
     #[arg(help = "Import an armored OpenPGP public key into the GPG verify keyring")]
     GpgImport {
-        /// Path to an armored public-key file (e.g. exported via
-        /// `gpg --armor --export <key-id>`).
+        /// Armored public-key file, as `gpg --armor --export <key-id>` writes
         #[arg(from_str, positional)]
         keyfile: camino::Utf8PathBuf,
     },
 }
 
-/// `em select <module>` — native, eselect-like config selectors
+/// Choose the profile, repositories, compilers and other settings
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum SelectCommand {
-    #[arg(help = "Select the system/sysroot profile (cross-aware)")]
+    #[arg(help = "Select the profile")]
     Profile {
         #[arg(subcommand)]
         action: ProfileAction,
@@ -3964,15 +3933,12 @@ pub enum SelectCommand {
         #[arg(subcommand)]
         action: RepositoryAction,
     },
-    #[arg(
-        alias = "gcc",
-        help = "Select the active compiler profile (gcc-config/eselect gcc workalike)"
-    )]
+    #[arg(alias = "gcc", help = "Select the active compiler profile")]
     Compiler {
         #[arg(subcommand)]
         action: CompilerAction,
     },
-    #[arg(help = "Select the active binutils profile (binutils-config/eselect binutils workalike)")]
+    #[arg(help = "Select the active binutils profile")]
     Binutils {
         #[arg(subcommand)]
         action: BinutilsAction,
@@ -3992,20 +3958,17 @@ pub enum SelectCommand {
         #[arg(subcommand)]
         action: PkgconfAction,
     },
-    #[arg(
-        alias = "mirror",
-        help = "Manage Gentoo distfile mirrors (mirrorselect workalike)"
-    )]
+    #[arg(alias = "mirror", help = "Choose the distfile mirrors")]
     Mirrors {
         #[arg(subcommand)]
         action: MirrorAction,
     },
-    #[arg(help = "Read/manage GLEP 42 news items (eselect news workalike)")]
+    #[arg(help = "Read and manage news items")]
     News {
         #[arg(subcommand)]
         command: Option<NewsCommand>,
     },
-    #[arg(help = "Check/fix Gentoo Linux Security Advisories (glsa-check workalike)")]
+    #[arg(help = "Check for and fix security advisories (GLSAs)")]
     Glsa {
         #[arg(subcommand)]
         command: Option<GlsaCommand>,
@@ -4019,7 +3982,7 @@ pub enum ProfileAction {
     List,
     #[arg(help = "Show the current profile")]
     Show,
-    #[arg(help = "Set the profile by list number or path (cross-aware: no arch check)")]
+    #[arg(help = "Set the profile by list number or path, for any architecture")]
     Set {
         /// Profile list number (from `list`) or path (e.g. `default/linux/riscv/23.0/rv64/lp64d`)
         #[arg(positional)]
@@ -4027,7 +3990,7 @@ pub enum ProfileAction {
     },
 }
 
-/// `em select repository <action>` — local repos only (remote sync is a TODO)
+/// Manage local repositories
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum RepositoryAction {
     #[arg(help = "List configured repositories")]
@@ -4058,7 +4021,7 @@ pub enum RepositoryAction {
     },
 }
 
-/// `em select compiler <action>` — gcc-config workalike
+/// Select the active compiler profile
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum CompilerAction {
     #[arg(help = "List available compiler profiles")]
@@ -4084,7 +4047,7 @@ pub enum CompilerAction {
     },
 }
 
-/// `em select binutils <action>` — binutils-config workalike
+/// Select the active binutils profile
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum BinutilsAction {
     #[arg(help = "List available binutils profiles")]
@@ -4145,18 +4108,18 @@ pub enum ClangAction {
     Show,
     #[arg(help = "Set the active LLVM/clang slot")]
     Set {
-        /// LLVM slot to activate: a slot (`22`), a slot qualified by where it
-        /// lives (`22@host`, `22@prefix`), or a `list` number. A bare slot present
-        /// in both resolves to the prefix's..
+        /// LLVM slot to activate: a slot (`22`), a slot and where it lives (`22@host`, `22@prefix`), or a
+        /// `list` number
+        ///
+        /// A bare slot installed in both places means the prefix's.
         #[arg(positional)]
         slot: String,
     },
 }
 
-/// `em select pkgconf <action>` — picks the `pkg-config`/`pkgconf` backend
-/// and creates the `<CTARGET>-pkg-config` wrapper real crossdev provides but
-/// `em` otherwise never builds (`toolchain-funcs.eclass`'s `tc-getPKG_CONFIG`
-/// searches `$PATH` for exactly this name).
+/// Select the pkg-config backend and create the `<CTARGET>-pkg-config` wrapper
+///
+/// Builds for a target look for that wrapper on `PATH`.
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum PkgconfAction {
     #[arg(help = "List available pkg-config backends (pkgconf, pkg-config)")]
@@ -4182,7 +4145,7 @@ pub enum PkgconfAction {
     },
 }
 
-/// `em select mirrors <action>` — mirrorselect workalike for `GENTOO_MIRRORS`
+/// Choose the distfile mirrors in `GENTOO_MIRRORS`
 #[derive(winnow_args::Subcommand, Debug, Clone)]
 pub enum MirrorAction {
     /// List available Gentoo distfile mirrors (marks those already selected)
@@ -4219,16 +4182,13 @@ pub enum PkgCommand {
         /// Package atom (e.g. sys-boot/grub or >=dev-libs/foo-1.0)
         #[arg(positional)]
         atom: String,
-        /// Add flags (written verbatim, e.g. truetype) — euse calls this
-        /// --enable/-E
+        /// Enable flags
         #[arg(short = 'E', short_alias = 'a', long = "add", value_name = "FLAG")]
         add: Vec<String>,
-        /// Subtract flags (written with leading '-', e.g. -themes) — euse
-        /// calls this --disable/-D
+        /// Disable flags, writing each as `-flag`
         #[arg(short = 'D', short_alias = 's', long = "subtract", value_name = "FLAG")]
         subtract: Vec<String>,
-        /// Drop flags entirely (removes both flag and -flag forms) — euse
-        /// calls this --remove/-R or --prune/-P
+        /// Remove flags entirely, both `flag` and `-flag`
         #[arg(short = 'R', short_alias('P', 'd'), long = "drop", value_name = "FLAG")]
         drop: Vec<String>,
         /// Preview the resulting entry without writing package.use
@@ -4302,7 +4262,7 @@ pub enum PkgCommand {
 pub enum QueryCommand {
     #[arg(help = "Find which package owns a file", alias_hidden = "b")]
     Belongs {
-        /// File path(s) to look up in the VDB contents records
+        /// Files to look up
         #[arg(positional, required)]
         file: Vec<String>,
     },
@@ -4331,12 +4291,12 @@ pub enum QueryCommand {
         atom: Vec<String>,
         #[arg(flatten)]
         format_arg: DepgraphFormatArg,
-        /// Let the solver choose USE flags to satisfy REQUIRED_USE (Level C)
+        /// Let the solver change USE flags to satisfy REQUIRED_USE
         #[arg(long)]
         autosolve_use: bool,
         #[arg(flatten)]
         depgraph_flags: DepgraphFlags,
-        /// Treat every atom as not-yet-installed (emerge's `-e`/`--emptytree`)
+        /// Rebuild the whole dependency tree, as if nothing were installed
         #[arg(short = 'e', long)]
         emptytree: bool,
         /// Only show dependencies, excluding the given atoms themselves from the tree
@@ -4345,8 +4305,7 @@ pub enum QueryCommand {
         /// With `--deep`, also follow the build-time deps of installed packages that are kept
         #[arg(long)]
         with_bdeps: bool,
-        /// emerge's `--root-deps[=rdeps]`: only require RDEPEND (not DEPEND)
-        /// to be satisfiable in the merge target.
+        /// Require only RDEPEND, not DEPEND, to be met in the target root
         #[arg(long = "root-deps")]
         root_deps: bool,
     },
@@ -4357,11 +4316,11 @@ pub enum QueryCommand {
         atom: Vec<String>,
     },
     #[arg(
-        help = "List installed packages by a VDB field value",
+        help = "List installed packages by the value of a recorded field",
         alias_hidden = "a"
     )]
     Has {
-        /// VDB field to match, e.g. `SLOT`, `USE`, `repository`
+        /// Field to match, such as `SLOT`, `USE` or `repository`
         #[arg(positional)]
         field: String,
         /// Value the field must contain; omit to list every package whose
@@ -4391,7 +4350,7 @@ pub enum QueryCommand {
     },
     #[arg(help = "List installed/available packages matching a pattern")]
     List {
-        /// List only installed packages (from VDB), not available ones
+        /// List only installed packages
         #[arg(short = 'I', long = "installed")]
         installed: bool,
         /// Glob or substring pattern(s); omit to list all packages
@@ -4491,20 +4450,16 @@ pub enum CleanTarget {
 
 /// Filters shared by both clean targets
 ///
-/// Deliberately narrower than `eclean`'s: the destructive/interactive modes it
-/// grew are covered here by the global `-p` plus `--deep`, and everything else
-/// it offers is a filter on the same candidate set.
 #[derive(winnow_args::Args, Clone, Debug, Default)]
 pub struct CleanOpts {
     /// Keep only what installed packages still reference, rather than
     /// everything any ebuild in the tree references
     #[arg(short = 'd', long)]
     pub deep: bool,
-    /// Skip files smaller than this (e.g. `10M`, `1G`) — clears the big wins
-    /// without touching a long tail of small files
+    /// Skip files smaller than this, such as `10M` or `1G`
     #[arg(short = 's', long, value_name = "SIZE")]
     pub size_limit: Option<String>,
-    /// Keep files modified more recently than this (e.g. `2weeks`, `30d`)
+    /// Keep files modified more recently than this, such as `2weeks` or `30d`
     #[arg(short = 't', long, value_name = "AGE")]
     pub time_limit: Option<String>,
 }
@@ -4515,9 +4470,7 @@ pub enum NewsCommand {
     Count,
     #[arg(help = "List news items")]
     List,
-    #[arg(
-        help = "Read news items (numbers/names from `list`; \"new\"/\"all\", or none for all unread)"
-    )]
+    #[arg(help = "Read news items")]
     Read {
         /// Item numbers/names from `list`, the single keyword "new" (every
         /// unread item) or "all" (every item), or omit for "new".
@@ -4587,7 +4540,7 @@ pub enum ActiveCommand {
         #[arg(long)]
         all: bool,
     },
-    /// Print shell exports for `eval "$(em active env)"` (PATH + markers)
+    /// Print shell exports for `eval "$(em active env)"`
     #[arg(help = "Print shell exports for the active context")]
     Env,
     /// List all registered entries
@@ -4601,7 +4554,7 @@ pub enum ActiveCommand {
     ///   `em active add --local=`  # adds ~/.gentoo with auto-generated name
     #[arg(help = "Add a new prefix/local entry")]
     Add {
-        /// Optional name for the entry. If not provided, uses path basename
+        /// Name for the entry (default: the directory's name)
         #[arg(positional, value_name = "NAME")]
         name: Option<String>,
     },
@@ -4623,9 +4576,9 @@ pub enum ActiveCommand {
 pub enum LogCommand {
     #[arg(help = "Show currently running merges")]
     Current,
-    #[arg(help = "Show recent merge history from activity JSONL")]
+    #[arg(help = "Show recent merges")]
     List {
-        /// Max rows (default 20)
+        /// Rows to show (default 20)
         #[arg(positional)]
         limit: Option<u32>,
     },
@@ -4635,35 +4588,34 @@ pub enum LogCommand {
         #[arg(positional)]
         atom: Option<String>,
     },
-    #[arg(help = "ETA for remainder of a live activity session")]
+    #[arg(help = "Estimate when the running merge finishes")]
     Predict,
 }
 
-/// How an unprivileged build gets root for `chown`/setuid (see `--privilege`)
+/// How an unprivileged build gets root for `chown` and setuid
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, winnow_args::ValueEnum)]
 pub enum Privilege {
-    /// Best compiled-in fake root (pseudoroot, else none) when
-    /// unprivileged, real chowns when already root (default).
+    /// The best fake root available when unprivileged, real root when already root (default)
     #[default]
     Auto,
-    /// LD_PRELOAD fake root (`pseudoroot`); ownership faked in-session, no per-syscall tax
+    /// Fake root through LD_PRELOAD (`pseudoroot`)
     #[cfg(all(feature = "pseudoroot", any(target_os = "linux", target_os = "macos")))]
     Pseudoroot,
-    /// User-namespace sandbox with build-user→0 map; real chowns in-box
+    /// A user-namespace sandbox that maps the build user to root
     #[cfg(all(feature = "hakoniwa", target_os = "linux"))]
     Hakoniwa,
-    /// Re-exec under `sudo` for real root (root-owned tree, real setuid)
+    /// Re-run under `sudo` as real root
     Sudo,
-    /// No wrapping; run unprivileged (chowns best-effort, may not stick)
+    /// Run unprivileged; ownership changes may not stick
     None,
 }
 
 /// `--format` for `em query depgraph`
 #[derive(winnow_args::Args, Debug, Clone, Copy)]
 #[arg(
-    output("pretty", default, help = "emerge -p style pretend output"),
-    output("json", framing = "json", help = "Machine-parsable JSON"),
-    output("tree", help = "cargo tree style dependency tree")
+    output("pretty", default, help = "The plan, as `-p` prints it"),
+    output("json", framing = "json", help = "JSON"),
+    output("tree", help = "An indented dependency tree")
 )]
 pub struct DepgraphFormatArg {
     /// Output format
@@ -4674,10 +4626,10 @@ pub struct DepgraphFormatArg {
 /// Output format for `em query depgraph`
 #[derive(Clone, Copy, Debug, winnow_args::ValueEnum)]
 pub enum DepgraphFormat {
-    /// emerge -p style pretend output
+    /// The plan, as `-p` prints it
     Pretty,
     /// Machine-parsable JSON
     Json,
-    /// cargo tree style dependency tree
+    /// An indented dependency tree
     Tree,
 }

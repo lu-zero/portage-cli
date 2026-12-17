@@ -10,20 +10,14 @@
     heading("Actions", help = "Pick a different operation than a merge.")
 )]
 pub struct EmergeModeArgs {
-    /// Search package names (each argument is a pattern)
+    /// Search package names, each argument a pattern
     ///
-    /// Deliberately separate from the `em search` applet: this is emerge's
-    /// own `-s`, emerge-style output; `em search` is the equery-style
-    /// applet (`--all`/`--desc`/`--name-only`/`--homepage`). Same split as
-    /// real Portage's `emerge -s` vs `equery`, not accidental duplication.
+    /// Prints a full entry per package; `em search` prints one line each.
     // Drives `crate::search::run_emerge_style`; the applet drives `crate::search::run`.
     #[arg(short = 's', long)]
     pub search: bool,
 
     /// Search package names and descriptions
-    ///
-    /// Same split as `-s`/`em search` above: emerge-style output here,
-    /// `em search --desc` is the equery-style applet.
     #[arg(short = 'S', long)]
     pub searchdesc: bool,
 
@@ -35,7 +29,7 @@ pub struct EmergeModeArgs {
     #[arg(long, value_name = "y|n")]
     pub fuzzy_search: Option<super::YesNo>,
 
-    /// The percentage of similarity, 0 to 100, at which a name matches (default 80)
+    /// How similar, from 0 to 100 percent, a name must be to match (default 80)
     #[arg(long, value_name = "PERCENT")]
     pub search_similarity: Option<f64>,
 
@@ -43,37 +37,31 @@ pub struct EmergeModeArgs {
     #[arg(long, value_name = "y|n")]
     pub regex_search_auto: Option<super::YesNo>,
 
-    /// Skip dependency resolution and only merge specified packages
+    /// Merge only the named packages, without resolving their dependencies
     #[arg(short = 'O', long)]
     pub nodeps: bool,
 
     /// Remove the matching installed packages completely, without regard to dependencies
     ///
-    /// Matches every installed slot/version of each atom. For removing unneeded dependencies
-    /// too, use `depclean` instead.
+    /// Every installed slot and version of each atom goes; `-c` removes only what nothing needs.
     #[arg(short = 'C', long, effect = "destructive")]
     pub unmerge: bool,
 
-    /// Remove installed packages that are not needed by @world (with no
-    /// atoms, cleans everything unreachable; with atoms, only considers
-    /// removing those, protecting everything else). Unlike `-C`, this walks
-    /// the installed dependency graph first — matches real emerge's safe
-    /// alternative to `-C`.
+    /// Remove installed packages that @world does not need
     ///
-    /// Same behavior as the `em depclean [atoms]` applet — this flag exists
-    /// for scripting convenience within a single `emerge`-style invocation.
+    /// With atoms, only those are candidates and everything else is kept. The same as `em depclean`.
     // crate::depclean::run forwards to run_with_targets — identical
     // implementation, not merely similar behavior.
     #[arg(short = 'c', long, effect = "destructive")]
     pub depclean: bool,
 
-    /// Remove all but the highest installed version of each atom given,
-    /// ignoring dependencies (real emerge's own historical caveat applies —
-    /// prefer `--depclean` for a dependency-aware clean).
+    /// Remove all but the highest installed version of each atom, ignoring dependencies
+    ///
+    /// Nothing checks whether another package needs a removed version; `-c` does.
     #[arg(short = 'P', long, effect = "destructive")]
     pub prune: bool,
 
-    /// Remove atoms and/or `@set`s from the world file, without unmerging anything
+    /// Remove atoms and `@set`s from the world file, without uninstalling anything
     ///
     /// `n`: removals (`-C`, `-P`, `-c`) leave the world file alone. Otherwise they drop the entries
     /// left matching nothing installed, and a targeted `-c` does not keep a target for its world entry.
@@ -86,18 +74,20 @@ pub struct EmergeModeArgs {
     )]
     pub deselect: Option<super::YesNo>,
 
-    /// Resume the last saved merge (see `em maint cleanresume` to discard it instead)
+    /// Resume the last saved merge
     ///
-    /// Atoms are not accepted together with this flag — the package list comes from the saved
-    /// state. Combine with other flags (e.g. `-r -X stuck/atom`) to adjust the resumed run.
+    /// Takes no atoms: the packages come from the saved merge. Other flags adjust the run, such as
+    /// `-r -X cat/pkg` to skip one. `em maint cleanresume` discards the saved merge.
     #[arg(short = 'r', long)]
     pub resume: bool,
 
-    /// Print system/build info, and how installed atoms were built. Never merges.
-    #[arg(
-        long,
-        long_help = "`emerge --info` workalike. Never merges. Atoms add how each installed match was built and run its `pkg_info`, with no network, read-only trees and, under root, as `portage`. Print system/build info: profile, CHOST/CFLAGS/FEATURES/USE (with USE_EXPAND groups like VIDEO_CARDS broken out), ACCEPT_KEYWORDS/ACCEPT_LICENSE, and configured repositories. Combine with `--json` for structured output, or `-v` to also list every known `@name` set and its resolved atoms."
-    )]
+    /// Print the system's build configuration, and how the given packages were built
+    ///
+    /// The profile, CHOST, CFLAGS, FEATURES, USE with its USE_EXPAND groups, ACCEPT_KEYWORDS,
+    /// ACCEPT_LICENSE and the repositories. For each installed package named, how it was built and
+    /// its `pkg_info` output, run without network on read-only trees. Never installs anything;
+    /// `--json` gives JSON, `-v` adds every `@set` and its atoms.
+    #[arg(long)]
     pub info: bool,
 }
 

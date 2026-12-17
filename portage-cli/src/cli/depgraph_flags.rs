@@ -12,23 +12,20 @@
 pub struct DepgraphFlags {
     /// Re-examine transitive dependencies
     ///
-    /// With `--update` (`-uD`), upgrades installed packages in the depgraph to the newest
-    /// accepted in-slot version (emerge `-uD`). Alone, still bumps `:*` any-slot deps to the
-    /// newest slot rather than keeping a satisfying installed slot.
+    /// With `-u`, every installed package in the plan's tree moves to its newest version in its slot.
+    /// Alone, a dependency on any slot (`:*`) takes the newest slot over an installed one.
     #[arg(short = 'D', long)]
     pub deep: bool,
 
-    /// Reinstall installed packages when their planned USE or IUSE differs from the VDB (emerge
-    /// `--newuse`)
+    /// Reinstall packages whose USE or IUSE would change
     ///
-    /// Applies to packages that appear in the depgraph; pairs with `--deep` for a full-tree USE
-    /// recheck.
+    /// Only packages in the plan are checked; add `-D` to check the whole tree.
     #[arg(short = 'N', long)]
     pub newuse: bool,
 
-    /// Like `--newuse`, but only rebuild when an *enabled* USE flag changed
-    /// among flags present in both installed and current IUSE (ignore pure
-    /// IUSE add/drop). Emerge's `--changed-use` / `-U`.
+    /// Like `-N`, but only when a flag in both the installed and the current IUSE changes
+    ///
+    /// Flags added to or dropped from IUSE do not count.
     #[arg(short = 'U', long = "changed-use")]
     pub changed_use: bool,
 

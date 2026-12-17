@@ -100,35 +100,27 @@ fn opt_path(s: &Option<String>) -> Option<Utf8PathBuf> {
     heading("Roots", help = "Which tree this invocation reads and writes.")
 )]
 pub struct Topology {
-    /// Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config
-    /// still from the host (use --root for a config offset).
+    /// Install into DIR without root privileges, counting the host's packages as installed
+    ///
+    /// The configuration still comes from the host.
     #[arg(long, global, value_name = "DIR", hint = "dir")]
     pub prefix: Option<String>,
 
-    /// Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not
-    /// overlaid on the host (see --prefix for the overlay). Defaults to
-    /// ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+    /// Install into a self-contained prefix with its own packages and configuration
     ///
-    /// A bare `--local` takes the next word as DIR.
+    /// `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
     #[arg(long, global, default_missing = "", value_name = "DIR", hint = "dir")]
     pub local: Option<String>,
 
-    /// Read config (profile, make.conf) from this root instead of `--root`
+    /// Read the configuration (profile, make.conf) from this root instead of `--root`
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub config_root: Option<String>,
 
-    /// Cross-build/setup for a crossdev target tuple, or a spec file describing one
+    /// Build for a cross target: a tuple, or a spec file describing one
     ///
-    /// A value containing `/` or ending in `.toml` is a spec file, in the form
-    /// `em crossdev --print-spec` prints; its `tuple` is the target.
-    ///
-    /// The single source for "which tuple" everywhere: `em crossdev --target T --init-target`
-    /// sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs
-    /// into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for
-    /// `--config-root <sysroot> --root <sysroot>`.
-    ///
-    /// Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the
-    /// sysroot make.conf.
+    /// A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec`
+    /// prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its
+    /// own make.conf; `em crossdev --target T --init-target` sets it up.
     #[arg(from_str, long, short = 'T', global, value_name = "TARGET")]
     pub target: Option<TargetArg>,
 }
@@ -201,46 +193,37 @@ fn apply_explicit_sysroot(roots: Roots, sysroot: Option<Utf8PathBuf>) -> Roots {
     heading("Roots", help = "Which tree this invocation reads and writes.")
 )]
 pub struct RootedTopology {
-    /// Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config
-    /// still from the host (use --root for a config offset).
+    /// Install into DIR without root privileges, counting the host's packages as installed
+    ///
+    /// The configuration still comes from the host.
     #[arg(long, global, value_name = "DIR", hint = "dir")]
     pub prefix: Option<String>,
 
-    /// Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not
-    /// overlaid on the host (see --prefix for the overlay). Defaults to
-    /// ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+    /// Install into a self-contained prefix with its own packages and configuration
     ///
-    /// A bare `--local` takes the next word as DIR.
+    /// `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
     #[arg(long, global, default_missing = "", value_name = "DIR", hint = "dir")]
     pub local: Option<String>,
 
-    /// Read config (profile, make.conf) from this root instead of `--root`
+    /// Read the configuration (profile, make.conf) from this root instead of `--root`
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub config_root: Option<String>,
 
-    /// Cross-build/setup for a crossdev target tuple, or a spec file describing one
+    /// Build for a cross target: a tuple, or a spec file describing one
     ///
-    /// A value containing `/` or ending in `.toml` is a spec file, in the form
-    /// `em crossdev --print-spec` prints; its `tuple` is the target.
-    ///
-    /// The single source for "which tuple" everywhere: `em crossdev --target T --init-target`
-    /// sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs
-    /// into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for
-    /// `--config-root <sysroot> --root <sysroot>`.
-    ///
-    /// Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the
-    /// sysroot make.conf.
+    /// A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec`
+    /// prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its
+    /// own make.conf; `em crossdev --target T --init-target` sets it up.
     #[arg(from_str, long, short = 'T', global, value_name = "TARGET")]
     pub target: Option<TargetArg>,
 
-    /// Installation root (the offset an applet installs into / queries)
+    /// Install into this root, and read its installed packages
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub root: Option<String>,
 
-    /// Build-against tree (`SYSROOT`).
+    /// Build against the libraries and headers in this root
     ///
-    /// Also read from the `SYSROOT` environment variable when this flag is
-    /// absent. Does not move `--root` or `--config-root`.
+    /// Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
     #[arg(long, global, value_name = "PATH", hint = "dir")]
     pub sysroot: Option<String>,
 }
@@ -280,24 +263,23 @@ impl RootedTopology {
 /// routing; completion still lists them via the merged default-subcommand flags.
 #[derive(winnow_args::Args, Debug, Clone, Default)]
 pub struct RootTopology {
-    /// Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config
-    /// still from the host (use --root for a config offset).
+    /// Install into DIR without root privileges, counting the host's packages as installed
+    ///
+    /// The configuration still comes from the host.
     #[arg(long, hide, value_name = "DIR", hint = "dir")]
     pub prefix: Option<String>,
 
-    /// Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not
-    /// overlaid on the host (see --prefix for the overlay). Defaults to
-    /// ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+    /// Install into a self-contained prefix with its own packages and configuration
     ///
-    /// A bare `--local` takes the next word as DIR.
+    /// `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
     #[arg(long, hide, default_missing = "", value_name = "DIR", hint = "dir")]
     pub local: Option<String>,
 
-    /// Read config (profile, make.conf) from this root instead of `--root`
+    /// Read the configuration (profile, make.conf) from this root instead of `--root`
     #[arg(long, hide, value_name = "PATH", hint = "dir")]
     pub config_root: Option<String>,
 
-    /// Cross-build/setup for a crossdev target tuple
+    /// Build for a cross target: a tuple, or a spec file describing one
     #[arg(from_str, long, short = 'T', hide, value_name = "TARGET")]
     pub target: Option<TargetArg>,
 

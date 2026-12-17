@@ -15,15 +15,15 @@ em query depgraph [OPTIONS] <ATOM>...
 
 ## Options
 
-* `--autosolve-use` — Let the solver choose USE flags to satisfy REQUIRED\_USE (Level C)
-* `-e, --emptytree` — Treat every atom as not-yet-installed (emerge's `-e`/`--emptytree`)
+* `--autosolve-use` — Let the solver change USE flags to satisfy REQUIRED\_USE
+* `-e, --emptytree` — Rebuild the whole dependency tree, as if nothing were installed
 * `-o, --onlydeps` — Only show dependencies, excluding the given atoms themselves from the tree
 * `--with-bdeps` — With `--deep`, also follow the build-time deps of installed packages that are kept
-* `--root-deps` — emerge's `--root-deps[=rdeps]`: only require RDEPEND (not DEPEND) to be satisfiable in the merge target.
+* `--root-deps` — Require only RDEPEND, not DEPEND, to be met in the target root
 * `-f, --format <FORMAT>` — Output format \[default: pretty\]
-  * `pretty`: emerge -p style pretend output
+  * `pretty`: The plan, as `-p` prints it
   * `json`: Machine-parsable JSON
-  * `tree`: cargo tree style dependency tree
+  * `tree`: An indented dependency tree
 * `-h, --help` — Print help (see a summary with '-h')
 
 ## Depgraph
@@ -32,46 +32,51 @@ How far to re-examine installed dependencies.
 
 * `-D, --deep` — Re-examine transitive dependencies
 
-  With `--update` (`-uD`), upgrades installed packages in the depgraph to the newest accepted in-slot version (emerge `-uD`). Alone, still bumps `:*` any-slot deps to the newest slot rather than keeping a satisfying installed slot.
-* `-N, --newuse` — Reinstall installed packages when their planned USE or IUSE differs from the VDB (emerge `--newuse`)
+  With `-u`, every installed package in the plan's tree moves to its newest version in its slot. Alone, a dependency on any slot (`:*`) takes the newest slot over an installed one.
+* `-N, --newuse` — Reinstall packages whose USE or IUSE would change
 
-  Applies to packages that appear in the depgraph; pairs with `--deep` for a full-tree USE recheck.
-* `-U, --changed-use` — Like `--newuse`, but only rebuild when an *enabled* USE flag changed among flags present in both installed and current IUSE (ignore pure IUSE add/drop). Emerge's `--changed-use` / `-U`.
+  Only packages in the plan are checked; add `-D` to check the whole tree.
+* `-U, --changed-use` — Like `-N`, but only when a flag in both the installed and the current IUSE changes
+
+  Flags added to or dropped from IUSE do not count.
+* `--resolver <pubgrub|resolvo>` — Solver backend to resolve with \[default: pubgrub\]
+  * `pubgrub`: The default PubGrub backend
+  * `resolvo`: The resolvo backend (requires the `resolvo` Cargo feature)
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.
-* `--prefix <DIR>` — Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config still from the host (use --root for a config offset).
-* `--local [<DIR>]` — Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not overlaid on the host (see --prefix for the overlay). Defaults to ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+* `--prefix <DIR>` — Install into DIR without root privileges, counting the host's packages as installed
 
-  A bare `--local` takes the next word as DIR.
-* `--config-root <PATH>` — Read config (profile, make.conf) from this root instead of `--root`
-* `-T, --target <TARGET>` — Cross-build/setup for a crossdev target tuple, or a spec file describing one
+  The configuration still comes from the host.
+* `--local [<DIR>]` — Install into a self-contained prefix with its own packages and configuration
 
-  A value containing `/` or ending in `.toml` is a spec file, in the form `em crossdev --print-spec` prints; its `tuple` is the target.
+  `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
+* `--config-root <PATH>` — Read the configuration (profile, make.conf) from this root instead of `--root`
+* `-T, --target <TARGET>` — Build for a cross target: a tuple, or a spec file describing one
 
-  The single source for "which tuple" everywhere: `em crossdev --target T --init-target` sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for `--config-root <sysroot> --root <sysroot>`.
+  A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec` prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its own make.conf; `em crossdev --target T --init-target` sets it up.
+* `--root <PATH>` — Install into this root, and read its installed packages
+* `--sysroot <PATH>` — Build against the libraries and headers in this root
 
-  Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the sysroot make.conf.
-* `--root <PATH>` — Installation root (the offset an applet installs into / queries)
-* `--sysroot <PATH>` — Build-against tree (`SYSROOT`).
+  Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
+* `-v, --verbose...` — More output: `-v` labels each build phase, `-vv` and `-vvv` add debug and trace logs
 
-  Also read from the `SYSROOT` environment variable when this flag is absent. Does not move `--root` or `--config-root`.
-* `-v, --verbose...` — Increase verbosity: `-v` labels each build phase, `-vv`/`-vvv` add `em`'s own debug/trace logs (see also `RUST_LOG`).
-* `--arch <ARCH>` — Target architecture for operations \[default: current system architecture\]
-* `--repo <PATH>` — Pin search/query to a single repository
+  `RUST_LOG` selects logs in more detail.
+* `--arch <ARCH>` — Architecture to work for \[default: current system architecture\]
+* `--repo <PATH>` — Read this repository only
 
-  When unset, repositories are auto-discovered from `repos.conf` (the main repo wins for single-repo applets; search walks all of them).
-* `--vdb <PATH>` — Override VDB path (the default is the merge root's `/var/db/pkg`)
+  Otherwise the repositories come from `repos.conf`: searches read all of them, other commands the main one.
+* `--vdb <PATH>` — Installed-package database to read (default: the root's `/var/db/pkg`)
 
 ## Output formats
 
-* `pretty` — emerge -p style pretend output. The default.
-* `json` — Machine-parsable JSON. Framing: `json`.
-* `tree` — cargo tree style dependency tree
+* `pretty` — The plan, as `-p` prints it. The default.
+* `json` — JSON. Framing: `json`.
+* `tree` — An indented dependency tree
 
 ## Examples
 

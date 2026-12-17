@@ -1,7 +1,7 @@
 <!-- @generated from em's command line; do not edit -->
 # em depclean
 
-`em depclean` — remove orphaned/unused packages
+Remove packages nothing needs
 
 **Effect:** destructive (may delete or irreversibly overwrite).
 
@@ -13,34 +13,32 @@ em depclean [OPTIONS] [ATOMS]...
 
 ## Arguments
 
-* `[ATOMS]...` — Restrict cleaning to these atoms' dependency closure (every other installed package is protected). Default: the whole `@world` set
+* `[ATOMS]...` — Clean only these packages and their dependencies, keeping everything else
 
 ## Options
 
-* `-p, --pretend` — Show what would be done without actually performing any actions
-* `--vdb <PATH>` — Override VDB path (the default is the merge root's `/var/db/pkg`)
+* `-p, --pretend` — Show what would be done, without doing it
+* `--vdb <PATH>` — Installed-package database to read (default: the root's `/var/db/pkg`)
 * `-h, --help` — Print help (see a summary with '-h')
 
 ## Roots
 
 Which tree this invocation reads and writes.
 
-* `--prefix <DIR>` — Unprivileged offset: ROOT/VDB/distfiles/build trees under DIR; config still from the host (use --root for a config offset).
-* `--local [<DIR>]` — Unprivileged, standalone Gentoo-Prefix: own VDB/BROOT/config, not overlaid on the host (see --prefix for the overlay). Defaults to ~/.gentoo (EPREFIX=~/.gentoo) when no DIR is given (`--local=`).
+* `--prefix <DIR>` — Install into DIR without root privileges, counting the host's packages as installed
 
-  A bare `--local` takes the next word as DIR.
-* `--config-root <PATH>` — Read config (profile, make.conf) from this root instead of `--root`
-* `-T, --target <TARGET>` — Cross-build/setup for a crossdev target tuple, or a spec file describing one
+  The configuration still comes from the host.
+* `--local [<DIR>]` — Install into a self-contained prefix with its own packages and configuration
 
-  A value containing `/` or ending in `.toml` is a spec file, in the form `em crossdev --print-spec` prints; its `tuple` is the target.
+  `--local=` uses `~/.gentoo`; a bare `--local` takes the next word as DIR.
+* `--config-root <PATH>` — Read the configuration (profile, make.conf) from this root instead of `--root`
+* `-T, --target <TARGET>` — Build for a cross target: a tuple, or a spec file describing one
 
-  The single source for "which tuple" everywhere: `em crossdev --target T --init-target` sets T up; `em stages --target T --stage1` (or any plain atom build) resolves/installs into the target sysroot `<EROOT>/usr/<TUPLE>` — sugar for `--config-root <sysroot> --root <sysroot>`.
+  A value containing `/` or ending in `.toml` is a spec file, as `em crossdev --print-spec` prints it. Packages go into the target's sysroot, `<EROOT>/usr/<TUPLE>`, configured by its own make.conf; `em crossdev --target T --init-target` sets it up.
+* `--root <PATH>` — Install into this root, and read its installed packages
+* `--sysroot <PATH>` — Build against the libraries and headers in this root
 
-  Cross context (CHOST/CBUILD, `--root-deps=rdeps`) is read from the sysroot make.conf.
-* `--root <PATH>` — Installation root (the offset an applet installs into / queries)
-* `--sysroot <PATH>` — Build-against tree (`SYSROOT`).
-
-  Also read from the `SYSROOT` environment variable when this flag is absent. Does not move `--root` or `--config-root`.
+  Defaults to the `SYSROOT` environment variable. Does not move `--root` or `--config-root`.
 
 ## Merge
 
@@ -48,23 +46,23 @@ How the solver and build scheduler behave.
 
 * `-a, --ask` — Ask for confirmation before performing actions
 * `-u, --update` — Update installed packages to newest available versions
-* `--autounmask-write` — Write required USE changes to /etc/portage/package.use/
+* `--autounmask-write` — Write the USE changes the plan needs to /etc/portage/package.use/
 * `-1, --oneshot` — Build and install packages but do not add them to the world file
 * `-f, --fetchonly` — Only fetch distfiles, do not build or install
-* `-F, --fetch-all-uri` — Instead of building, just fetch every SRC\_URI file (regardless of USE setting) for the resolved packages.
+* `-F, --fetch-all-uri` — Fetch every SRC\_URI file of the planned packages, whatever their USE, instead of building
 * `-b, --buildpkg` — Build binary packages for all merged packages
-* `-B, --buildpkgonly` — Build binary packages without merging/installing them
+* `-B, --buildpkgonly` — Build binary packages without installing them
 
-  All build-time dependencies must already be satisfied on the system -- this does not resolve or install anything to make that true.
+  Build-time dependencies must already be installed: none are planned.
 * `-k, --usepkg` — Use binary packages if available, otherwise fall back to source
 * `-K, --usepkgonly` — Only use binary packages, fail if none available
 * `-g, --getbinpkg` — Fetch binary packages for all requested packages
 * `-G, --getbinpkgonly` — Only fetch binary packages, do not install
-* `-e, --emptytree` — Treat every atom as not-yet-installed, rebuilding the whole dependency tree from scratch rather than only what is missing or outdated.
-* `-t, --tree` — Show the dependency tree, indenting each package under the one that pulled it in, before merging.
-* `--json` — Emit the depgraph as machine-parsable JSON instead of pretend text
+* `-e, --emptytree` — Rebuild the whole dependency tree, as if nothing were installed
+* `-t, --tree` — Show the plan as a tree, each package under the one that pulled it in
+* `--json` — Print the plan as JSON instead of text
 
-  Takes precedence over `--tree`. Works with `-p` (including `-e`).
+  Takes precedence over `--tree`.
 * `-o, --onlydeps` — Only merge dependencies, not the specified packages themselves
 * `-n, --noreplace` — Do not replace installed packages that are already the same version
 * `--selective[=<y|n>]` — Leave a named package alone when an installed version satisfies it, like `-n`
@@ -72,27 +70,31 @@ How the solver and build scheduler behave.
   `-u`, `-N` and `-U` imply it; `--selective=n` turns it off whatever else is given.
   * `y`: Yes
   * `n`: No
-* `-j, --jobs <N>` — Build up to N packages in parallel, respecting build-dependency order (merges are still serialised)
+* `-j, --jobs <N>` — Build up to N packages at once, in dependency order
 
-  Default 1 (sequential).
-* `-l, --load-average <LOAD>` — Maximum 1-minute load average allowed when starting additional parallel builds (`--jobs` \> 1)
+  Packages are still installed one at a time. The default is 1.
+* `-l, --load-average <LOAD>` — Start no further parallel build while the 1-minute load average is above LOAD
 
-  Once at least one job is running, further starts wait until load drops below LOAD (matches real Portage's own load-average throttling). The first concurrent job is always allowed. Displayed on the `Jobs:` status line regardless.
+  The first build always starts. The load is shown on the `Jobs:` status line.
 * `--ignore-default-opts` — Skip `EMERGE_DEFAULT_OPTS` and `EM_DEFAULT_OPTS`
-* `--keep-going` — Continue merging as much as possible even if some packages fail. Warning: Exists for portage parity; the run continues past failures.
-* `--autounmask` — Accepted so existing command lines keep parsing. Config writes follow `--autounmask-write` and whether this run is pretend or `--ask`; this flag is not consulted.
-* `--autosolve-use` — Let the solver choose USE flags to satisfy REQUIRED\_USE (Level C) rather than only reporting violations
+* `--keep-going` — Keep merging the rest of the plan after a package fails. Warning: The run carries on past failures and lists them at the end.
+* `--autounmask` — Accepted and ignored
 
-  Off by default; flips are reported.
-* `--cycle-split[=<y|n>]` — Open a dependency cycle no install order satisfies by building one package twice: first with the USE flags that close the cycle off, then again with them on once the cycle is built
+  `--autounmask-write` decides whether the changes a plan needs are written.
+* `--autosolve-use` — Let the solver change USE flags to satisfy REQUIRED\_USE
 
-  On unless `--cycle-split=n`.
+  Off by default, when violations are only reported. Each change it makes is reported.
+* `--cycle-split[=<y|n>]` — Break a dependency cycle no install order satisfies by building one package twice
+
+  First with the USE flags that close the cycle off, then with them on once the rest of the cycle is built. On unless `--cycle-split=n`.
   * `y`: Yes
   * `n`: No
-* `--eta` — With `-p`/`--pretend` or `-a`/`--ask`, print an "Expected time of completion" for the plan alongside the merge list, estimated from activity history (median of recent successful merges per package; wall uses the build graph + `--jobs` when blockers are available). Shown even when the plan needs USE/mask changes to proceed.
-* `--complete-graph` — Re-solve with the installed packages whose dependencies the plan breaks, even with `--complete-graph-if-new-ver n`
+* `--eta` — With `-p` or `-a`, print when the plan is expected to finish
 
-  A broken installed package (e.g. `clang` pinned to the `llvm` being upgraded) is updated along with it, or holds the update back when no version of it fits. This is the default.
+  Each package takes the median of its recent successful merges; the total accounts for `--jobs` where the build order allows. Shown even when the plan needs USE or mask changes.
+* `--complete-graph` — Re-solve with the installed packages whose dependencies the plan breaks
+
+  The default; this flag also overrides `--complete-graph-if-new-ver n`. A broken package, such as `clang` pinned to the `llvm` being upgraded, is updated with it, or holds the update back.
 * `--complete-graph-if-new-ver <y|n>` — `n`: do not re-solve a plan that breaks installed packages' dependencies, only report them
   * `y`: Yes
   * `n`: No
@@ -105,11 +107,13 @@ How the solver and build scheduler behave.
   * `y`: Yes
   * `n`: No
 * `-X, --exclude <ATOM>...` — Exclude the specified atom from being merged
-* `--root-deps` — Only require RDEPEND (not DEPEND) to be satisfied in the merge target. Work-around for cross-compilation bootstrap: a still-empty target sysroot cannot yet satisfy plain DEPEND (e.g. virtual/os-headers, acct-group/root) while its own toolchain is being built. `em crossdev --setup` always applies this unconditionally; elsewhere it defaults off.
+* `--root-deps` — Require only RDEPEND, not DEPEND, to be met in the target root
+
+  For bootstrapping a cross target, whose empty sysroot cannot provide DEPEND such as `virtual/os-headers` yet. `em crossdev --setup` always applies it.
 
 ## Global options
 
-* `--color <WHEN>` — \[default: auto\]
+* `--color <WHEN>` — When to colour the output \[default: auto\]
   * `auto`: Colour when stdout is a terminal.
   * `always`: Always colour.
   * `never`: Never colour.
