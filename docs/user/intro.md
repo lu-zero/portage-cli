@@ -54,7 +54,7 @@ By default `em` installs into `/`, like `emerge` run as root. Four flags move it
 | `--local [DIR]` | a self-contained prefix, `~/.gentoo` by default | the prefix |
 | `--target TUPLE` | a cross sysroot for `TUPLE` | the target's configuration |
 
-[Roots and prefixes](root-model.md) explains each one; [Cross-compiling](crossdev.md) covers `--target`.
+[System-wide and per-user installs](root-model.md) explains each one; [Cross-compiling](crossdev.md) covers `--target`.
 
 ## Dependency cycles
 

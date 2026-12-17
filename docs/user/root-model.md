@@ -1,4 +1,25 @@
-# Roots and prefixes
+# System-wide and per-user installs
+
+`em` can be the package manager of the whole machine, or one that belongs to a single user.
+
+- **For the whole host**, run as root, `em` takes Portage's place: it installs into `/` and reads
+  `/etc/portage`, exactly as `emerge` does.
+- **For one user**, `em` keeps its packages in a directory of that user's, the way Homebrew does, and needs no
+  root privileges. On a Gentoo host, `--prefix` adds what the host lacks and uses everything the host already
+  has. On any Linux distribution, `--local` sets up a Gentoo Prefix in `~/.gentoo` with its own packages and
+  configuration; it borrows the host's compilers until it has built its own.
+- **For another system**, `--root` builds a complete one into a directory: a stage, a chroot or an image.
+
+```bash
+em setup --local                                   # a per-user Gentoo in ~/.gentoo
+em select profile set --local ~/.gentoo default/linux/amd64/23.0/no-multilib
+em --local= app-editors/neovim                     # install into it
+em active set --local= && eval "$(em active env)"  # put it on PATH
+```
+
+`--local=` means the default `~/.gentoo`; a bare `--local` would take the next word as the directory.
+
+## The flags
 
 A Portage install involves several locations, and `em` keeps them apart:
 
@@ -10,10 +31,8 @@ A Portage install involves several locations, and `em` keeps them apart:
 | sysroot | `SYSROOT` | the headers and libraries a build compiles against |
 | build root | `BROOT` | the tools a build runs |
 
-For a plain `em firefox` all of them are `/`. The flags below move some of them and leave the rest.
+For a plain `em firefox` all of them are `/`. Each flag moves some of them and leaves the rest;
 [Root topology](../design/root-topology.md) has how the solver and the builder use them.
-
-## The flags
 
 | Flag | Target | Base | Configuration | Build root | `EPREFIX` |
 |---|---|---|---|---|---|

@@ -6,12 +6,15 @@
 
 - user/intro.md
   - user/applets.md
-  - user/root-model.md
-    - user/prefix-toolchain.md
-  - user/crossdev.md
-    - user/stages.md
-  - user/binhost.md
   - user/activity.md
+
+## Additional features
+
+- user/root-model.md
+  - user/prefix-toolchain.md
+- user/crossdev.md
+  - user/stages.md
+- user/binhost.md
 
 ## Commands
 
