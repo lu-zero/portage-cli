@@ -16,20 +16,13 @@ the filesystem.
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart LR
   subgraph callers["portage-cli / portage-resolve"]
@@ -49,8 +42,7 @@ flowchart LR
   Q -->|"path().join(..)"| FS
   B -->|"Ebuild::path, eclass dirs"| FS
   C -->|"path().join(profiles)"| FS
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef store fill:#00afaf14,stroke:#00afaf,stroke-width:1.5px,color:#00afaf
+  classDef store fill:#e5f5f5,stroke:#00afaf,stroke-width:1.5px,color:#17181a
   class FS store
 ```
 
@@ -64,20 +56,13 @@ profile code; [What still uses paths](#what-still-uses-paths) lists what is left
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart TB
   subgraph intent["What callers ask (Repository API)"]
@@ -96,8 +81,7 @@ flowchart TB
   files -->|"shared parsers"| tree
   mat -->|"FsTree: the real dir, no copy"| fs
   mat -->|"RedbTree: a copy of the package dir, kept per tree"| db
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef store fill:#00afaf14,stroke:#00afaf,stroke-width:1.5px,color:#00afaf
+  classDef store fill:#e5f5f5,stroke:#00afaf,stroke-width:1.5px,color:#17181a
   class fs,db store
 ```
 
@@ -162,20 +146,13 @@ path that does not exist.
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart TB
   start(["Repository::entries()"]) --> which{"backend"}
@@ -187,9 +164,8 @@ flowchart TB
   fast --> out(["Vec of (Cpv, CacheEntry)"])
   slow --> out
   gaps --> out
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef result fill:#5faf5f14,stroke:#5faf5f,stroke-width:1.5px,color:#5faf5f
-  classDef choice fill:#87afaf14,stroke:#87afaf,stroke-width:1.5px,color:#87afaf
+  classDef result fill:#eaf5ea,stroke:#5faf5f,stroke-width:1.5px,color:#17181a
+  classDef choice fill:#eef3f3,stroke:#87afaf,stroke-width:1.5px,color:#17181a
   class which,idx choice
   class start,out result
 ```
@@ -211,20 +187,13 @@ that tree, and reads every file through it, `make.defaults` included (evaluated 
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart LR
   link["/etc/portage/make.profile"] -->|"resolve_profile_path"| abs["/var/db/repos/gentoo/profiles/default/linux/arm64/23.0"]
@@ -233,9 +202,8 @@ flowchart LR
   abs -->|"strip the repository root"| rel["profiles/default/linux/arm64/23.0"]
   tree --> read["tree.read(rel/package.mask, ...)"]
   rel --> read
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef result fill:#5faf5f14,stroke:#5faf5f,stroke-width:1.5px,color:#5faf5f
-  classDef store fill:#00afaf14,stroke:#00afaf,stroke-width:1.5px,color:#00afaf
+  classDef result fill:#eaf5ea,stroke:#5faf5f,stroke-width:1.5px,color:#17181a
+  classDef store fill:#e5f5f5,stroke:#00afaf,stroke-width:1.5px,color:#17181a
   class tree store
   class read result
 ```
@@ -261,20 +229,13 @@ Masters and alias repositories work at the level above storage, so they mix back
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart LR
   subgraph set["RepoSet"]
@@ -285,8 +246,7 @@ flowchart LR
   o -->|"eclass lookup falls back to master"| g
   a -->|"clones entries under cross-* categories"| g
   set --> load["load_repos: one entry list per repo"]
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef result fill:#5faf5f14,stroke:#5faf5f,stroke-width:1.5px,color:#5faf5f
+  classDef result fill:#eaf5ea,stroke:#5faf5f,stroke-width:1.5px,color:#17181a
   class load result
 ```
 
@@ -428,20 +388,13 @@ decided where the writes happen.
 config:
   theme: base
   themeVariables:
-    fontFamily: "ui-sans-serif,system-ui,Segoe UI,Helvetica,Arial,sans-serif"
-    fontSize: "14px"
-    primaryColor: "#5fafaf"
-    primaryTextColor: "#5fafaf"
+    primaryColor: "#eaf5f5"
     primaryBorderColor: "#5fafaf"
+    primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
-    textColor: "#8a8a8a"
-    titleColor: "#5fafaf"
-    clusterBorder: "#8a8a8a"
-  themeCSS: >
-    .cluster rect { fill: #8a8a8a !important; fill-opacity: 0.06 !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg { background: none !important; background-color: transparent !important; }
-    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #5faf87; }
-    .edgeLabel rect { fill: none !important; }
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+  flowchart:
+    curve: basis
 ---
 flowchart LR
   subgraph cli["portage-cli: em sync (sync-gix)"]
@@ -457,8 +410,7 @@ flowchart LR
   pack -->|"thin bases, old trees"| write
   write --> schema
   read --> schema
-  classDef default fill:#5fafaf14,stroke:#5fafaf,stroke-width:1.5px,color:#5fafaf
-  classDef store fill:#00afaf14,stroke:#00afaf,stroke-width:1.5px,color:#00afaf
+  classDef store fill:#e5f5f5,stroke:#00afaf,stroke-width:1.5px,color:#17181a
   class schema store
 ```
 
