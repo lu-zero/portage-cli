@@ -123,7 +123,8 @@ brush".
 - Keep doctests compiling and green (`cargo test --doc`); rustdoc under
   `RUSTDOCFLAGS=-D warnings` must stay clean
 - Mermaid diagrams in `docs/` use winnow-args' theme: copy the `config:` header and `classDef` lines
-  from a block in `docs/design/tree-storage.md`, since GitHub has no shared config. Nodes are a pale fill,
+  from a block in `docs/design/tree-storage.md`, since GitHub has no shared config. Keep its explicit
+  secondary, tertiary and cluster colours: the base theme otherwise derives red subgraphs from teal. Nodes are a pale fill,
   a coloured border and `#17181a` text; borders: teal nodes, `#5faf5f` results, `#87afaf` decisions,
   `#00afaf` storage, `#d75f5f` failures
 - Charts and the crate graph are generated SVGs: edit the script in `scripts/` and rerun it

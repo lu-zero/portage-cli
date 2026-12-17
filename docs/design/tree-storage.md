@@ -20,6 +20,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
@@ -60,6 +67,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
@@ -150,6 +164,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
@@ -191,6 +212,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
@@ -233,6 +261,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
@@ -392,6 +427,13 @@ config:
     primaryBorderColor: "#5fafaf"
     primaryTextColor: "#17181a"
     lineColor: "#8a8a8a"
+    secondaryColor: "#f3f6f6"
+    tertiaryColor: "#f6f7f7"
+    clusterBkg: "#f6f7f7"
+    clusterBorder: "#8a8a8a"
+    edgeLabelBackground: "#ffffff"
+    textColor: "#17181a"
+    titleColor: "#17181a"
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
   flowchart:
     curve: basis
