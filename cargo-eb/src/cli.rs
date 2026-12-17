@@ -2,7 +2,7 @@
 
 use camino::Utf8PathBuf;
 
-/// `cargo eb` arguments, parsed with winnow-args.
+/// Write a Gentoo ebuild and a `cargo.eclass` vendor tarball for a Rust crate.
 #[derive(Debug, winnow_args::Args)]
 #[arg(
     name = "cargo-eb",

@@ -1,7 +1,7 @@
 <!-- @generated from cargo eb's command line; do not edit -->
 # cargo eb
 
-`cargo eb` arguments, parsed with winnow-args.
+Write a Gentoo ebuild and a `cargo.eclass` vendor tarball for a Rust crate.
 
 ## Usage
 

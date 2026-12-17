@@ -1,124 +1,112 @@
-# How cargo eb works
+# Packaging a crate with `cargo eb`
 
-`cargo eb` writes a Gentoo ebuild and a vendor tarball for a Rust crate. It is
-its own workspace crate, `cargo-eb`, named so that Cargo finds it as `cargo eb`;
-it is not an `em` applet. It parses its arguments with winnow-args, like `em`.
-
-## What it produces
-
-Two artifacts `cargo.eclass` already knows how to consume:
-
-1. A vendor tarball whose members unpack as `cargo_home/gentoo/…`
-   (`ECARGO_VENDOR=${WORKDIR}/cargo_home/gentoo`).
-2. An ebuild that puts that tarball in `SRC_URI` (and the package sources),
-   with `LICENSE` / `DESCRIPTION` / `HOMEPAGE` / Cargo-feature `IUSE` filled
-   from the crate.
-
-`--update PATH.ebuild` rewrites those generated bits in an existing ebuild
-and leaves the rest of the file alone. `RUST_MIN_VER` is set from the
-package's `rust-version` when it declares one.
-
-`--no-tarball` emits `CRATES=` + `GIT_CRATES=` (before `inherit cargo`, which
-reads them) and one URI per crate instead. The tarball is the default: one
-distfile, git deps included, no thousand-line `CRATES=`.
-
-## Input
-
-`cargo eb [PATH]` (`PATH` defaults to `.`). Package metadata comes from
-`cargo metadata`, so `field.workspace = true` inheritance is resolved; that
-call also writes `Cargo.lock` if there is none. `CARGO` from the environment
-(Cargo sets this when invoking an applet).
-
-A workspace member is built as an isolated workspace of its path-dep closure
-so the vendor tarball is not the whole repo (em, benches, …):
-
-- members are symlinked at their original relative paths, so `path =` deps
-  and nested layouts still resolve;
-- the upstream `Cargo.lock` is copied in and trimmed, not re-resolved;
-- relative `[patch]` paths are made absolute, and patches the lock lists as
-  unused are dropped (an offline build would still try to fetch them);
-- cargo runs from the real workspace root, so its `.cargo/config.toml`
-  applies.
-
-## Versions
-
-The ebuild uses `${P}` = crate name + the semver version mapped to PMS:
-`-alpha.N`/`-beta.N`/`-rc.N` → `_alphaN`/`_betaN`/`_rcN`, any other
-pre-release tag → `_pre[N]`, build metadata dropped. The result is validated
-as a Gentoo CPV.
-
-## Outputs
-
-```text
-cargo eb [PATH]
-    --update FILE.ebuild     rewrite generated CRATES/GIT_CRATES/SRC_URI/S/LICENSE/IUSE
-    -o, --output FILE        new ebuild (default ${P}.ebuild)
-    --tarball FILE           vendor tarball (default DISTDIR/${P}-crates.tar.xz)
-    --no-tarball             CRATES=/GIT_CRATES= instead
-    --snapshot               pack DISTDIR/${P}.tar.xz of the package
-    --no-snapshot            never pack a source tarball
-    -d, --distdir DIR
-    -l, --license-mapping FILE
-    -w, --warn-unmapped-licenses  keep an unmapped SPDX id as a token (implied by -f)
-    -f, --force
-```
-
-`--update` and `-o` together: read `--update`, write `-o`. Distfiles land in
-DISTDIR so `ebuild … manifest` finds them. Both tarballs are reproducible
-(sorted entries, fixed metadata).
-
-A source snapshot is packed automatically when the crate is not a release
-(`publish = false` or a semver pre-release). For a workspace member it is the
-isolated tree, and the ebuild sets `S="${WORKDIR}/${P}/<member>"` so
-`cargo_src_install` installs the member rather than the virtual root.
-
-## Git and alternate-registry dependencies
-
-`cargo vendor` puts them in the same directory as crates.io ones, but
-`cargo_gen_config` only redirects `crates-io`. The tarball therefore also
-carries `cargo_home/sources.toml`, the non-crates.io `[source.*]` entries
-`cargo vendor` printed with `replace-with = "gentoo"`, and the ebuild appends
-it to `${ECARGO_HOME}/config.toml` after `cargo_src_unpack`. It must go into
-`CARGO_HOME`: `cargo install` ignores project-level config.
-
-## IUSE from Cargo features
-
-Every feature with a valid USE flag name becomes a flag, `+foo` if it is in
-`default`. `src_configure` passes each through `$(usev foo)` together with
-`--no-default-features`, so disabling a default flag actually disables it.
-`default` entries that are not flags (`dep/feat`) are passed unconditionally.
-A `dep:` entry in `default` cannot be expressed with `--features`, so then
-default features stay on.
+`cargo eb` writes a Gentoo ebuild and a vendor tarball for a Rust crate, both in the form `cargo.eclass`
+expects. It is a Cargo subcommand of its own, not an `em` applet; the [option reference](../user/cargo-eb/index.md)
+lists its flags.
 
 ```bash
-IUSE="debug"                 # maintainer; never rewritten
+cargo eb                          # in the crate's directory: ${P}.ebuild, and the tarball in DISTDIR
+cargo eb --update foo-1.2.ebuild  # refresh the generated parts of an existing ebuild
+```
+
+The distfiles land in `DISTDIR`, where `ebuild … manifest` and `pkgdev manifest` look for them. Both tarballs
+are reproducible: sorted entries, fixed metadata.
+
+## What it writes
+
+For `gentoo-interner`, a crate of this workspace:
+
+```bash
+EAPI=8
+
+RUST_MIN_VER="1.95"
+inherit cargo
+
+DESCRIPTION="String interning for Gentoo-related crates"
+
+# Crate tarball
+SRC_URI+=" gentoo-interner-0.4.1-crates.tar.xz"
+
+LICENSE="MIT"
+# Dependent crate licenses
+LICENSE+=" Apache-2.0 MIT ZLIB Unicode-3.0"
+
+SLOT="0"
+KEYWORDS="~amd64"
 # Cargo features
-IUSE+=" json +serde"
+IUSE+=" +interner lasso serde symbol-table"
 
 src_configure() {
 	local myfeatures=(
-		$(usev json)
+		$(usev interner)
+		$(usev lasso)
 		$(usev serde)
+		$(usev symbol-table)
 	)
 	cargo_src_configure --no-default-features
 }
 ```
 
-`--update` replaces only the `# Cargo features` / `IUSE+=` line, the
-`myfeatures=(...)` body and the `cargo_src_configure` call. A missing marker
-is an error on update (do not guess which `IUSE=` is ours).
+- The vendor tarball unpacks as `cargo_home/gentoo/…`, the `ECARGO_VENDOR` the eclass reads. `--no-tarball`
+  writes `CRATES=` and `GIT_CRATES=` before `inherit cargo` instead, with one URI per crate.
+- `RUST_MIN_VER` comes from the crate's `rust-version`.
+- `DESCRIPTION`, `LICENSE` and, when the crate sets `homepage`, `HOMEPAGE` come from `cargo metadata`, so
+  `field.workspace = true` is resolved. That call writes `Cargo.lock` when there is none.
+- `SRC_URI` for a released crate's own source is left to you. A crate that is not a release (`publish = false`,
+  or a semver pre-release) gets a snapshot of its source packed as `DISTDIR/${P}.tar.xz`, under a
+  `# Source snapshot` marker.
+
+## Updating an ebuild
+
+`--update` finds the generated parts by their marker comments: `# Crate tarball`, `# Source snapshot`,
+`# Workspace member`, `# Dependent crate licenses`, `# Cargo features`. It rewrites those, the `myfeatures`
+list and the `cargo_src_configure` call, and `RUST_MIN_VER` unless yours is higher. Everything else stays,
+your own `LICENSE=` and `IUSE=` included. A Cargo feature without its marker is an error instead of a guess.
+
+`--update` with `-o` reads one ebuild and writes another.
+
+## Versions
+
+`${P}` is the crate name and its version in Gentoo form: `-alpha.N`, `-beta.N` and `-rc.N` become `_alphaN`,
+`_betaN` and `_rcN`, any other pre-release becomes `_pre` (`0.1.0-dev` → `0.1.0_pre`), and build metadata is
+dropped.
+
+## Workspace members
+
+For a member of a workspace, the tarball holds only what the member builds against, not the whole repository.
+`cargo eb` builds an isolated workspace from the member's path dependencies:
+
+- members are symlinked at their original relative paths, so `path =` dependencies still resolve;
+- the upstream `Cargo.lock` is copied and trimmed, not resolved again;
+- relative `[patch]` paths are made absolute, and patches the lock marks as unused are dropped, since an offline
+  build would try to fetch them;
+- cargo runs from the real workspace root, so its `.cargo/config.toml` applies.
+
+The ebuild then sets `S="${WORKDIR}/${P}/<member>"` under a `# Workspace member` marker, so
+`cargo_src_install` installs the member rather than the workspace root.
+
+## Git and other registries
+
+`cargo vendor` puts git and alternate-registry crates next to the crates.io ones, but the eclass only redirects
+crates.io. The tarball also carries `cargo_home/sources.toml` with the other sources, and the ebuild appends it
+to `${ECARGO_HOME}/config.toml` in `src_unpack`. It has to go there: `cargo install` ignores project-level
+configuration.
+
+## Cargo features
+
+Every feature whose name is a valid USE flag becomes one, `+flag` when it is in `default`. `src_configure`
+passes each through `$(usev …)` with `--no-default-features`, so turning off a default flag turns off the
+feature. `default` entries that are not flags, such as `dep/feature`, are always passed. A `dep:` entry in
+`default` cannot be given as `--features`, so then the default features stay on.
 
 ## Licenses
 
-SPDX (parsed leniently, as crates.io accepts `GPL-3.0+`) → Gentoo via the
-main repository's `metadata/license-mapping.conf`, keeping AND/OR grouping,
-validated with `portage_metadata::LicenseExpr`. An unmapped license is an
-error by default; `-w`/`--warn-unmapped-licenses` warns instead and keeps the
-SPDX id as a sanitized token (`MIT WITH LLVM-exception` →
-`MIT-WITH-LLVM-exception`). A dependency with only `license-file` is reported
-for manual review.
+Each crate's SPDX expression maps to Gentoo names through the main repository's
+`metadata/license-mapping.conf`, keeping the AND/OR grouping. SPDX is read leniently, as crates.io accepts
+`GPL-3.0+`. A license with no mapping is an error; `-w` warns instead and keeps the SPDX id as a token
+(`MIT WITH LLVM-exception` → `MIT-WITH-LLVM-exception`), and `-f` implies `-w`. A crate with only a
+`license-file` is reported for you to add by hand.
 
-## Not this round
+## Not handled
 
-`pycargoebuild.toml` license-overrides, umask, `pkgdev manifest`, a
-`SRC_URI` for released crates (the maintainer adds the upstream source).
+`pycargoebuild.toml` license overrides, and running the manifest step.
