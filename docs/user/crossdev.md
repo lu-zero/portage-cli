@@ -42,7 +42,7 @@ The tuple's suffix picks the libc: `gnu`, `gnueabi` and `gnueabihf` use glibc, `
 
 ## Set up a target
 
-```
+```bash
 em crossdev --target riscv64-unknown-linux-gnu --show-target-cfg
 em crossdev -p --target riscv64-unknown-linux-gnu --setup
 em crossdev --target riscv64-unknown-linux-gnu --setup
@@ -61,7 +61,7 @@ path. `--stage N` stops early, and `--setup -r` carries on later:
 
 Unprivileged, everything moves under the prefix:
 
-```
+```bash
 em crossdev --prefix /opt/xp --target riscv64-unknown-linux-gnu --setup
 ```
 
@@ -72,7 +72,7 @@ left alone.
 
 ## Build for the target
 
-```
+```bash
 em --target riscv64-unknown-linux-gnu sys-apps/coreutils
 em --target riscv64-unknown-linux-gnu --emptytree @system
 em stages --target riscv64-unknown-linux-gnu --stage1
@@ -91,7 +91,7 @@ upgrading one does not upgrade the other. A `cross-T/...` atom names its target 
 `--ex-pkg` adds a host tool for the target after the toolchain, such as `dev-debug/gdb` or
 `sys-devel/rust-std` (the Rust standard library for the tuple):
 
-```
+```bash
 em crossdev --target riscv64-unknown-linux-gnu --init-target --ex-pkg dev-debug/gdb --ex-pkg sys-devel/rust-std
 em crossdev --target riscv64-unknown-linux-gnu --setup
 ```
@@ -103,7 +103,7 @@ Pick a tool nothing in the toolchain already pulls in, or it is hard to tell wha
 
 ## Remove a target
 
-```
+```bash
 em crossdev -p --target riscv64-unknown-linux-gnu -C
 em crossdev --target riscv64-unknown-linux-gnu -C
 ```
@@ -116,7 +116,7 @@ configuration, `usr/lib/gcc/T` and the sysroot. Files shared with other toolchai
 `--print-spec` prints what a tuple builds. Edit a copy and pass its path as `--target`; a value containing
 `/` or ending in `.toml` is read as a file:
 
-```
+```bash
 em crossdev --target riscv64-unknown-linux-gnu --print-spec > k3.toml
 $EDITOR k3.toml                 # e.g. cflags = "-O3 -march=rva23u64 -pipe"
 em crossdev --target ./k3.toml --setup
@@ -143,7 +143,7 @@ maps each part to Portage files.
 
 ## LLVM
 
-```
+```bash
 em crossdev --target aarch64-unknown-linux-musl -L --setup
 em crossdev --target riscv64-unknown-linux-gnu -L --setup
 ```

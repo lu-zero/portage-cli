@@ -52,7 +52,7 @@ and `step_skipped` events (for a step an earlier run finished) under their own `
 
 The same information is kept under the merge root, so it can be read while a merge runs or after it:
 
-```
+```text
 <root>/var/cache/edb/em-activity/
   live/<job>/session.json      the running merge's command line, pid and plan
   live/<job>/progress.json     packages done and failed so far

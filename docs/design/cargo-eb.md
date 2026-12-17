@@ -49,7 +49,7 @@ as a Gentoo CPV.
 
 ## Outputs
 
-```
+```text
 cargo eb [PATH]
     --update FILE.ebuild     rewrite generated CRATES/GIT_CRATES/SRC_URI/S/LICENSE/IUSE
     -o, --output FILE        new ebuild (default ${P}.ebuild)
@@ -90,7 +90,7 @@ Every feature with a valid USE flag name becomes a flag, `+foo` if it is in
 A `dep:` entry in `default` cannot be expressed with `--features`, so then
 default features stay on.
 
-```
+```bash
 IUSE="debug"                 # maintainer; never rewritten
 # Cargo features
 IUSE+=" json +serde"

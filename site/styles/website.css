@@ -36,6 +36,12 @@
     --warn: #a36f4f;
 }
 
+/* In shell command lines the words are em's arguments: highlight.js would colour `select`, `set`, `read`
+   and the `local` in `--local` as bash keywords and builtins. Comments, strings and variables keep colour. */
+.markdown-section code:is(.language-bash, .language-sh, .language-console) :is(.hljs-keyword, .hljs-built_in, .hljs-literal) {
+    color: inherit;
+}
+
 /* Night mode recolours only some highlight.js classes and leaves the rest in the light github theme,
    unreadable on dark; give every class a colour after highlight.js's github-dark theme. */
 .book.theme-night .hljs-doctag,
