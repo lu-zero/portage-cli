@@ -91,6 +91,7 @@ def main() -> None:
     (OUT / "SUMMARY.md").write_text(index, encoding="utf-8")
     shutil.copyfile(ROOT / "site" / "book.json", OUT / "book.json")
     shutil.copytree(ROOT / "site" / "styles", OUT / "styles", dirs_exist_ok=True)
+    shutil.copytree(ROOT / "site" / "scripts", OUT / "scripts", dirs_exist_ok=True)
 
 
 if __name__ == "__main__":

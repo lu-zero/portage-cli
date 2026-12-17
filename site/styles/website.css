@@ -36,11 +36,25 @@
     --warn: #a36f4f;
 }
 
-/* In shell command lines the words are em's arguments: highlight.js would colour `select`, `set`, `read`
-   and the `local` in `--local` as bash keywords and builtins. Comments, strings and variables keep colour. */
-.markdown-section code:is(.language-bash, .language-sh, .language-console) :is(.hljs-keyword, .hljs-built_in, .hljs-literal) {
-    color: inherit;
-}
+/* Shell command lines (scripts/website.js) in winnow-args' help colours: the terminal values at night, darker
+   shades of the same hues on the light and sepia pages. Each holds 4.5:1 on its theme's code background. */
+.markdown-section .hljs-em-cmd { color: #387038; font-weight: bold; }
+.markdown-section .hljs-em-keyword { color: #387038; font-weight: bold; }
+.markdown-section .hljs-em-arg { color: #366d6d; }
+.markdown-section .hljs-em-opt { color: #366d51; }
+.markdown-section .hljs-em-placeholder { color: #476a6a; font-style: italic; }
+.markdown-section .hljs-em-var { color: #006d6d; }
+.markdown-section .hljs-em-str { color: #496d49; }
+.markdown-section .hljs-em-comment { color: #646464; }
+
+.book.theme-night .markdown-section .hljs-em-cmd { color: #5faf5f; }
+.book.theme-night .markdown-section .hljs-em-keyword { color: #5faf5f; }
+.book.theme-night .markdown-section .hljs-em-arg { color: #5fafaf; }
+.book.theme-night .markdown-section .hljs-em-opt { color: #5faf87; }
+.book.theme-night .markdown-section .hljs-em-placeholder { color: #87afaf; }
+.book.theme-night .markdown-section .hljs-em-var { color: #00afaf; }
+.book.theme-night .markdown-section .hljs-em-str { color: #87af87; }
+.book.theme-night .markdown-section .hljs-em-comment { color: #979797; }
 
 /* Night mode recolours only some highlight.js classes and leaves the rest in the light github theme,
    unreadable on dark; give every class a colour after highlight.js's github-dark theme. */
