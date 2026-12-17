@@ -331,8 +331,6 @@ What is left, by how a constraint is handled:
 - **Checked and reported after the plan:** `::repo` constraints, `REQUIRED_USE`
   by default, and reverse-dependency conflicts, which a targeted `emerge -p`
   does not show.
-- **Not detected:** old-slot wrapper packages such as `autoconf-wrapper` and
-  `gcc-config`. These are the ones to fix first.
 
 A hard blocker conflict fails with exit 1. A package a blocker would replace is
 unmerged on a real merge: before the merge loop for `!!`, after it for `!`.

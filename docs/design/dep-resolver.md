@@ -60,13 +60,6 @@ breaks them on runtime edges; a cycle closed only by build-time edges is opened
 by a [cycle split](./architecture.md#the-em--p-pipeline) instead of being
 dropped from the plan.
 
-### Still open
-
-Portage satisfies some old-slot build dependencies through wrapper packages:
-`autoconf-wrapper`, `automake-wrapper`, `gcc-config`, `binutils-config`. `em`
-does not model them, so a dependency on `autoconf:2.69` can pull that slot in
-where emerge uses the installed wrapper.
-
 ## Two resolvers
 
 `--resolver` chooses the backend for one run. Both implement
