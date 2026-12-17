@@ -3,10 +3,10 @@
 The figures under `docs/` are generated. Edit the script, then run it:
 
 ```sh
-scripts/performance.py docs/performance.svg
+scripts/performance.py docs/img/performance.svg
 scripts/crates.py docs/design/img/crates.svg
 scripts/components.py docs/design/img/components.svg
-scripts/ecosystem.py docs/ecosystem.svg
+scripts/ecosystem.py docs/img/ecosystem.svg
 scripts/tree_storage.py docs/design/img/tree-storage
 ```
 

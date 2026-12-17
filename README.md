@@ -28,7 +28,7 @@ dispatches to subcommands corresponding to the traditional tools: `emerge`,
 `emerge -s`, on thalia, an AmpereOne server pinned to one NUMA node (medians of
 seven interleaved runs, December 2026):
 
-![Wall clock: em with pubgrub and with resolvo against emerge](./docs/performance.svg)
+![Wall clock: em with pubgrub and with resolvo against emerge](./docs/img/performance.svg)
 
 On the two sets emerge stops on a slot conflict;
 [`docs/design/dep-resolver.md`](./docs/design/dep-resolver.md#two-resolvers)
@@ -41,7 +41,7 @@ In June 2026, metadata cache regeneration of a 32k-ebuild tree with 8 jobs took
 
 ## Applet status
 
-![Which em command takes the place of each Gentoo tool](./docs/ecosystem.svg)
+![Which em command takes the place of each Gentoo tool](./docs/img/ecosystem.svg)
 
 <details>
 <summary>All 28 applets</summary>

@@ -96,4 +96,4 @@ written only when `em` exits normally, so pick a command that exits 0.
   table above.
 - After re-measuring the README comparison, update the table in
   [dep-resolver.md](./dep-resolver.md#two-resolvers) and `PANELS` in
-  `scripts/performance.py`, then regenerate `docs/performance.svg`.
+  `scripts/performance.py`, then regenerate `docs/img/performance.svg`.

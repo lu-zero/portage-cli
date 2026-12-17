@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the performance graph: scripts/performance.py docs/performance.svg
+"""Write the performance graph: scripts/performance.py docs/img/performance.svg
 
 The times are medians from docs/design/benchmarks.md; update PANELS after a new
 measurement. Each panel has its own linear scale, in milliseconds."""

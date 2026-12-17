@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write which em command takes the place of each Gentoo tool: scripts/ecosystem.py docs/ecosystem.svg
+"""Write which em command takes the place of each Gentoo tool: scripts/ecosystem.py docs/img/ecosystem.svg
 
 The rows and their status follow the README's applet table; tools are grouped by the package
 that ships them."""

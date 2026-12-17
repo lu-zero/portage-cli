@@ -3,7 +3,7 @@
 What each applet covers and where it differs from the Gentoo tool it replaces. Every flag is in the
 [command reference](cli/index.md), and `em <applet> --help` prints the same in the terminal.
 
-![Which em command takes the place of each Gentoo tool](../ecosystem.svg)
+![Which em command takes the place of each Gentoo tool](../img/ecosystem.svg)
 
 Some applets have their own page: [`crossdev`](crossdev.md), [`toolchain`](prefix-toolchain.md),
 [`stages`](stages.md), [`log`](activity.md), and [`maint binhost` and `maint binpkg`](binhost.md).

@@ -76,7 +76,7 @@ where emerge uses the installed wrapper.
 - **resolvo** is built only with the `resolvo` Cargo feature. Its path runs the
   same USE co-solve loop, widened retry and cycle splitting as pubgrub's.
 
-![Wall clock: em with pubgrub and with resolvo against emerge](../performance.svg)
+![Wall clock: em with pubgrub and with resolvo against emerge](../img/performance.svg)
 
 Measured on thalia (AmpereOne, one NUMA node), 2026-12-16, `em` at `821880aa`
 built with the `resolvo` feature, Portage 3.0.83. Each command ran
