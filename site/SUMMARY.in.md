@@ -19,9 +19,9 @@
 - user/cargo-eb/index.md
   - design/cargo-eb.md
 
-## How em works
+## Internals
 
 - design/architecture.md
   - design/dep-resolver.md
-- design/root-topology.md
-- design/tree-storage.md
+  - design/root-topology.md
+  - design/tree-storage.md
