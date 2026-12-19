@@ -7,7 +7,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use tracing::Instrument;
 
 use crate::binpkg;
-use crate::cli;
+use crate::cli::{self, RunMode};
 use crate::ebuild;
 use crate::error::Result;
 use crate::maint;
@@ -103,7 +103,7 @@ struct BinpkgReuse {
 
 impl BinpkgReuse {
     fn kind(&self, flags: &ActionFlags) -> crate::activity::PkgKind {
-        if flags.fetches_only() {
+        if matches!(flags.mode, RunMode::Fetch { .. }) {
             crate::activity::PkgKind::FetchOnly
         } else if self.local.is_some() || self.remote.is_some() {
             crate::activity::PkgKind::Binpkg
@@ -274,19 +274,11 @@ struct MergeRun<'a> {
 struct ActionFlags {
     keep_going: bool,
     emptytree: bool,
+    mode: RunMode,
     buildpkg: bool,
-    buildpkgonly: bool,
-    fetchonly: bool,
-    fetch_all_uri: bool,
     enforce_no_source: bool,
     quiet: bool,
     self_contained_bootstrap: bool,
-}
-
-impl ActionFlags {
-    fn fetches_only(&self) -> bool {
-        self.fetchonly || self.fetch_all_uri
-    }
 }
 
 impl MergeRun<'_> {
@@ -294,10 +286,8 @@ impl MergeRun<'_> {
         ActionFlags {
             keep_going: self.merge_flags.keep_going,
             emptytree: self.merge_flags.emptytree,
+            mode: self.merge_flags.run_mode(),
             buildpkg: self.merge_flags.buildpkg,
-            buildpkgonly: self.merge_flags.buildpkgonly,
-            fetchonly: self.merge_flags.fetchonly,
-            fetch_all_uri: self.merge_flags.fetch_all_uri,
             enforce_no_source: self.enforce_no_source,
             quiet: self.quiet,
             // See `ebuild::RootContext::self_contained_bootstrap` — native
@@ -530,12 +520,7 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
     // the sink too, and `FEATURES=candy`'s bars own the terminal.
     let quiet = globals.quiet() || jobs > 1 || activity.as_ref().is_some_and(|a| a.builds_log_only);
     let buildpkg = merge_flags.buildpkg;
-    let buildpkgonly = merge_flags.buildpkgonly;
-    // `-F`/`--fetch-all-uri` is fetch-only too (just a different SRC_URI
-    // resolution mode inside the fetch phase — see `merge_flags.fetch_all_uri`'s
-    // own doc comment); every top-level "did anything actually get merged"
-    // gate below treats the two identically.
-    let fetchonly = merge_flags.fetches_only();
+    let mode = merge_flags.run_mode();
     let usepkg = merge_flags.usepkg;
     let getbinpkg = merge_flags.getbinpkg;
     let getbinpkgonly = merge_flags.getbinpkgonly;
@@ -589,7 +574,12 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
     // When `dual_pkgdir`, a Host entry's producer path (`write_binpkg`,
     // already per-entry) writes into `host_pkgdir` too — check it up front
     // for the same reason.
-    if !fetchonly && (buildpkg || buildpkgonly) {
+    let writes_binpkgs = match mode {
+        RunMode::Fetch { .. } => false,
+        RunMode::BuildPkgOnly => true,
+        RunMode::Merge => buildpkg,
+    };
+    if writes_binpkgs {
         let flag = if buildpkg {
             "--buildpkg"
         } else {
@@ -748,8 +738,7 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
     // after merging — only worthwhile if something was actually installed.
     // `-B` / `-f` leave the live root untouched by contract.
     if merged > 0
-        && !buildpkgonly
-        && !fetchonly
+        && mode.installs()
         && let Err(e) = maint::env::env_update(merge_root)
     {
         crate::style::warn_line!("env-update failed: {e:#}");
@@ -770,7 +759,11 @@ pub(crate) async fn run_merge_plan(req: MergePlanRequest<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let fail_verb = if fetchonly { "fetch" } else { "merge" };
+    let fail_verb = if matches!(mode, RunMode::Fetch { .. }) {
+        "fetch"
+    } else {
+        "merge"
+    };
     // Each failure printed its cause when it happened; like emerge, list them again only
     // when there is more than one to find, or the run carried on past them.
     if failures.len() > 1 || merge_flags.keep_going {
@@ -812,10 +805,8 @@ async fn act_on_package(a: PackageAction<'_>) -> anyhow::Result<()> {
         activity_pkg,
     } = a;
     let ActionFlags {
+        mode,
         buildpkg,
-        buildpkgonly,
-        fetchonly,
-        fetch_all_uri,
         enforce_no_source,
         quiet,
         self_contained_bootstrap,
@@ -839,7 +830,7 @@ async fn act_on_package(a: PackageAction<'_>) -> anyhow::Result<()> {
         extra_path,
     };
 
-    if fetchonly || fetch_all_uri {
+    if matches!(mode, RunMode::Fetch { .. }) {
         // Local binpkg already present → nothing to download.
         if let Some(binpkg_path) = reused {
             tracing::info!(
@@ -869,10 +860,8 @@ async fn act_on_package(a: PackageAction<'_>) -> anyhow::Result<()> {
             quiet,
             roots: root_ctx,
             merge_gate,
+            mode,
             buildpkg: false,
-            buildpkgonly: false,
-            fetchonly,
-            fetch_all_uri,
             activity: activity_pkg.clone(),
         })
         .await;
@@ -935,10 +924,8 @@ async fn act_on_package(a: PackageAction<'_>) -> anyhow::Result<()> {
                     quiet,
                     roots: root_ctx,
                     merge_gate,
+                    mode,
                     buildpkg,
-                    buildpkgonly,
-                    fetchonly: false,
-                    fetch_all_uri: false,
                     activity: activity_pkg.clone(),
                 })
                 .await
@@ -958,10 +945,8 @@ async fn act_on_package(a: PackageAction<'_>) -> anyhow::Result<()> {
             quiet,
             roots: root_ctx,
             merge_gate,
+            mode,
             buildpkg,
-            buildpkgonly,
-            fetchonly: false,
-            fetch_all_uri: false,
             activity: activity_pkg.clone(),
         })
         .await
@@ -1024,10 +1009,8 @@ fn record_package_outcome(
             // need to dynamically load a library this one just installed (found
             // live: `pkgconf` merging mid-`stages --stage1` left a stale cache,
             // so the very next package's `configure` couldn't load the freshly
-            // installed `libpkgconf.so`). `-B`/`-f` installed nothing to refresh.
-            if !flags.buildpkgonly
-                && !flags.fetchonly
-                && !flags.fetch_all_uri
+            // installed `libpkgconf.so`). `-B`/`-f`/`-F` installed nothing to refresh.
+            if flags.mode.installs()
                 && let Err(e) = maint::env::env_update(merge_root)
             {
                 crate::style::warn_line!("env-update failed: {e:#}");
@@ -1035,7 +1018,7 @@ fn record_package_outcome(
             true
         }
         Err(e) => {
-            let fail_verb = if flags.fetches_only() {
+            let fail_verb = if matches!(flags.mode, RunMode::Fetch { .. }) {
                 "fetch"
             } else {
                 "emerge"
@@ -1953,10 +1936,8 @@ mod entry_roots_tests {
         let flags = ActionFlags {
             keep_going: false,
             emptytree: false,
+            mode: RunMode::Merge,
             buildpkg: false,
-            buildpkgonly: false,
-            fetchonly: false,
-            fetch_all_uri: false,
             enforce_no_source: false,
             quiet: false,
             self_contained_bootstrap: false,
@@ -1968,7 +1949,7 @@ mod entry_roots_tests {
         assert_eq!(reuse.kind(&flags), crate::activity::PkgKind::Binpkg);
 
         let fetch_flags = ActionFlags {
-            fetchonly: true,
+            mode: RunMode::Fetch { all_uri: false },
             ..flags
         };
         assert_eq!(

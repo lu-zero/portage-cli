@@ -602,9 +602,9 @@ pub struct BuildAndMerge<'a> {
     pub roots: RootContext<'a>,
     pub merge_gate: Option<&'a MergeGate>,
     pub buildpkg: bool,
-    /// `-B`/`--buildpkgonly`: package the image, never qmerge it
+    /// What to do with the package: fetch only, build a binary package only (`-B`), or merge it
     ///
-    /// Checked first and unconditionally single-process — there's no install into the live
+    /// `-B` is unconditionally single-process — there's no install into the live
     /// ROOT/VDB to delegate to a privilege-wrapped worker, so the compile/install split this
     /// function otherwise does has nothing to scope around (an unprivileged run is wrapped
     /// whole instead, see `needs_whole_process_wrap`).
@@ -612,12 +612,7 @@ pub struct BuildAndMerge<'a> {
     /// `buildpkg` is forced `true` for the `run_phase_group` call below regardless
     /// of the caller's own `-b`: producing the binpkg is the entire point of
     /// `-B`, not a separate opt-in on top of it.
-    pub buildpkgonly: bool,
-    /// `-f`/`--fetchonly`: download distfiles only (wins over `-b`/`-B`)
-    pub fetchonly: bool,
-    /// `-F`/`--fetch-all-uri`: like `fetchonly`, but ignores USE conditionals
-    /// when resolving SRC_URI (every entry, not just what's USE-selected).
-    pub fetch_all_uri: bool,
+    pub mode: crate::cli::RunMode,
     /// When set, emit phase enter/leave on the activity bus
     pub activity: Option<crate::activity::ActivityPkgCtx>,
 }
@@ -640,9 +635,7 @@ pub async fn build_and_merge(opts: BuildAndMerge<'_>) -> Result<()> {
         roots,
         merge_gate,
         buildpkg,
-        buildpkgonly,
-        fetchonly,
-        fetch_all_uri,
+        mode,
         activity,
     } = opts;
     let ebuild = Ebuild::with_cpv(cpv.clone(), ebuild_path);
@@ -650,17 +643,12 @@ pub async fn build_and_merge(opts: BuildAndMerge<'_>) -> Result<()> {
     let work_dir = package_work_dir(work_base, root, ebuild.category(), &pf);
     let log = work_dir.join("build.log");
 
-    // Fetch-only short-circuit (emerge `EbuildBuild` when opts.fetchonly): no
-    // privilege worker, no compile, no qmerge. Checked before `-B` so `-fB`
-    // still only fetches. `-F` implies the same short-circuit, just with a
-    // different SRC_URI resolution mode inside `run_fetch`.
-    if fetchonly || fetch_all_uri {
+    // Fetch-only short-circuit: no privilege worker, no compile, no qmerge.
+    if let crate::cli::RunMode::Fetch { all_uri } = mode {
         return run_phase_group(PhaseGroupRun {
             ebuild_path: ebuild_path.as_str(),
             cpv: Some(cpv),
-            group: &PhaseGroup::FetchOnly {
-                all_uri: fetch_all_uri,
-            },
+            group: &PhaseGroup::FetchOnly { all_uri },
             work_dir: Some(&work_dir),
             repo_override: Some(repo.as_str()),
             root,
@@ -678,7 +666,7 @@ pub async fn build_and_merge(opts: BuildAndMerge<'_>) -> Result<()> {
         .with_context(|| format!("fetch log: {log}"));
     }
 
-    let result = if buildpkgonly {
+    let result = if mode == crate::cli::RunMode::BuildPkgOnly {
         run_phase_group(PhaseGroupRun {
             ebuild_path: ebuild_path.as_str(),
             cpv: Some(cpv),

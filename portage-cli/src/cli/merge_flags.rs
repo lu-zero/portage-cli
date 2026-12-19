@@ -216,10 +216,39 @@ impl<'de> serde::Deserialize<'de> for YesNo {
 /// `--jobs` value for Portage's bare `--jobs`: no limit on concurrent builds.
 pub(crate) const UNLIMITED_JOBS: u32 = u32::MAX;
 
+/// What a merge run does with each package of its plan
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    /// Build or reuse the package and install it
+    Merge,
+    /// `-B`: build a binary package and install nothing
+    BuildPkgOnly,
+    /// `-f`/`-F`: download what the package needs; `all_uri` takes every SRC_URI entry, whatever the USE
+    Fetch {
+        /// `-F`
+        all_uri: bool,
+    },
+}
+
+impl RunMode {
+    /// Whether the run changes the target root: only a plain merge does
+    pub fn installs(self) -> bool {
+        self == Self::Merge
+    }
+}
+
 impl MergeFlags {
-    /// Whether the run stops after fetching: `-f` or `-F`
-    pub fn fetches_only(&self) -> bool {
-        self.fetchonly || self.fetch_all_uri
+    /// What the run does with its plan; fetching wins over `-B`
+    pub fn run_mode(&self) -> RunMode {
+        if self.fetchonly || self.fetch_all_uri {
+            RunMode::Fetch {
+                all_uri: self.fetch_all_uri,
+            }
+        } else if self.buildpkgonly {
+            RunMode::BuildPkgOnly
+        } else {
+            RunMode::Merge
+        }
     }
 
     /// Whether the plan may build a package twice to open a dependency cycle: all but `--cycle-split=n`
@@ -263,6 +292,33 @@ impl MergeFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetching_wins_and_only_a_plain_merge_installs() {
+        let mode = |f: MergeFlags| f.run_mode();
+        let base = MergeFlags::default();
+        assert_eq!(mode(base.clone()), RunMode::Merge);
+        let all_uri = MergeFlags {
+            fetch_all_uri: true,
+            buildpkgonly: true,
+            ..base.clone()
+        };
+        assert_eq!(mode(all_uri), RunMode::Fetch { all_uri: true });
+        let fetch_b = MergeFlags {
+            fetchonly: true,
+            buildpkgonly: true,
+            ..base.clone()
+        };
+        assert_eq!(mode(fetch_b), RunMode::Fetch { all_uri: false });
+        let b = MergeFlags {
+            buildpkgonly: true,
+            ..base
+        };
+        assert_eq!(mode(b), RunMode::BuildPkgOnly);
+        assert!(RunMode::Merge.installs());
+        assert!(!RunMode::BuildPkgOnly.installs());
+        assert!(!RunMode::Fetch { all_uri: true }.installs());
+    }
 
     #[test]
     fn broken_installed_repair_is_on_unless_turned_off() {

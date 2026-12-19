@@ -173,7 +173,10 @@ fn needs_whole_process_wrap(cli: &Cli) -> bool {
         Some(Applet::Depclean(_)) => (false, true),
         _ => (false, false),
     };
-    ebuild_applet_installs(cli) || unmerge || depclean || cli.merge_flags().buildpkgonly
+    ebuild_applet_installs(cli)
+        || unmerge
+        || depclean
+        || cli.merge_flags().run_mode() == crate::cli::RunMode::BuildPkgOnly
 }
 
 /// `em ebuild … <phase>` with a merge-side phase: the only build path that does

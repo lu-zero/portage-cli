@@ -356,7 +356,7 @@ fn eta_message(
 
 /// `--ask` confirmation for a merge: "{verb} these N package(s)", plus an
 /// "and unmerge M blocked package(s)" clause when this merge will also
-/// auto-unmerge PMS 8.3.2 blocker victims. `skip_unmerge` is `-f`/`-B`
+/// auto-unmerge PMS 8.3.2 blocker victims. `skip_unmerge` is `-f`/`-F`/`-B`
 /// (which never install, so never unmerge either) — the prompt must not
 /// promise a removal that won't actually happen.
 fn confirm_merge(
@@ -561,20 +561,16 @@ async fn emerge_atoms_inner(
     // skips the write for, `--pretend` included. `world_set_refs` shares
     // this same narrower gate directly (no display half): a `@set` ref never
     // appears as a plan row of its own, so there is nothing for it to bold.
-    let world_atoms: Vec<portage_atom::Dep> = if !cli.pretend()
-        && !merge_flags.buildpkgonly
-        && !merge_flags.fetchonly
-        && !merge_flags.onlydeps
-    {
-        world_additions.clone()
-    } else {
-        Vec::new()
-    };
+    let world_atoms: Vec<portage_atom::Dep> =
+        if !cli.pretend() && merge_flags.run_mode().installs() && !merge_flags.onlydeps {
+            world_additions.clone()
+        } else {
+            Vec::new()
+        };
     let world_set_refs: Vec<String> = if update_world
         && !merge_flags.oneshot
         && !cli.pretend()
-        && !merge_flags.buildpkgonly
-        && !merge_flags.fetchonly
+        && merge_flags.run_mode().installs()
         && !merge_flags.onlydeps
     {
         select_world_set_refs(&atoms)
@@ -754,19 +750,18 @@ async fn emerge_atoms_inner(
     let distdir = relocate.map(|p| p.join("var/cache/distfiles"));
     let work_base = ebuild::default_work_base(relocate);
 
-    // Ask about what will actually happen (`-f`/`-B` don't install).
-    let verb = if merge_flags.fetchonly {
-        "fetch"
-    } else if merge_flags.buildpkgonly {
-        "build"
-    } else {
-        "merge"
+    // Ask about what will actually happen (`-f`/`-F`/`-B` don't install).
+    let run_mode = merge_flags.run_mode();
+    let verb = match run_mode {
+        crate::cli::RunMode::Fetch { .. } => "fetch",
+        crate::cli::RunMode::BuildPkgOnly => "build",
+        crate::cli::RunMode::Merge => "merge",
     };
     // PMS 8.3.2: strong `!!` must not overlap; weak `!` may overlap until later
-    // unmerge. `-f`/`-B` never install, so they never unmerge either — the
+    // unmerge. `-f`/`-F`/`-B` never install, so they never unmerge either — the
     // `--ask` prompt below must not promise a removal that skip_unmerge means
     // never actually happens.
-    let skip_unmerge = merge_flags.fetches_only() || merge_flags.buildpkgonly;
+    let skip_unmerge = !run_mode.installs();
     if !skip_unmerge {
         crate::merge::check_merge_roots_writable(&outcome.plan, &roots, cli)?;
     }
@@ -841,12 +836,10 @@ async fn emerge_atoms_inner(
     let parent_job_id = activity_session.parent_job_id.clone();
     let live_root = roots.merge_root().to_owned();
     let session_started = crate::activity::ActivityEvent::now();
-    let mode = if merge_flags.fetches_only() {
-        crate::activity::ActivityMode::FetchOnly
-    } else if merge_flags.buildpkgonly {
-        crate::activity::ActivityMode::BuildpkgOnly
-    } else {
-        crate::activity::ActivityMode::Merge
+    let mode = match run_mode {
+        crate::cli::RunMode::Fetch { .. } => crate::activity::ActivityMode::FetchOnly,
+        crate::cli::RunMode::BuildPkgOnly => crate::activity::ActivityMode::BuildpkgOnly,
+        crate::cli::RunMode::Merge => crate::activity::ActivityMode::Merge,
     };
     let mut argv: Vec<String> = std::env::args().collect();
     if argv.is_empty() {
@@ -882,7 +875,7 @@ async fn emerge_atoms_inner(
             update: merge_flags.update,
             deep: depgraph_flags.0,
             keep_going: merge_flags.keep_going,
-            fetchonly: merge_flags.fetches_only(),
+            fetchonly: matches!(run_mode, crate::cli::RunMode::Fetch { .. }),
             buildpkgonly: merge_flags.buildpkgonly,
         },
         plan: activity_plan,
