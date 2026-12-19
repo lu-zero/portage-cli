@@ -52,7 +52,9 @@ logs; `RUST_LOG` replaces the filter, for example `RUST_LOG=expansion=debug` for
 
 ### Differences from emerge
 
-- `--autounmask` is accepted and ignored; only `--autounmask-write` writes, and only USE changes.
+- `--autounmask` is accepted and ignored. A real merge writes the keyword, mask and license changes it
+  needs without `--autounmask-write`, which only adds the USE changes. With `-a`, `em` asks before writing
+  either, and offers the USE changes even without the flag. `-p` writes nothing.
 - `--complete-graph` behaviour is the default: a plan that breaks an installed package's dependencies is
   solved again with that package in it.
 - `-r/--resume` solves the saved atoms again instead of replaying the saved list.
