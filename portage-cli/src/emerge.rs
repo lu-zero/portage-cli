@@ -616,10 +616,6 @@ async fn emerge_atoms_inner(
         } else {
             query::depgraph::AutounmaskPersist::Always
         },
-        // `--pretend` pops `--ask` in real portage; matched here by simply
-        // never treating it as interactive under `-p` — a `-pa` preview must
-        // never prompt.
-        ask: merge_flags.ask && !cli.pretend(),
         autosolve_use: merge_flags.autosolve_use,
         cycle_split: merge_flags.cycle_split(),
         autounmask_widen: autounmask_widen || cli.target().is_some() || cross_alias_targets,

@@ -37,7 +37,6 @@ pub(super) fn assemble(
         verbose,
         autounmask_write,
         autounmask_persist,
-        ask,
         roots,
         binpkg_index,
         quiet,
@@ -196,7 +195,10 @@ pub(super) fn assemble(
             &matched_flags,
             &use_conflicts,
         );
-        if autounmask_write && !entries.is_empty() {
+        if autounmask_write
+            && autounmask_persist == AutounmaskPersist::Always
+            && !entries.is_empty()
+        {
             package_use::write(&entries, &portage_dir.join("package.use"))?;
         }
         entries
@@ -420,18 +422,12 @@ pub(super) fn assemble(
         if has_dropped || has_widened {
             autounmask::report(&dropped_autounmask, false);
             autounmask::report(&widened_autounmask_candidates, true);
-            if matches!(
-                autounmask_persist,
-                AutounmaskPersist::Always | AutounmaskPersist::Ask
-            ) {
+            if autounmask_persist != AutounmaskPersist::Never {
                 let mut all = dropped_autounmask.clone();
                 all.extend(widened_autounmask_candidates);
-                let confirmed = match autounmask_persist {
-                    AutounmaskPersist::Ask => crate::config_plan::confirm_config_write(all.len())?,
-                    AutounmaskPersist::Always => true,
-                    AutounmaskPersist::Never => false,
-                };
-                if confirmed {
+                if autounmask_persist == AutounmaskPersist::Always
+                    || crate::config_plan::confirm_config_write(all.len())?
+                {
                     autounmask::write(&all, &portage_dir)?;
                 } else {
                     println!(">>> Quitting.");
@@ -442,12 +438,8 @@ pub(super) fn assemble(
         package_use::report_conflicts(&use_conflicts, &portage_dir.join("package.use"));
         package_use::report(&use_change_entries);
 
-        // Deliberate divergence from real emerge (which only ever writes
-        // package.use via `--autounmask-write`, never interactively): with
-        // `--ask` and no `--autounmask-write`, offer to write these now
-        // instead of making the user re-run with `--autounmask-write` by
-        // hand. Skipped when `--autounmask-write` already wrote them above.
-        if ask && !autounmask_write && !use_change_entries.is_empty() {
+        // Unlike emerge, `--ask` offers to write these even without `--autounmask-write`.
+        if autounmask_persist == AutounmaskPersist::Ask && !use_change_entries.is_empty() {
             let write_confirmed =
                 crate::config_plan::confirm_config_write(use_change_entries.len())?;
             if write_confirmed {

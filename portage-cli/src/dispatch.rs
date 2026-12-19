@@ -613,7 +613,6 @@ async fn run_query(command: &QueryCommand, globals: &cli::Cli) -> Result<()> {
                 // /etc/portage — that's `em`'s job, not a query command's.
                 autounmask_write: false,
                 autounmask_persist: query::depgraph::AutounmaskPersist::Never,
-                ask: false,
                 autosolve_use: *autosolve_use,
                 cycle_split: true,
                 autounmask_widen: false,

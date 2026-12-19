@@ -232,6 +232,9 @@ pub struct DepgraphOpts<'a> {
     /// consumer.
     pub verbose: u8,
     pub empty: bool,
+    /// Write the USE changes the plan needs to `package.use`, as [`Self::autounmask_persist`] allows
+    ///
+    /// Under [`AutounmaskPersist::Ask`] the USE changes are offered at the prompt with or without it.
     pub autounmask_write: bool,
     /// Whether pending autounmask changes (keyword/mask/license/…) may be
     /// persisted to disk, independent of invocation mode: `-p` never writes,
@@ -239,13 +242,6 @@ pub struct DepgraphOpts<'a> {
     /// always writes. Same policy for every subcommand — the caller just
     /// translates its own invocation mode.
     pub autounmask_persist: AutounmaskPersist,
-    /// `--ask`, already gated by the caller so it's only `true` for an
-    /// interactive real merge (never `--pretend`, never a read-only query
-    /// command). When USE changes are required and `--autounmask-write`
-    /// wasn't also given, this prompts to write them to `package.use`
-    /// instead — a deliberate divergence from real emerge, which only
-    /// offers that non-interactively via `--autounmask-write`.
-    pub ask: bool,
     pub autosolve_use: bool,
     /// Build one package twice, flag off then on, to open a cycle no order satisfies
     pub cycle_split: bool,
@@ -364,8 +360,8 @@ pub struct DepgraphOpts<'a> {
     /// that only wants a field off [`DepgraphOutcome`] (e.g.
     /// `resolve_gcc_version`'s single-atom `sys-devel/gcc` resolve), not a
     /// user-facing display. Advisory reports (conflicts, autounmask, …)
-    /// are unaffected — pass `nodeps`/`autounmask_persist: Never`/
-    /// `ask: false` too so those paths have nothing to report.
+    /// are unaffected — pass `nodeps`/`autounmask_persist: Never` too so
+    /// those paths have nothing to report.
     pub quiet: bool,
 }
 

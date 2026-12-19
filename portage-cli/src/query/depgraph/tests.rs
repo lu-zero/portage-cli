@@ -52,6 +52,8 @@ struct Solve<'a> {
     pending_rebuilds: HashSet<(MergeRoot, Cpv)>,
     cycle_split: bool,
     resolver: Resolver,
+    /// `--autounmask-write`, and when the run may write config changes
+    autounmask: (bool, AutounmaskPersist),
 }
 
 impl<'a> Solve<'a> {
@@ -72,6 +74,7 @@ impl<'a> Solve<'a> {
             pending_rebuilds: HashSet::new(),
             cycle_split: true,
             resolver: Resolver::Pubgrub,
+            autounmask: (false, AutounmaskPersist::Never),
         }
     }
 
@@ -228,9 +231,8 @@ fn try_solve(fix: &Fix, opts: Solve<'_>) -> anyhow::Result<super::DepgraphOutcom
         format: DepgraphFormat::Pretty,
         verbose: 0,
         empty: opts.empty,
-        autounmask_write: false,
-        autounmask_persist: AutounmaskPersist::Never,
-        ask: false,
+        autounmask_write: opts.autounmask.0,
+        autounmask_persist: opts.autounmask.1,
         autosolve_use: false,
         cycle_split: opts.cycle_split,
         resolver: opts.resolver,
@@ -746,6 +748,24 @@ fn a_target_use_requirement_picks_a_version_with_the_flag_and_asks_for_it() {
 }
 
 #[test]
+fn autounmask_write_writes_package_use_only_when_the_run_may_persist() {
+    let atoms = [TargetAtom::explicit("app-misc/flagged[foo]")];
+    for (persist, written) in [
+        (AutounmaskPersist::Never, false),
+        (AutounmaskPersist::Always, true),
+    ] {
+        let fix = fixture(&flagged(), &[]);
+        let opts = Solve {
+            autounmask: (true, persist),
+            ..Solve::new(&atoms)
+        };
+        assert_eq!(solve(&fix, opts).exit_code, 1);
+        let package_use = fix.root.join("etc/portage/package.use");
+        assert_eq!(package_use.exists(), written, "{persist:?}");
+    }
+}
+
+#[test]
 fn a_target_use_requirement_already_met_needs_no_change() {
     let fix = fixture(&flagged(), &[]);
     let atoms = [TargetAtom::explicit("app-misc/defaulted[foo]")];
@@ -1013,7 +1033,6 @@ fn a_missing_explicit_atom_is_fatal() {
             empty: false,
             autounmask_write: false,
             autounmask_persist: AutounmaskPersist::Never,
-            ask: false,
             autosolve_use: false,
             cycle_split: false,
             autounmask_widen: false,

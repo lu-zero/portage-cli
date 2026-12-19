@@ -1323,9 +1323,6 @@ async fn resolve_gcc_version(globals: &Cli) -> Option<String> {
         empty: false,
         autounmask_write: false,
         autounmask_persist: crate::query::depgraph::AutounmaskPersist::Never,
-        // Internal `sys-devel/gcc` version probe, not a user-facing merge:
-        // never prompts.
-        ask: false,
         autosolve_use: false,
         cycle_split: false,
         autounmask_widen: false,
