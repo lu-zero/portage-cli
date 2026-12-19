@@ -53,18 +53,27 @@ impl RoundCtx<'_> {
     /// With `--autounmask` widening, a strict solve that fails or drops acceptance-filtered hard
     /// dependencies is retried once with widened candidate supply; a failed retry keeps the strict result.
     pub(super) fn solve(&self, targets: &Targets, repairs: &Targets) -> anyhow::Result<Solved> {
-        match self.attempt(targets, repairs, false) {
-            Ok(strict)
-                if self.autounmask_widen
-                    && repo::has_widening_eligible_drops(
-                        strict.provider.dropped_deps(),
-                        self.data,
-                    ) =>
-            {
+        self.with_widened_retry(
+            |widened| self.attempt(targets, repairs, widened),
+            |strict: &Solved| {
+                repo::has_widening_eligible_drops(strict.provider.dropped_deps(), self.data)
+            },
+        )
+    }
+
+    /// Run `attempt` strictly, then once widened if `--autounmask` widening is on and the strict
+    /// run failed or `has_eligible_drops`; a failed widened run keeps the strict result
+    fn with_widened_retry<T>(
+        &self,
+        attempt: impl Fn(bool) -> anyhow::Result<T>,
+        has_eligible_drops: impl Fn(&T) -> bool,
+    ) -> anyhow::Result<T> {
+        match attempt(false) {
+            Ok(strict) if self.autounmask_widen && has_eligible_drops(&strict) => {
                 tracing::debug!(
                     "acceptance-filtered hard deps were dropped; retrying with widened candidate supply"
                 );
-                Ok(self.attempt(targets, repairs, true).unwrap_or_else(|e| {
+                Ok(attempt(true).unwrap_or_else(|e| {
                     tracing::debug!("widened retry failed ({e}); keeping the degraded strict plan");
                     strict
                 }))
@@ -72,7 +81,7 @@ impl RoundCtx<'_> {
             Ok(strict) => Ok(strict),
             Err(strict_err) if self.autounmask_widen => {
                 tracing::debug!("strict solve failed; retrying with widened candidate supply");
-                self.attempt(targets, repairs, true).map_err(|_| strict_err)
+                attempt(true).map_err(|_| strict_err)
             }
             Err(e) => Err(e),
         }
@@ -581,28 +590,10 @@ impl RoundCtx<'_> {
         targets: &Targets,
         repairs: &Targets,
     ) -> anyhow::Result<SolvedResolvo> {
-        match self.attempt_resolvo(targets, repairs, false) {
-            Ok(strict) if self.autounmask_widen && self.has_eligible_drops(&strict.plan) => {
-                tracing::debug!(
-                    "acceptance-filtered hard deps were dropped; retrying with widened candidate supply"
-                );
-                Ok(self
-                    .attempt_resolvo(targets, repairs, true)
-                    .unwrap_or_else(|e| {
-                        tracing::debug!(
-                            "widened retry failed ({e}); keeping the degraded strict plan"
-                        );
-                        strict
-                    }))
-            }
-            Ok(strict) => Ok(strict),
-            Err(strict_err) if self.autounmask_widen => {
-                tracing::debug!("strict solve failed; retrying with widened candidate supply");
-                self.attempt_resolvo(targets, repairs, true)
-                    .map_err(|_| strict_err)
-            }
-            Err(e) => Err(e),
-        }
+        self.with_widened_retry(
+            |widened| self.attempt_resolvo(targets, repairs, widened),
+            |strict: &SolvedResolvo| self.has_eligible_drops(&strict.plan),
+        )
     }
 
     /// Whether `plan` dropped a hard dependency that widened supply could satisfy
